@@ -88,6 +88,8 @@ abstract class _AppControllerState extends ChangeNotifier {
   int activeContextLimit = 1000000;
   List<BookmarkedMessage> bookmarks = const [];
   BridgeNotifyConfig bridgeNotifyConfig = const BridgeNotifyConfig();
+  List<String> workspaceFiles = const [];
+  String? _workspaceFilesCwd;
 
   final Set<String> _sendingSessionIds = {};
   final Set<String> _localPromptInFlight = {};
@@ -199,6 +201,7 @@ abstract class _AppControllerState extends ChangeNotifier {
   ]);
   Future<void> _refreshActiveContextUsage(String sid);
   Future<void> refreshBridgeNotifyConfig();
+  Future<void> refreshWorkspaceFiles({bool force = false});
   void _notifyTurnCompleted(String sid);
   Future<void> _drainSessionQueue(String sid);
 

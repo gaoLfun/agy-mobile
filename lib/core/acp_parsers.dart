@@ -240,3 +240,45 @@ String _previewLine(String raw) {
   if (singleLine.length <= 40) return singleLine;
   return '${singleLine.substring(0, 40)}…';
 }
+
+/// 从 user_message_chunk 的 content 中提取图片附件（兼容 session/load 历史回放）。
+ChatImageAttachment? extractUserImageAttachment(dynamic content) {
+  if (content is! Map<String, dynamic>) return null;
+  if (content['type'] != 'image') return null;
+  final data = (content['data'] as String?) ?? '';
+  if (data.isEmpty) return null;
+  final mime = (content['mimeType'] as String?) ?? 'image/jpeg';
+  return ChatImageAttachment(mimeType: mime, base64Data: data);
+}
+
+/// 从 user_message_chunk 的 content 中提取 ACP resource 文件附件（兼容历史回放）。
+ChatFileAttachment? extractUserFileAttachment(dynamic content) {
+  if (content is! Map<String, dynamic>) return null;
+  if (content['type'] != 'resource') return null;
+  final res = content['resource'];
+  if (res is! Map<String, dynamic>) return null;
+  final uriStr = (res['uri'] as String?) ?? '';
+  var name = 'file';
+  if (uriStr.isNotEmpty) {
+    final parsed = Uri.tryParse(uriStr);
+    final segs = parsed?.pathSegments.where((s) => s.isNotEmpty).toList();
+    if (segs != null && segs.isNotEmpty) {
+      name = Uri.decodeComponent(segs.last);
+    } else {
+      name = uriStr.split('/').last;
+    }
+  }
+  final mime = (res['mimeType'] as String?) ?? 'application/octet-stream';
+  final text = res['text'] as String?;
+  final blob = res['blob'] as String?;
+  final sizeBytes = text != null
+      ? text.length
+      : (blob != null ? (blob.length * 3) ~/ 4 : 0);
+  return ChatFileAttachment(
+    name: name,
+    mimeType: mime,
+    sizeBytes: sizeBytes,
+    textContent: text,
+    base64Data: blob,
+  );
+}

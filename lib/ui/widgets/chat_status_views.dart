@@ -143,14 +143,7 @@ const Set<String> _textFileExts = {
   'patch', 'dockerfile', 'gitignore', 'gradle', 'properties',
 };
 
-/// 调起原生系统文件选择器并构造 ACP 标准文件附件（文本走 text，二进制走 base64 blob）。
-Future<ChatFileAttachment?> pickChatFileAttachment({
-  Future<Map<dynamic, dynamic>?> Function()? nativePicker,
-}) async {
-  final raw = nativePicker != null
-      ? await nativePicker()
-      : await _nativeChannel.invokeMethod<Map<dynamic, dynamic>>('pickFile');
-  if (raw == null) return null;
+ChatFileAttachment? _parseNativeFileMap(Map<dynamic, dynamic> raw) {
   final name = (raw['name'] as String?)?.trim() ?? 'file';
   final mimeType =
       (raw['mimeType'] as String?)?.trim() ?? 'application/octet-stream';
@@ -179,6 +172,66 @@ Future<ChatFileAttachment?> pickChatFileAttachment({
     textContent: decodedText,
     base64Data: decodedText == null ? b64 : null,
   );
+}
+
+/// 调起原生系统文件选择器（支持一次多选）并构造 ACP 标准文件附件。
+Future<List<ChatFileAttachment>> pickChatFileAttachments({
+  Future<dynamic> Function()? nativePicker,
+}) async {
+  final raw = nativePicker != null
+      ? await nativePicker()
+      : await _nativeChannel.invokeMethod<dynamic>('pickFile');
+  if (raw == null) return const [];
+  final out = <ChatFileAttachment>[];
+  if (raw is List) {
+    for (final item in raw) {
+      if (item is Map) {
+        final parsed = _parseNativeFileMap(item);
+        if (parsed != null) out.add(parsed);
+      }
+    }
+  } else if (raw is Map) {
+    final parsed = _parseNativeFileMap(raw);
+    if (parsed != null) out.add(parsed);
+  }
+  return out;
+}
+
+/// 保留单文件便捷方法兼容。
+Future<ChatFileAttachment?> pickChatFileAttachment({
+  Future<Map<dynamic, dynamic>?> Function()? nativePicker,
+}) async {
+  final list = await pickChatFileAttachments(nativePicker: nativePicker);
+  return list.isEmpty ? null : list.first;
+}
+
+/// 绑定原生 iOS 端侧语音听写回调（onVoiceResult / onVoiceError）。
+void setNativeVoiceCallbacks({
+  void Function(String text, bool isFinal)? onResult,
+  void Function(String error)? onError,
+}) {
+  if (onResult == null && onError == null) {
+    _nativeChannel.setMethodCallHandler(null);
+    return;
+  }
+  _nativeChannel.setMethodCallHandler((call) async {
+    if (call.method == 'onVoiceResult' && call.arguments is Map) {
+      final args = call.arguments as Map;
+      final text = (args['text'] as String?) ?? '';
+      final isFinal = args['isFinal'] == true;
+      onResult?.call(text, isFinal);
+    } else if (call.method == 'onVoiceError') {
+      onError?.call('${call.arguments ?? '语音识别中断'}');
+    }
+  });
+}
+
+Future<bool> startNativeVoiceInput() async {
+  return await _nativeChannel.invokeMethod<bool>('startVoiceInput') ?? false;
+}
+
+Future<void> stopNativeVoiceInput() async {
+  await _nativeChannel.invokeMethod<bool>('stopVoiceInput');
 }
 
 /// 从相册或相机选择图片并编码为 ACP 附件；用户取消返回 null。
@@ -402,6 +455,7 @@ class ChatMoreMenuButton extends StatelessWidget {
   final bool hasMessages;
   final bool isPinned;
   final VoidCallback onSearch;
+  final VoidCallback? onOpenWorkspace;
   final VoidCallback onTogglePin;
   final VoidCallback onExportMarkdown;
   final VoidCallback onReload;
@@ -413,6 +467,7 @@ class ChatMoreMenuButton extends StatelessWidget {
     required this.hasMessages,
     required this.isPinned,
     required this.onSearch,
+    this.onOpenWorkspace,
     required this.onTogglePin,
     required this.onExportMarkdown,
     required this.onReload,
@@ -425,6 +480,8 @@ class ChatMoreMenuButton extends StatelessWidget {
       icon: const Icon(Icons.more_horiz_rounded),
       onSelected: (value) {
         switch (value) {
+          case 'workspace':
+            onOpenWorkspace?.call();
           case 'search':
             onSearch();
           case 'pin':
@@ -436,6 +493,18 @@ class ChatMoreMenuButton extends StatelessWidget {
         }
       },
       itemBuilder: (_) => [
+        if (onOpenWorkspace != null)
+          PopupMenuItem(
+            value: 'workspace',
+            enabled: isConnected,
+            child: const Row(
+              children: [
+                Icon(Icons.account_tree_outlined, size: 18),
+                SizedBox(width: 10),
+                Text('工作区与 Git'),
+              ],
+            ),
+          ),
         const PopupMenuItem(
           value: 'search',
           child: Row(
@@ -582,6 +651,7 @@ class ChatAppBar extends StatelessWidget implements PreferredSizeWidget {
   final bool isPinned;
   final VoidCallback onOpenDrawer;
   final VoidCallback? onTapTitle;
+  final VoidCallback? onOpenWorkspace;
   final VoidCallback onSearch;
   final VoidCallback onTogglePin;
   final VoidCallback onExportMarkdown;
@@ -597,6 +667,7 @@ class ChatAppBar extends StatelessWidget implements PreferredSizeWidget {
     required this.isPinned,
     required this.onOpenDrawer,
     this.onTapTitle,
+    this.onOpenWorkspace,
     required this.onSearch,
     required this.onTogglePin,
     required this.onExportMarkdown,
@@ -667,6 +738,7 @@ class ChatAppBar extends StatelessWidget implements PreferredSizeWidget {
           hasActiveSession: hasActiveSession,
           hasMessages: hasMessages,
           isPinned: isPinned,
+          onOpenWorkspace: onOpenWorkspace,
           onSearch: onSearch,
           onTogglePin: onTogglePin,
           onExportMarkdown: onExportMarkdown,

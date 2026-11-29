@@ -26,6 +26,10 @@
 	<string>Agy 需要访问相册以向对话附加图片。</string>
 	<key>NSCameraUsageDescription</key>
 	<string>Agy 需要使用相机拍摄照片以附加到对话。</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Agy 需要使用麦克风进行端侧语音听写输入指令。</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>Agy 需要使用系统语音识别将口述内容转为文字指令。</string>
 	<key>CFBundleExecutable</key>
 	<string>$(EXECUTABLE_NAME)</string>
 	<key>CFBundleIdentifier</key>

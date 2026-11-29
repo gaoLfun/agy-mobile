@@ -7,6 +7,7 @@ import 'package:agy_mobile/core/acp_parsers.dart';
 import 'package:agy_mobile/core/app_controller.dart';
 import 'package:agy_mobile/core/local_store.dart';
 import 'package:agy_mobile/core/ws_transport.dart';
+import 'package:agy_mobile/ui/widgets/composer_bar.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 class _FakeLocalNotifier implements LocalNotifier {
@@ -4281,6 +4282,304 @@ void main() {
       expect(restored.files[1].name, 'report.pdf');
       expect(restored.files[1].base64Data, isNull);
       ctrl.dispose();
+    });
+  });
+
+  group('v0.8.6 审计缺口清零与开源标杆能力回归', () {
+    test('user_message_chunk 历史回放还原用户图片与文件（text/blob）附件', () async {
+      final store = MemoryLocalStore(
+        config: const ServerConfig(host: '127.0.0.1:8795'),
+        lastSessionId: 's-replay',
+        sessions: [
+          SessionSummary(
+            sessionId: 's-replay',
+            title: '历史附件回放',
+            cwd: '/root/workspace/agy-mobile',
+            updatedAt: DateTime(2026, 11, 29),
+          ),
+        ],
+      );
+      final ctrl = AppController(
+        store: store,
+        notifier: _FakeLocalNotifier(),
+        connector: (uri, {required headers}) async {
+          return _FakeWebSocket(
+            onSend: (msg, sock) {
+              final id = msg['id'];
+              final method = msg['method'] as String?;
+              if (method == 'initialize') {
+                sock.emit({
+                  'jsonrpc': '2.0',
+                  'id': id,
+                  'result': {
+                    'agentInfo': {'name': 'Agy', 'version': '1.5.20'},
+                    'agentCapabilities': {
+                      'loadSession': true,
+                      'sessionCapabilities': {'list': {}, 'resume': {}, 'load': {}},
+                    },
+                  },
+                });
+              } else if (method == 'session/list') {
+                sock.emit({
+                  'jsonrpc': '2.0',
+                  'id': id,
+                  'result': {
+                    'sessions': [
+                      {
+                        'sessionId': 's-replay',
+                        'title': '历史附件回放',
+                        'cwd': '/root/workspace/agy-mobile',
+                      },
+                    ],
+                  },
+                });
+              } else if (method == 'session/load') {
+                sock.emit({
+                  'jsonrpc': '2.0',
+                  'method': 'session/update',
+                  'params': {
+                    'sessionId': 's-replay',
+                    'update': {
+                      'sessionUpdate': 'user_message_chunk',
+                      'content': {'type': 'text', 'text': '看图和文件'},
+                    },
+                  },
+                });
+                sock.emit({
+                  'jsonrpc': '2.0',
+                  'method': 'session/update',
+                  'params': {
+                    'sessionId': 's-replay',
+                    'update': {
+                      'sessionUpdate': 'user_message_chunk',
+                      'content': {
+                        'type': 'image',
+                        'mimeType': 'image/png',
+                        'data': 'iVBORw0KGgo=',
+                        'name': 'shot.png',
+                      },
+                    },
+                  },
+                });
+                sock.emit({
+                  'jsonrpc': '2.0',
+                  'method': 'session/update',
+                  'params': {
+                    'sessionId': 's-replay',
+                    'update': {
+                      'sessionUpdate': 'user_message_chunk',
+                      'content': {
+                        'type': 'resource',
+                        'resource': {
+                          'uri': 'file:///uploaded/app.log',
+                          'mimeType': 'text/plain',
+                          'text': 'hello log',
+                        },
+                      },
+                    },
+                  },
+                });
+                sock.emit({
+                  'jsonrpc': '2.0',
+                  'method': 'session/update',
+                  'params': {
+                    'sessionId': 's-replay',
+                    'update': {
+                      'sessionUpdate': 'user_message_chunk',
+                      'content': {
+                        'type': 'resource',
+                        'resource': {
+                          'uri': 'file:///uploaded/spec.pdf',
+                          'mimeType': 'application/pdf',
+                          'blob': 'JVBERi0=',
+                        },
+                      },
+                    },
+                  },
+                });
+                sock.emit({'jsonrpc': '2.0', 'id': id, 'result': {}});
+              } else {
+                sock.emit({'jsonrpc': '2.0', 'id': id, 'result': {}});
+              }
+            },
+          );
+        },
+      );
+
+      await ctrl.bootstrap();
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+      await ctrl.reloadSessionHistory('s-replay', true);
+
+      expect(ctrl.activeMessages.length, 1);
+      final u = ctrl.activeMessages.single;
+      expect(u.role, ChatRole.user);
+      expect(u.text, '看图和文件');
+      expect(u.images.length, 1);
+      expect(u.images.single.mimeType, 'image/png');
+      expect(u.images.single.base64Data, 'iVBORw0KGgo=');
+      expect(u.files.length, 2);
+      expect(u.files[0].name, 'app.log');
+      expect(u.files[0].textContent, 'hello log');
+      expect(u.files[1].name, 'spec.pdf');
+      expect(u.files[1].base64Data, 'JVBERi0=');
+      ctrl.dispose();
+    });
+
+    test('一键配置串 agy://connect 与 JSON 双向编解码及非法输入拦截', () {
+      const cfg = ServerConfig(
+        name: '内网主控',
+        scheme: 'ws',
+        host: '100.64.0.1:8795',
+        defaultCwd: '/root/workspace/agy-mobile',
+      );
+      final uriStr = encodeServerImportLink(cfg, 'tok-secret-demo');
+      expect(uriStr.startsWith('agy://connect?'), isTrue);
+
+      final parsedUri = parseServerImportLink(uriStr);
+      expect(parsedUri, isNotNull);
+      expect(parsedUri!.config.name, '内网主控');
+      expect(parsedUri.config.scheme, 'ws');
+      expect(parsedUri.config.host, '100.64.0.1:8795');
+      expect(parsedUri.config.defaultCwd, '/root/workspace/agy-mobile');
+      expect(parsedUri.token, 'tok-secret-demo');
+
+      final parsedJson = parseServerImportLink(
+        jsonEncode({
+          'url': 'wss://demo.example.com:8795/acp',
+          'name': '云端节点',
+          'token': 'abc123',
+          'cwd': '/srv/app',
+        }),
+      );
+      expect(parsedJson, isNotNull);
+      expect(parsedJson!.config.scheme, 'wss');
+      expect(parsedJson.config.host, 'demo.example.com:8795/acp');
+      expect(parsedJson.config.defaultCwd, '/srv/app');
+      expect(parsedJson.token, 'abc123');
+
+      expect(parseServerImportLink('not-a-valid-link'), isNull);
+      expect(parseServerImportLink('https://example.com/foo'), isNull);
+    });
+
+    test('session/new 携带 additionalDirectories 且 session/close 清理会话列表', () async {
+      final recordedNew = <Map<String, dynamic>>[];
+      final recordedClose = <String>[];
+      final store = MemoryLocalStore(
+        config: const ServerConfig(host: '127.0.0.1:8795'),
+        lastSessionId: 's-keep',
+        sessions: [
+          SessionSummary(
+            sessionId: 's-keep',
+            title: '保留会话',
+            cwd: '/root/workspace/agy-mobile',
+            updatedAt: DateTime(2026, 11, 29, 10, 0),
+          ),
+          SessionSummary(
+            sessionId: 's-bye',
+            title: '待关闭会话',
+            cwd: '/root/workspace/demo-service',
+            updatedAt: DateTime(2026, 11, 29, 9, 0),
+          ),
+        ],
+      );
+      final ctrl = AppController(
+        store: store,
+        notifier: _FakeLocalNotifier(),
+        connector: (uri, {required headers}) async {
+          return _FakeWebSocket(
+            onSend: (msg, sock) {
+              final id = msg['id'];
+              final method = msg['method'] as String?;
+              final params = (msg['params'] as Map<String, dynamic>?) ?? const {};
+              if (method == 'initialize') {
+                sock.emit({
+                  'jsonrpc': '2.0',
+                  'id': id,
+                  'result': {
+                    'agentInfo': {'name': 'Agy', 'version': '1.5.20'},
+                    'agentCapabilities': {
+                      'sessionCapabilities': {
+                        'list': {},
+                        'resume': {},
+                        'close': {},
+                        'additionalDirectories': {},
+                      },
+                    },
+                  },
+                });
+              } else if (method == 'session/list') {
+                sock.emit({
+                  'jsonrpc': '2.0',
+                  'id': id,
+                  'result': {
+                    'sessions': [
+                      {
+                        'sessionId': 's-keep',
+                        'title': '保留会话',
+                        'cwd': '/root/workspace/agy-mobile',
+                      },
+                      {
+                        'sessionId': 's-bye',
+                        'title': '待关闭会话',
+                        'cwd': '/root/workspace/demo-service',
+                      },
+                    ],
+                  },
+                });
+              } else if (method == 'session/new') {
+                recordedNew.add(params);
+                sock.emit({
+                  'jsonrpc': '2.0',
+                  'id': id,
+                  'result': {'sessionId': 's-multi-dir'},
+                });
+              } else if (method == 'session/close') {
+                recordedClose.add(params['sessionId'].toString());
+                sock.emit({'jsonrpc': '2.0', 'id': id, 'result': {}});
+              } else {
+                sock.emit({'jsonrpc': '2.0', 'id': id, 'result': {}});
+              }
+            },
+          );
+        },
+      );
+
+      await ctrl.bootstrap();
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+
+      await ctrl.createNewSession(
+        cwd: '/root/workspace/agy-mobile',
+        additionalDirectories: const ['/root/workspace/agy-acp-bridge'],
+      );
+      expect(recordedNew.single['cwd'], '/root/workspace/agy-mobile');
+      expect(
+        recordedNew.single['additionalDirectories'],
+        ['/root/workspace/agy-acp-bridge'],
+      );
+      expect(ctrl.activeSessionId, 's-multi-dir');
+
+      await ctrl.closeSession('s-bye');
+      expect(recordedClose, ['s-bye']);
+      expect(ctrl.sessions.any((s) => s.sessionId == 's-bye'), isFalse);
+      ctrl.dispose();
+    });
+
+    test('@ 文件路径模糊联想匹配与精准替换不误伤邮箱地址', () {
+      const files = [
+        'lib/main.dart',
+        'lib/ui/chat_screen.dart',
+        'lib/ui/widgets/composer_bar.dart',
+        'pubspec.yaml',
+      ];
+      expect(matchAtFileSuggestions('请检查 @comp', files), [
+        'lib/ui/widgets/composer_bar.dart',
+      ]);
+      // 邮箱中的 @ 不触发联想
+      expect(matchAtFileSuggestions('发给 test@comp', files), isEmpty);
+      expect(
+        applyAtFileSuggestion('请检查 @comp', 'lib/ui/widgets/composer_bar.dart'),
+        '请检查 @lib/ui/widgets/composer_bar.dart ',
+      );
     });
   });
 }

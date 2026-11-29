@@ -280,6 +280,102 @@ mixin _WorkspaceExtrasMixin on _AppControllerState {
     }
   }
 
+  String _activeWorkspaceCwd() {
+    final active = activeSession;
+    if (active != null && active.cwd.trim().isNotEmpty) {
+      return active.cwd.trim();
+    }
+    return config.defaultCwd.trim().isEmpty ? '/root' : config.defaultCwd.trim();
+  }
+
+  @override
+  Future<void> refreshWorkspaceFiles({bool force = false}) async {
+    if (!isConnected) return;
+    final cwd = _activeWorkspaceCwd();
+    if (!force && _workspaceFilesCwd == cwd && workspaceFiles.isNotEmpty) {
+      return;
+    }
+    try {
+      final list = await client.fetchWorkspaceFiles(cwd: cwd, limit: 200);
+      if (_disposed) return;
+      _workspaceFilesCwd = cwd;
+      workspaceFiles = List.unmodifiable(list);
+      _notifySafe();
+    } catch (e) {
+      _addLog('WARN', '刷新工作区文件索引失败: $e');
+    }
+  }
+
+  Future<WorkspaceGitStatus?> loadWorkspaceGitStatus() async {
+    if (!isConnected) return null;
+    try {
+      return await client.fetchGitStatus(cwd: _activeWorkspaceCwd());
+    } catch (e) {
+      _addLog('WARN', '读取工作区 Git 状态失败: $e');
+      return null;
+    }
+  }
+
+  Future<List<String>> searchWorkspaceFiles(String query) async {
+    if (!isConnected) return const [];
+    try {
+      return await client.fetchWorkspaceFiles(
+        cwd: _activeWorkspaceCwd(),
+        query: query,
+        limit: 120,
+      );
+    } catch (e) {
+      _addLog('WARN', '搜索工作区文件失败: $e');
+      return const [];
+    }
+  }
+
+  Future<WorkspaceFilePreview?> readWorkspaceFile(String relPath) async {
+    if (!isConnected) return null;
+    try {
+      return await client.readWorkspaceFile(
+        cwd: _activeWorkspaceCwd(),
+        filePath: relPath,
+      );
+    } catch (e) {
+      _addLog('WARN', '读取工作区文件失败: $e');
+      rethrow;
+    }
+  }
+
+  /// 调用官方 ACP session/close 关闭并清理会话。
+  Future<void> closeSession(String sessionId) async {
+    if (isConnected) {
+      try {
+        await client.closeSession(sessionId);
+      } catch (e) {
+        _addLog('WARN', '服务端关闭会话失败（继续本地清理）: $e');
+      }
+    }
+    _materializedSessions.remove(sessionId);
+    _sendingSessionIds.remove(sessionId);
+    _localPromptInFlight.remove(sessionId);
+    _cancelledSessions.remove(sessionId);
+    _queuedPromptsBySession.remove(sessionId);
+    _permissionQueue.removeWhere((p) => p.sessionId == sessionId);
+    _messagesBySession.remove(sessionId);
+    sessions = sessions.where((s) => s.sessionId != sessionId).toList();
+    if (pinnedSessionIds.contains(sessionId)) {
+      final nextPins = Set<String>.from(pinnedSessionIds)..remove(sessionId);
+      pinnedSessionIds = Set.unmodifiable(nextPins);
+      unawaited(store.savePinnedSessionIds(nextPins, serverId: _currentServerId));
+    }
+    unawaited(store.saveSessions(sessions, serverId: _currentServerId));
+    if (activeSessionId == sessionId) {
+      activeSessionId = sessions.isNotEmpty ? sessions.first.sessionId : null;
+      activeContextTokens = 0;
+      unawaited(
+        store.saveLastSessionId(activeSessionId, serverId: _currentServerId),
+      );
+    }
+    _notifySafe();
+  }
+
   Future<void> updateBridgeNotifyConfig(BridgeNotifyConfig next) async {
     final prev = bridgeNotifyConfig;
     bridgeNotifyConfig = next;

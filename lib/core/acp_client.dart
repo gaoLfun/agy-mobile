@@ -4,6 +4,8 @@ import 'dart:convert';
 import 'acp_models.dart';
 import 'ws_transport.dart';
 
+part 'acp_bridge_rpc.dart';
+
 class AcpRpcException implements Exception {
   final int code;
   final String message;
@@ -141,7 +143,7 @@ class AcpClient {
     final res = await sendRequest('initialize', {
       'protocolVersion': 1,
       'clientCapabilities': <String, dynamic>{},
-      'clientInfo': {'name': 'agy-mobile', 'version': '0.8.5'},
+      'clientInfo': {'name': 'agy-mobile', 'version': '0.8.6'},
     });
     return parseInitializeResult(res);
   }
@@ -157,10 +159,18 @@ class AcpClient {
     return parseSessionList(res);
   }
 
-  Future<AcpSessionMetadata> newSession({required String cwd}) async {
+  Future<AcpSessionMetadata> newSession({
+    required String cwd,
+    List<String> additionalDirectories = const [],
+  }) async {
+    final cleanExtra = additionalDirectories
+        .map((e) => e.trim())
+        .where((e) => e.isNotEmpty)
+        .toList();
     final res = await sendRequest('session/new', {
       'cwd': cwd,
       'mcpServers': const <dynamic>[],
+      if (cleanExtra.isNotEmpty) 'additionalDirectories': cleanExtra,
     });
     return parseSessionMetadata(res);
   }
@@ -194,69 +204,6 @@ class AcpClient {
       timeout: const Duration(seconds: 45),
     );
     return parseSessionMetadata(res, fallbackSessionId: sessionId);
-  }
-
-  Future<UsageStatsReport> fetchUsageStats({
-    required String range,
-    String? sessionId,
-  }) async {
-    final params = <String, dynamic>{
-      'range': range,
-      if (sessionId != null && sessionId.isNotEmpty) 'sessionId': sessionId,
-    };
-    final res = await sendRequest(
-      'bridge/stats',
-      params,
-      timeout: const Duration(seconds: 15),
-    );
-    return parseUsageStats(
-      res,
-      fallbackRange: range,
-      fallbackSessionId: sessionId,
-    );
-  }
-
-  Future<BridgeNotifyConfig> fetchBridgeNotifyConfig() async {
-    final res = await sendRequest(
-      'bridge/notify_config',
-      <String, dynamic>{},
-      timeout: const Duration(seconds: 15),
-    );
-    return _parseBridgeNotifyConfig(res);
-  }
-
-  Future<BridgeNotifyConfig> updateBridgeNotifyConfig(
-    BridgeNotifyConfig cfg,
-  ) async {
-    final res = await sendRequest(
-      'bridge/notify_config',
-      cfg.toJson(),
-      timeout: const Duration(seconds: 15),
-    );
-    if (!res.containsKey('enabled') &&
-        !res.containsKey('minDurationSec') &&
-        !res.containsKey('onlyWhenDisconnected') &&
-        res['config'] is! Map<String, dynamic>) {
-      return cfg;
-    }
-    return _parseBridgeNotifyConfig(res);
-  }
-
-  BridgeNotifyConfig _parseBridgeNotifyConfig(Map<String, dynamic> res) {
-    final nested = res['config'];
-    if (nested is Map<String, dynamic> && !res.containsKey('enabled')) {
-      return BridgeNotifyConfig.fromJson(nested);
-    }
-    return BridgeNotifyConfig.fromJson(res);
-  }
-
-  Future<ServerDirListing> fetchServerDirs({String? path}) async {
-    final res = await sendRequest(
-      'bridge/list_dirs',
-      {if (path != null && path.trim().isNotEmpty) 'path': path.trim()},
-      timeout: const Duration(seconds: 10),
-    );
-    return ServerDirListing.fromJson(res);
   }
 
   Future<Map<String, dynamic>> sendPrompt({

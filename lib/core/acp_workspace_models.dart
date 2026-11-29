@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'acp_models.dart';
 
 class SessionProjectGroup {
@@ -357,4 +359,170 @@ class ServerDirListing {
       dirs: List.unmodifiable(dirs),
     );
   }
+}
+
+class GitChangedFile {
+  final String path;
+  final String status; // modified / added / deleted / renamed / untracked
+
+  const GitChangedFile({required this.path, required this.status});
+
+  factory GitChangedFile.fromJson(Map<String, dynamic> j) => GitChangedFile(
+        path: (j['path'] as String?) ?? '',
+        status: (j['status'] as String?) ?? 'modified',
+      );
+}
+
+class WorkspaceGitStatus {
+  final String cwd;
+  final bool isRepo;
+  final String branch;
+  final int dirtyCount;
+  final int untrackedCount;
+  final List<GitChangedFile> files;
+  final List<FileDiffItem> diffs;
+
+  const WorkspaceGitStatus({
+    required this.cwd,
+    required this.isRepo,
+    this.branch = '',
+    this.dirtyCount = 0,
+    this.untrackedCount = 0,
+    this.files = const [],
+    this.diffs = const [],
+  });
+
+  factory WorkspaceGitStatus.fromJson(Map<String, dynamic> j) {
+    final rawFiles = (j['files'] as List<dynamic>?) ?? const [];
+    final rawDiffs = (j['diffs'] as List<dynamic>?) ?? const [];
+    return WorkspaceGitStatus(
+      cwd: (j['cwd'] as String?) ?? '',
+      isRepo: j['isRepo'] == true,
+      branch: (j['branch'] as String?) ?? '',
+      dirtyCount: (j['dirtyCount'] as num?)?.toInt() ?? 0,
+      untrackedCount: (j['untrackedCount'] as num?)?.toInt() ?? 0,
+      files: List.unmodifiable([
+        for (final item in rawFiles)
+          if (item is Map<String, dynamic>) GitChangedFile.fromJson(item),
+      ]),
+      diffs: List.unmodifiable([
+        for (final item in rawDiffs)
+          if (item is Map<String, dynamic>) FileDiffItem.fromJson(item),
+      ]),
+    );
+  }
+}
+
+class WorkspaceFilePreview {
+  final String path;
+  final int sizeBytes;
+  final bool truncated;
+  final String content;
+
+  const WorkspaceFilePreview({
+    required this.path,
+    required this.sizeBytes,
+    this.truncated = false,
+    this.content = '',
+  });
+
+  factory WorkspaceFilePreview.fromJson(Map<String, dynamic> j) =>
+      WorkspaceFilePreview(
+        path: (j['path'] as String?) ?? '',
+        sizeBytes: (j['sizeBytes'] as num?)?.toInt() ?? 0,
+        truncated: j['truncated'] == true,
+        content: (j['content'] as String?) ?? '',
+      );
+}
+
+class ImportedServerBundle {
+  final ServerConfig config;
+  final String token;
+
+  const ImportedServerBundle({required this.config, required this.token});
+}
+
+/// 生成一键迁移/分享配置串（agy://connect?name=...&scheme=...&host=...&token=...&cwd=...）。
+String encodeServerImportLink(ServerConfig cfg, String token) {
+  return Uri(
+    scheme: 'agy',
+    host: 'connect',
+    queryParameters: {
+      'name': cfg.name,
+      'scheme': cfg.scheme == 'wss' ? 'wss' : 'ws',
+      'host': cfg.normalizedHost,
+      if (token.trim().isNotEmpty) 'token': token.trim(),
+      'cwd': cfg.defaultCwd.trim().isEmpty ? '/root' : cfg.defaultCwd.trim(),
+    },
+  ).toString();
+}
+
+/// 解析剪贴板一键配置串（支持 agy://connect?... 与 JSON 对象两种格式）。
+ImportedServerBundle? parseServerImportLink(String raw) {
+  final text = raw.trim();
+  if (text.isEmpty) return null;
+  if (text.startsWith('{') && text.endsWith('}')) {
+    try {
+      final decoded = jsonDecode(text);
+      if (decoded is Map<String, dynamic>) {
+        var host = ((decoded['host'] as String?) ?? '').trim();
+        var scheme =
+            ((decoded['scheme'] as String?) ?? 'ws').toLowerCase() == 'wss'
+                ? 'wss'
+                : 'ws';
+        final urlRaw = ((decoded['url'] as String?) ?? '').trim();
+        if (host.isEmpty && urlRaw.isNotEmpty) {
+          final parsedUrl = Uri.tryParse(urlRaw);
+          if (parsedUrl != null && parsedUrl.host.isNotEmpty) {
+            scheme = parsedUrl.scheme.toLowerCase() == 'wss' ||
+                    parsedUrl.scheme.toLowerCase() == 'https'
+                ? 'wss'
+                : 'ws';
+            final portPart = parsedUrl.hasPort ? ':${parsedUrl.port}' : '';
+            final pathPart =
+                parsedUrl.path.isNotEmpty && parsedUrl.path != '/'
+                    ? parsedUrl.path
+                    : '';
+            host = '${parsedUrl.host}$portPart$pathPart';
+          }
+        }
+        if (host.isEmpty) return null;
+        final name = ((decoded['name'] as String?) ?? '').trim();
+        final cwd = ((decoded['cwd'] as String?) ??
+                (decoded['defaultCwd'] as String?) ??
+                '/root')
+            .trim();
+        final token = ((decoded['token'] as String?) ?? '').trim();
+        return ImportedServerBundle(
+          config: ServerConfig(
+            name: name.isEmpty ? '导入的主机' : name,
+            scheme: scheme,
+            host: host,
+            defaultCwd: cwd.isEmpty ? '/root' : cwd,
+          ),
+          token: token,
+        );
+      }
+    } catch (_) {
+      return null;
+    }
+  }
+  final uri = Uri.tryParse(text);
+  if (uri == null || uri.scheme.toLowerCase() != 'agy') return null;
+  final q = uri.queryParameters;
+  final host = (q['host'] ?? '').trim();
+  if (host.isEmpty) return null;
+  final scheme = (q['scheme'] ?? 'ws').toLowerCase() == 'wss' ? 'wss' : 'ws';
+  final name = (q['name'] ?? '').trim();
+  final cwd = (q['cwd'] ?? q['defaultCwd'] ?? '/root').trim();
+  final token = (q['token'] ?? '').trim();
+  return ImportedServerBundle(
+    config: ServerConfig(
+      name: name.isEmpty ? '导入的主机' : name,
+      scheme: scheme,
+      host: host,
+      defaultCwd: cwd.isEmpty ? '/root' : cwd,
+    ),
+    token: token,
+  );
 }

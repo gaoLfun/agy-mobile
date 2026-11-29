@@ -90,6 +90,51 @@ class _SettingsScreenState extends State<SettingsScreen> {
     }
   }
 
+  Future<void> _importFromClipboard() async {
+    final data = await Clipboard.getData(Clipboard.kTextPlain);
+    if (!mounted) return;
+    final bundle = parseServerImportLink(data?.text ?? '');
+    if (bundle == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('剪贴板未识别到 agy://connect?... 或 JSON 配置串'),
+        ),
+      );
+      return;
+    }
+    setState(() {
+      _nameCtrl.text = bundle.config.name;
+      _scheme = bundle.config.scheme;
+      _hostCtrl.text = bundle.config.host;
+      _tokenCtrl.text = bundle.token;
+      _cwdCtrl.text = bundle.config.defaultCwd;
+    });
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text('已填入「${bundle.config.name}」，点击下方保存并连接即可')),
+    );
+  }
+
+  void _copyShareConfigLink() {
+    final host = _hostCtrl.text.trim();
+    if (host.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('请先填写主机地址与端口')),
+      );
+      return;
+    }
+    final cfg = ServerConfig(
+      name: _nameCtrl.text.trim().isEmpty ? '我的主机' : _nameCtrl.text.trim(),
+      scheme: _scheme,
+      host: host,
+      defaultCwd: _cwdCtrl.text.trim().isEmpty ? '/root' : _cwdCtrl.text.trim(),
+    );
+    final link = encodeServerImportLink(cfg, _tokenCtrl.text.trim());
+    Clipboard.setData(ClipboardData(text: link));
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text('已复制一键配置串（含 Token，请妥善保管）')),
+    );
+  }
+
   Future<void> _saveAndConnect() async {
     final host = _hostCtrl.text.trim();
     if (host.isEmpty) {
@@ -324,7 +369,33 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   ServerProfilesCard(controller: ctrl),
                 ],
                 const SizedBox(height: 14),
-                Text('当前服务器连接参数', style: theme.textTheme.titleSmall),
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text('当前服务器连接参数', style: theme.textTheme.titleSmall),
+                    ),
+                    TextButton.icon(
+                      onPressed: _importFromClipboard,
+                      icon: const Icon(Icons.content_paste_go_rounded, size: 16),
+                      label: const Text('剪贴板导入'),
+                      style: TextButton.styleFrom(
+                        visualDensity: VisualDensity.compact,
+                        padding: const EdgeInsets.symmetric(horizontal: 8),
+                      ),
+                    ),
+                    IconButton(
+                      tooltip: '复制一键配置串',
+                      visualDensity: VisualDensity.compact,
+                      constraints: const BoxConstraints(
+                        minWidth: 32,
+                        minHeight: 32,
+                      ),
+                      padding: EdgeInsets.zero,
+                      icon: const Icon(Icons.ios_share_rounded, size: 17),
+                      onPressed: _copyShareConfigLink,
+                    ),
+                  ],
+                ),
                 const SizedBox(height: 10),
                 TextField(
                   controller: _nameCtrl,

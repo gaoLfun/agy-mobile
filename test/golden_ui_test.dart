@@ -380,7 +380,7 @@ void main() {
     await tester.enterText(find.widgetWithText(TextField, '搜索当前对话…'), 'ACP');
     await tester.pumpAndSettle();
     await tester.enterText(
-      find.widgetWithText(TextField, '输入指令，切后台不刷新…'),
+      find.widgetWithText(TextField, '输入指令，/ 或 @…'),
       '继续下一轮审查',
     );
     await tester.pumpAndSettle();
@@ -494,7 +494,7 @@ void main() {
     await tester.pumpWidget(AgyMobileApp(controller: ctrl));
     await tester.pumpAndSettle();
     await tester.enterText(
-      find.widgetWithText(TextField, '输入指令，切后台不刷新…'),
+      find.widgetWithText(TextField, '输入指令，/ 或 @…'),
       '请协助核查以下 v0.4.0 变更：\n1. 离线任务完成与审批提醒阈值\n2. 上下文占用率预警与 /compact 快捷触发\n3. 收藏夹与长按用户气泡快捷编辑重发',
     );
     await tester.pumpAndSettle();

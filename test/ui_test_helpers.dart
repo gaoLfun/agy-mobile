@@ -11,6 +11,8 @@ import 'package:material_ui/material_ui.dart';
 class RetryFakeWebSocket implements AcpWebSocket {
   final StreamController<String> _incoming = StreamController<String>();
   final List<Map<String, dynamic>> sentPrompts = [];
+  final List<Map<String, dynamic>> newSessionCalls = [];
+  final List<String> closedSessionIds = [];
 
   @override
   Stream<String> get messages => _incoming.stream;
@@ -34,14 +36,27 @@ class RetryFakeWebSocket implements AcpWebSocket {
         'agentInfo': {'name': 'FakeACP', 'version': '1.0'},
         'agentCapabilities': {
           'loadSession': true,
-          'promptCapabilities': {'image': true},
-          'sessionCapabilities': {'resume': {}, 'load': {}, 'list': {}},
+          'promptCapabilities': {'image': true, 'embeddedContext': true},
+          'sessionCapabilities': {
+            'resume': {},
+            'load': {},
+            'list': {},
+            'close': {},
+            'additionalDirectories': {},
+          },
         },
       });
     } else if (method == 'session/list') {
       _reply(id, {'sessions': const []});
     } else if (method == 'session/resume' || method == 'session/load') {
       _reply(id, {'sessionId': params['sessionId'] ?? 's1'});
+    } else if (method == 'session/new') {
+      newSessionCalls.add(params);
+      _reply(id, {'sessionId': 's-new-${newSessionCalls.length}'});
+    } else if (method == 'session/close') {
+      final sid = params['sessionId']?.toString() ?? '';
+      if (sid.isNotEmpty) closedSessionIds.add(sid);
+      _reply(id, const {});
     } else if (method == 'session/prompt') {
       sentPrompts.add(params);
       _reply(id, {'stopReason': 'end_turn'});
@@ -54,6 +69,39 @@ class RetryFakeWebSocket implements AcpWebSocket {
           {'name': 'agy-mobile', 'path': '/root/workspace/agy-mobile'},
           {'name': 'demo-service', 'path': '/root/workspace/demo-service'},
         ],
+      });
+    } else if (method == 'bridge/git_status') {
+      _reply(id, {
+        'cwd': params['cwd'] ?? '/root/workspace/agy-mobile',
+        'isRepo': true,
+        'branch': 'main',
+        'dirtyCount': 1,
+        'files': [
+          {
+            'path': 'lib/main.dart',
+            'status': 'M',
+            'staged': false,
+            'untracked': false,
+            'oldText': 'void main() {}\n',
+            'newText': 'void main() => runApp();\n',
+          },
+        ],
+      });
+    } else if (method == 'bridge/list_files') {
+      _reply(id, {
+        'cwd': params['cwd'] ?? '/root/workspace/agy-mobile',
+        'files': [
+          'lib/main.dart',
+          'lib/ui/chat_screen.dart',
+          'pubspec.yaml',
+        ],
+      });
+    } else if (method == 'bridge/read_file') {
+      _reply(id, {
+        'path': params['path'] ?? 'lib/main.dart',
+        'size': 25,
+        'truncated': false,
+        'content': 'void main() => runApp();\n',
       });
     } else {
       _reply(id, const {});

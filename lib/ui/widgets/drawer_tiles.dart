@@ -182,6 +182,7 @@ class DrawerSessionTile extends StatelessWidget {
   final bool pinned;
   final SessionRunStatus runStatus;
   final VoidCallback onTap;
+  final VoidCallback? onLongPress;
   final VoidCallback onTogglePin;
 
   const DrawerSessionTile({
@@ -192,6 +193,7 @@ class DrawerSessionTile extends StatelessWidget {
     required this.pinned,
     this.runStatus = SessionRunStatus.idle,
     required this.onTap,
+    this.onLongPress,
     required this.onTogglePin,
   });
 
@@ -262,6 +264,7 @@ class DrawerSessionTile extends StatelessWidget {
           onPressed: onTogglePin,
         ),
         onTap: onTap,
+        onLongPress: onLongPress,
       ),
     );
   }

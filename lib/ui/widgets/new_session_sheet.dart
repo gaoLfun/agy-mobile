@@ -5,12 +5,22 @@ import 'package:material_ui/material_ui.dart';
 import '../../core/acp_models.dart';
 import '../../core/app_controller.dart';
 
-/// 新建会话工作空间选择弹窗：快捷选择最近项目、在线浏览服务器目录或自定义路径。
-Future<String?> showNewSessionSheet({
+class NewSessionSelection {
+  final String cwd;
+  final List<String> additionalDirectories;
+
+  const NewSessionSelection({
+    required this.cwd,
+    this.additionalDirectories = const [],
+  });
+}
+
+/// 新建会话工作空间选择弹窗：快捷选择最近项目、在线浏览服务器目录、附加多目录或自定义路径。
+Future<NewSessionSelection?> showNewSessionSheet({
   required BuildContext context,
   required AppController controller,
 }) {
-  return showModalBottomSheet<String>(
+  return showModalBottomSheet<NewSessionSelection>(
     context: context,
     isScrollControlled: true,
     useSafeArea: true,
@@ -30,6 +40,7 @@ class _NewSessionSheetBody extends StatefulWidget {
 
 class _NewSessionSheetBodyState extends State<_NewSessionSheetBody> {
   final TextEditingController _pathCtrl = TextEditingController();
+  final List<String> _extraDirs = [];
   ServerDirListing? _listing;
   bool _loadingDirs = false;
   String? _browseError;
@@ -94,10 +105,25 @@ class _NewSessionSheetBodyState extends State<_NewSessionSheetBody> {
     return out;
   }
 
+  void _toggleExtraDir(String raw) {
+    final norm = _normDir(raw);
+    if (norm.isEmpty) return;
+    setState(() {
+      if (_extraDirs.contains(norm)) {
+        _extraDirs.remove(norm);
+      } else {
+        _extraDirs.add(norm);
+      }
+    });
+  }
+
   void _pickAndClose(String cwd) {
-    final trimmed = cwd.trim();
+    final trimmed = _normDir(cwd);
     if (trimmed.isEmpty) return;
-    Navigator.of(context).pop(trimmed);
+    final extras = _extraDirs.where((d) => d != trimmed).toList(growable: false);
+    Navigator.of(context).pop(
+      NewSessionSelection(cwd: trimmed, additionalDirectories: extras),
+    );
   }
 
   @override
@@ -205,6 +231,29 @@ class _NewSessionSheetBodyState extends State<_NewSessionSheetBody> {
                       );
                     }).toList(),
                   ),
+                  if (_extraDirs.isNotEmpty) ...[
+                    const SizedBox(height: 12),
+                    Text(
+                      '附加关联目录 (${_extraDirs.length})',
+                      style: theme.textTheme.labelMedium?.copyWith(
+                        color: theme.colorScheme.primary,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    const SizedBox(height: 6),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      children: _extraDirs.map((dir) {
+                        final label = dir == '/' ? '/' : dir.split('/').last;
+                        return InputChip(
+                          label: Text(label),
+                          tooltip: dir,
+                          onDeleted: () => _toggleExtraDir(dir),
+                        );
+                      }).toList(),
+                    ),
+                  ],
                   const SizedBox(height: 16),
                   Row(
                     children: [
@@ -304,6 +353,25 @@ class _NewSessionSheetBodyState extends State<_NewSessionSheetBody> {
                               trailing: Row(
                                 mainAxisSize: MainAxisSize.min,
                                 children: [
+                                  IconButton(
+                                    tooltip: '附加为关联目录',
+                                    visualDensity: VisualDensity.compact,
+                                    constraints: const BoxConstraints(
+                                      minWidth: 30,
+                                      minHeight: 30,
+                                    ),
+                                    padding: EdgeInsets.zero,
+                                    icon: Icon(
+                                      _extraDirs.contains(
+                                        _normDir(_listing!.dirs[i].path),
+                                      )
+                                          ? Icons.playlist_add_check_rounded
+                                          : Icons.playlist_add_rounded,
+                                      size: 17,
+                                    ),
+                                    onPressed: () =>
+                                        _toggleExtraDir(_listing!.dirs[i].path),
+                                  ),
                                   TextButton(
                                     onPressed: () =>
                                         _pickAndClose(_listing!.dirs[i].path),

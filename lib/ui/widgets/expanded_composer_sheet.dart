@@ -10,6 +10,7 @@ void showExpandedComposerSheet({
   required AppController controller,
   required TextEditingController inputController,
   int pendingImageCount = 0,
+  int pendingFileCount = 0,
   required ValueChanged<String> onDraftChanged,
   required VoidCallback onSend,
 }) {
@@ -22,6 +23,7 @@ void showExpandedComposerSheet({
       controller: controller,
       inputController: inputController,
       pendingImageCount: pendingImageCount,
+      pendingFileCount: pendingFileCount,
       onDraftChanged: onDraftChanged,
       onSend: onSend,
     ),
@@ -32,6 +34,7 @@ class _ExpandedComposerBody extends StatefulWidget {
   final AppController controller;
   final TextEditingController inputController;
   final int pendingImageCount;
+  final int pendingFileCount;
   final ValueChanged<String> onDraftChanged;
   final VoidCallback onSend;
 
@@ -39,6 +42,7 @@ class _ExpandedComposerBody extends StatefulWidget {
     required this.controller,
     required this.inputController,
     this.pendingImageCount = 0,
+    this.pendingFileCount = 0,
     required this.onDraftChanged,
     required this.onSend,
   });
@@ -92,9 +96,19 @@ class _ExpandedComposerBodyState extends State<_ExpandedComposerBody> {
     _syncToMain('');
   }
 
+  bool get _hasPendingAttachment =>
+      widget.pendingImageCount > 0 || widget.pendingFileCount > 0;
+
+  String _countBadgeText(int charCount) {
+    final parts = <String>['$charCount 字'];
+    if (widget.pendingImageCount > 0) parts.add('图 x${widget.pendingImageCount}');
+    if (widget.pendingFileCount > 0) parts.add('文件 x${widget.pendingFileCount}');
+    return parts.join(' · ');
+  }
+
   void _handleSend() {
     final hasContent =
-        _editCtrl.text.trim().isNotEmpty || widget.pendingImageCount > 0;
+        _editCtrl.text.trim().isNotEmpty || _hasPendingAttachment;
     if (!hasContent || !widget.controller.isConnected) {
       return;
     }
@@ -143,9 +157,7 @@ class _ExpandedComposerBodyState extends State<_ExpandedComposerBody> {
                             borderRadius: BorderRadius.circular(10),
                           ),
                           child: Text(
-                            widget.pendingImageCount > 0
-                                ? '${val.text.length} 字 · 图 x${widget.pendingImageCount}'
-                                : '${val.text.length} 字',
+                            _countBadgeText(val.text.length),
                             style: theme.textTheme.labelSmall?.copyWith(
                               color: theme.colorScheme.onSurfaceVariant,
                             ),
@@ -187,8 +199,8 @@ class _ExpandedComposerBodyState extends State<_ExpandedComposerBody> {
                   child: ValueListenableBuilder<TextEditingValue>(
                     valueListenable: _editCtrl,
                     builder: (_, val, _) {
-                      final hasContent = val.text.trim().isNotEmpty ||
-                          widget.pendingImageCount > 0;
+                      final hasContent =
+                          val.text.trim().isNotEmpty || _hasPendingAttachment;
                       return Row(
                         children: [
                           TextButton.icon(

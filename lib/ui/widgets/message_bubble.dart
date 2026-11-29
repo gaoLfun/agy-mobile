@@ -61,20 +61,28 @@ void showFullscreenImagePreview(
   );
 }
 
-/// 长按用户气泡弹出原生快捷操作弹窗：「编辑并重发」（完整带回图文附件）与「复制原文」。
+/// 长按用户气泡弹出原生快捷操作弹窗：「编辑并重发」（完整带回图文与文件附件）与「复制原文」。
 void showUserMessageActionsSheet({
   required BuildContext context,
   required ChatMessage message,
   required bool hapticEnabled,
-  required void Function(String text, List<ChatImageAttachment> images)
-      onEditAndResend,
+  required void Function(
+    String text,
+    List<ChatImageAttachment> images,
+    List<ChatFileAttachment> files,
+  ) onEditAndResend,
 }) {
   final hasText = message.text.trim().isNotEmpty;
   final hasImages = message.images.isNotEmpty;
-  if (!hasText && !hasImages) return;
+  final hasFiles = message.files.isNotEmpty;
+  if (!hasText && !hasImages && !hasFiles) return;
   if (hapticEnabled) {
     HapticFeedback.mediumImpact();
   }
+  final attachParts = <String>[
+    if (hasImages) '${message.images.length} 张原图',
+    if (hasFiles) '${message.files.length} 个文件',
+  ];
   showModalBottomSheet<void>(
     context: context,
     showDragHandle: true,
@@ -84,9 +92,9 @@ void showUserMessageActionsSheet({
         children: [
           ListTile(
             leading: const Icon(Icons.edit_outlined),
-            title: Text(hasText ? '编辑并重发' : '重新附加图片编辑'),
-            subtitle: hasImages
-                ? Text('将一并带回 ${message.images.length} 张原图附件')
+            title: Text(hasText ? '编辑并重发' : '重新附加附件编辑'),
+            subtitle: attachParts.isNotEmpty
+                ? Text('将一并带回 ${attachParts.join('、')}附件')
                 : null,
             onTap: () {
               if (hapticEnabled) {
@@ -96,6 +104,7 @@ void showUserMessageActionsSheet({
               onEditAndResend(
                 message.text,
                 List<ChatImageAttachment>.from(message.images),
+                List<ChatFileAttachment>.from(message.files),
               );
             },
           ),

@@ -77,7 +77,7 @@ void main() {
     ctrl.dispose();
   });
 
-  testWidgets('v0.5.0 顶栏更多菜单去重校验（仅保留当前会话 4 项操作）', (tester) async {
+  testWidgets('v0.5.0 顶栏更多菜单去重校验（仅保留当前会话专属操作）', (tester) async {
     await setTestViewport(tester, const Size(390, 844));
     final ctrl = buildRichController();
     await tester.pumpWidget(AgyMobileApp(controller: ctrl));
@@ -85,6 +85,7 @@ void main() {
     await tester.tap(find.byTooltip('更多操作'));
     await tester.pumpAndSettle();
     expect(find.text('搜索对话'), findsOneWidget);
+    expect(find.text('工作区与 Git'), findsOneWidget);
     expect(find.text('取消置顶会话'), findsOneWidget);
     expect(find.text('导出 Markdown'), findsOneWidget);
     expect(find.text('重新加载历史'), findsOneWidget);
@@ -673,7 +674,7 @@ void main() {
     expect(find.byIcon(Icons.arrow_downward_rounded), findsOneWidget);
 
     await tester.enterText(
-      find.widgetWithText(TextField, '输入指令，切后台不刷新…'),
+      find.widgetWithText(TextField, '输入指令，/ 或 @…'),
       '刚发的新指令',
     );
     await tester.pump();
@@ -1051,6 +1052,215 @@ void main() {
       find.widgetWithIcon(IconButton, Icons.arrow_upward_rounded),
     );
     expect(sendBtn.onPressed, isNotNull);
+    expect(tester.takeException(), isNull);
+    ctrl.dispose();
+  });
+
+  testWidgets('v0.8.6 附件重试/编辑/全屏徽标、工作区 Git/文件预览、@联想、语音听写与一键导入回归', (
+    tester,
+  ) async {
+    await setTestViewport(tester, const Size(390, 844));
+    const tinyPngBase64 =
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+    final fakeWs = RetryFakeWebSocket();
+    final ctrl = AppController(
+      store: MemoryLocalStore(),
+      notifier: NoopLocalNotifier(),
+      connector: (_, {required headers}) async => fakeWs,
+    );
+    ctrl.seedForTest(
+      config: const ServerConfig(
+        name: '主控服务器',
+        scheme: 'ws',
+        host: '100.64.0.1:8795',
+        defaultCwd: '/root/workspace/agy-mobile',
+      ),
+      sessions: [
+        SessionSummary(
+          sessionId: 's1',
+          title: '工作区回归会话',
+          cwd: '/root/workspace/agy-mobile',
+          updatedAt: DateTime(2026, 11, 29, 15, 20),
+        ),
+      ],
+      activeSessionId: 's1',
+      messagesBySession: {
+        's1': [
+          ChatMessage(
+            id: 'u-file-only',
+            role: ChatRole.user,
+            text: '',
+            files: const [
+              ChatFileAttachment(
+                name: 'notes.md',
+                mimeType: 'text/markdown',
+                sizeBytes: 12,
+                textContent: '# Demo\n',
+              ),
+            ],
+            createdAt: DateTime(2026, 11, 29, 15, 21),
+          ),
+          ChatMessage(
+            id: 'a-1',
+            role: ChatRole.assistant,
+            text: '已收到文件',
+            createdAt: DateTime(2026, 11, 29, 15, 22),
+          ),
+        ],
+      },
+    );
+    await ctrl.connectAndSync();
+    await tester.pumpWidget(AgyMobileApp(controller: ctrl));
+    await tester.pumpAndSettle();
+
+    // 1) 纯文件末轮快捷重试：按钮可见，点击后透传原文件 resource 块
+    expect(find.text('重试'), findsOneWidget);
+    await tester.tap(find.text('重试'));
+    await tester.pumpAndSettle();
+    expect(fakeWs.sentPrompts.length, 1);
+    final retryBlocks = fakeWs.sentPrompts.single['prompt'] as List<dynamic>;
+    expect(retryBlocks.any((b) => (b as Map)['type'] == 'resource'), isTrue);
+
+    // 2) 长按纯文件气泡「编辑并重发」带回文件附件到待发区
+    await tester.longPress(find.textContaining('notes.md').first);
+    await tester.pumpAndSettle();
+    expect(find.text('将一并带回 1 个文件附件'), findsOneWidget);
+    await tester.tap(find.text('重新附加附件编辑'));
+    await tester.pumpAndSettle();
+
+    // 3) 全屏编辑弹窗徽标区分图片与文件数量（先点全屏按钮验证已带回的文件显示「文件 x1」）
+    await tester.tap(find.byTooltip('全屏编辑'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('文件 x1'), findsOneWidget);
+    Navigator.of(tester.element(find.textContaining('文件 x1'))).pop();
+    await tester.pumpAndSettle();
+
+    // 4) 顶栏更多 -> 工作区与 Git -> 切项目文件 Tab -> 预览并 @引用回输入框
+    await tester.tap(find.byTooltip('更多操作'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('工作区与 Git'));
+    await tester.pumpAndSettle();
+    expect(find.text('工作区与 Git（0 Token）'), findsOneWidget);
+    expect(find.textContaining('分支：main'), findsOneWidget);
+    expect(find.text('lib/main.dart'), findsOneWidget);
+
+    await tester.tap(find.textContaining('项目文件'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('lib/main.dart'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('void main() => runApp();'), findsOneWidget);
+    await tester.tap(find.text('引用'));
+    await tester.pumpAndSettle();
+
+    final textField = tester.widget<TextField>(find.byType(TextField).last);
+    expect(textField.controller?.text, contains('@lib/main.dart'));
+
+    // 5) 语音听写按钮调用原生通道并接收 onVoiceResult 实时写回输入框
+    var voiceStarted = false;
+    const nativeCh = MethodChannel('com.gaolfun.agymobile/native');
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      nativeCh,
+      (call) async {
+        if (call.method == 'startVoiceInput') {
+          voiceStarted = true;
+          return true;
+        }
+        if (call.method == 'stopVoiceInput') return true;
+        return null;
+      },
+    );
+    addTearDown(() {
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        nativeCh,
+        null,
+      );
+    });
+
+    await tester.tap(find.byTooltip('语音输入'));
+    await tester.pump();
+    expect(voiceStarted, isTrue);
+
+    final voiceCodec = const StandardMethodCodec();
+    await tester.binding.defaultBinaryMessenger.handlePlatformMessage(
+      nativeCh.name,
+      voiceCodec.encodeMethodCall(
+        const MethodCall('onVoiceResult', {'text': '帮我看下日志', 'isFinal': true}),
+      ),
+      (_) {},
+    );
+    await tester.pumpAndSettle();
+    expect(textField.controller?.text, contains('帮我看下日志'));
+
+    // 6) SettingsScreen 剪贴板一键导入 agy://connect?...
+    final importLink = encodeServerImportLink(
+      const ServerConfig(
+        name: '新测试节点',
+        scheme: 'wss',
+        host: '100.64.9.9:8795',
+        defaultCwd: '/srv/demo',
+      ),
+      'tok-imported-99',
+    );
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      SystemChannels.platform,
+      (call) async {
+        if (call.method == 'Clipboard.getData') {
+          return <String, dynamic>{'text': importLink};
+        }
+        return null;
+      },
+    );
+    addTearDown(() {
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        SystemChannels.platform,
+        null,
+      );
+    });
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AgyTheme.light(),
+        home: SettingsScreen(controller: ctrl),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.scrollUntilVisible(
+      find.text('剪贴板导入'),
+      200,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.tap(find.text('剪贴板导入'));
+    await tester.pumpAndSettle();
+    expect(find.text('100.64.9.9:8795'), findsOneWidget);
+    expect(find.text('/srv/demo'), findsOneWidget);
+
+    // 7) 同时带图片与文件附件时全屏编辑框显示「图 x1 · 文件 x2」
+    final editCtrl = TextEditingController(text: tinyPngBase64.substring(0, 8));
+    addTearDown(editCtrl.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AgyTheme.light(),
+        home: Builder(
+          builder: (ctx) => Scaffold(
+            body: TextButton(
+              onPressed: () => showExpandedComposerSheet(
+                context: ctx,
+                controller: ctrl,
+                inputController: editCtrl,
+                pendingImageCount: 1,
+                pendingFileCount: 2,
+                onDraftChanged: (_) {},
+                onSend: () {},
+              ),
+              child: const Text('打开混合附件编辑器'),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('打开混合附件编辑器'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('图 x1 · 文件 x2'), findsOneWidget);
     expect(tester.takeException(), isNull);
     ctrl.dispose();
   });

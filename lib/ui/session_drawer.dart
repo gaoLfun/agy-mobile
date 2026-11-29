@@ -49,6 +49,37 @@ class _SessionDrawerState extends State<SessionDrawer> {
         s.cwd.toLowerCase().contains(q);
   }
 
+  Future<void> _confirmCloseSession(
+    BuildContext context,
+    AppController ctrl,
+    SessionSummary item,
+  ) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('关闭并移除会话'),
+        content: Text('确定关闭「${item.title}」并从列表移除？\n（将调用官方 ACP session/close 释放服务端内存）'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(
+              backgroundColor: Theme.of(ctx).colorScheme.error,
+              foregroundColor: Theme.of(ctx).colorScheme.onError,
+            ),
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('关闭会话'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed == true) {
+      await ctrl.closeSession(item.sessionId);
+    }
+  }
+
   String _formatTime(DateTime dt) {
     if (dt.millisecondsSinceEpoch <= 0) return '';
     final m = dt.month.toString().padLeft(2, '0');
@@ -202,13 +233,19 @@ class _SessionDrawerState extends State<SessionDrawer> {
                     child: FilledButton.icon(
                       onPressed: ctrl.isConnected
                           ? () async {
-                              final chosenCwd = await showNewSessionSheet(
+                              final selection = await showNewSessionSheet(
                                 context: context,
                                 controller: ctrl,
                               );
-                              if (chosenCwd == null || !context.mounted) return;
+                              if (selection == null || !context.mounted) return;
                               Navigator.of(context).pop();
-                              unawaited(ctrl.createNewSession(cwd: chosenCwd));
+                              unawaited(
+                                ctrl.createNewSession(
+                                  cwd: selection.cwd,
+                                  additionalDirectories:
+                                      selection.additionalDirectories,
+                                ),
+                              );
                             }
                           : null,
                       icon: const Icon(Icons.add_rounded, size: 18),
@@ -438,6 +475,9 @@ class _SessionDrawerState extends State<SessionDrawer> {
               Navigator.of(context).pop();
               ctrl.selectSession(item.sessionId);
             },
+            onLongPress: () => unawaited(
+              _confirmCloseSession(context, ctrl, item),
+            ),
             onTogglePin: () => ctrl.togglePinSession(item.sessionId),
           ),
         );
@@ -490,6 +530,9 @@ class _SessionDrawerState extends State<SessionDrawer> {
                   Navigator.of(context).pop();
                   ctrl.selectSession(item.sessionId);
                 },
+                onLongPress: () => unawaited(
+                  _confirmCloseSession(context, ctrl, item),
+                ),
                 onTogglePin: () => ctrl.togglePinSession(item.sessionId),
               ),
             );
@@ -522,6 +565,9 @@ class _SessionDrawerState extends State<SessionDrawer> {
               Navigator.of(context).pop();
               ctrl.selectSession(item.sessionId);
             },
+            onLongPress: () => unawaited(
+              _confirmCloseSession(context, ctrl, item),
+            ),
             onTogglePin: () => ctrl.togglePinSession(item.sessionId),
           ),
         );

@@ -97,6 +97,8 @@ mixin _ServerProfileMixin on _AppControllerState {
     activeContextTokens = 0;
     activeContextLimit = 1000000;
     bridgeNotifyConfig = const BridgeNotifyConfig();
+    workspaceFiles = const [];
+    _workspaceFilesCwd = null;
     errorMessage = null;
     phase = ConnectionPhase.disconnected;
     _notifySafe();
@@ -195,6 +197,8 @@ mixin _ServerProfileMixin on _AppControllerState {
     activeContextTokens = 0;
     activeContextLimit = 1000000;
     bridgeNotifyConfig = const BridgeNotifyConfig();
+    workspaceFiles = const [];
+    _workspaceFilesCwd = null;
     errorMessage = null;
     await store.saveActiveServerId(null);
     await store.saveConfig(config);

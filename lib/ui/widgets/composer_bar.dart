@@ -18,6 +18,9 @@ class ComposerBar extends StatelessWidget {
   final VoidCallback? onExpandInput;
   final VoidCallback? onApplyCompact;
   final ValueChanged<SlashCommandOption>? onSelectSlashCommand;
+  final ValueChanged<String>? onSelectAtFile;
+  final bool isVoiceListening;
+  final VoidCallback? onToggleVoice;
   final VoidCallback onSend;
   final VoidCallback onCancel;
   final VoidCallback onTapModel;
@@ -40,6 +43,9 @@ class ComposerBar extends StatelessWidget {
     this.onExpandInput,
     this.onApplyCompact,
     this.onSelectSlashCommand,
+    this.onSelectAtFile,
+    this.isVoiceListening = false,
+    this.onToggleVoice,
     required this.onSend,
     required this.onCancel,
     required this.onTapModel,
@@ -133,22 +139,41 @@ class ComposerBar extends StatelessWidget {
                 ),
                 const SizedBox(height: 6),
               ],
-              if (onSelectSlashCommand != null)
+              if (onSelectSlashCommand != null || onSelectAtFile != null)
                 ValueListenableBuilder<TextEditingValue>(
                   valueListenable: inputController,
                   builder: (context, value, _) {
-                    final matches = matchSlashSuggestions(
-                      value.text,
-                      controller.slashCommands,
-                    );
-                    if (matches.isEmpty) return const SizedBox.shrink();
-                    return Padding(
-                      padding: const EdgeInsets.only(bottom: 6),
-                      child: _SlashSuggestPanel(
-                        commands: matches,
-                        onSelect: onSelectSlashCommand!,
-                      ),
-                    );
+                    if (onSelectSlashCommand != null) {
+                      final matches = matchSlashSuggestions(
+                        value.text,
+                        controller.slashCommands,
+                      );
+                      if (matches.isNotEmpty) {
+                        return Padding(
+                          padding: const EdgeInsets.only(bottom: 6),
+                          child: _SlashSuggestPanel(
+                            commands: matches,
+                            onSelect: onSelectSlashCommand!,
+                          ),
+                        );
+                      }
+                    }
+                    if (onSelectAtFile != null) {
+                      final fileHits = matchAtFileSuggestions(
+                        value.text,
+                        controller.workspaceFiles,
+                      );
+                      if (fileHits.isNotEmpty) {
+                        return Padding(
+                          padding: const EdgeInsets.only(bottom: 6),
+                          child: _AtFileSuggestPanel(
+                            files: fileHits,
+                            onSelect: onSelectAtFile!,
+                          ),
+                        );
+                      }
+                    }
+                    return const SizedBox.shrink();
                   },
                 ),
               SizedBox(
@@ -330,23 +355,42 @@ class ComposerBar extends StatelessWidget {
                 crossAxisAlignment: CrossAxisAlignment.end,
                 children: [
                   SizedBox(
-                    width: 36,
+                    width: 34,
                     height: 40,
                     child: IconButton(
                       padding: EdgeInsets.zero,
                       tooltip: '附加图片',
-                      icon: const Icon(Icons.attach_file_rounded, size: 21),
+                      icon: const Icon(Icons.attach_file_rounded, size: 20),
                       onPressed: onPickImage,
                     ),
                   ),
+                  if (onToggleVoice != null)
+                    SizedBox(
+                      width: 32,
+                      height: 40,
+                      child: IconButton(
+                        padding: EdgeInsets.zero,
+                        tooltip: isVoiceListening ? '停止语音听写' : '语音输入',
+                        icon: Icon(
+                          isVoiceListening
+                              ? Icons.mic_rounded
+                              : Icons.mic_none_rounded,
+                          size: 20,
+                          color: isVoiceListening
+                              ? theme.colorScheme.error
+                              : null,
+                        ),
+                        onPressed: onToggleVoice,
+                      ),
+                    ),
                   if (onExpandInput != null)
                     SizedBox(
-                      width: 34,
+                      width: 32,
                       height: 40,
                       child: IconButton(
                         padding: EdgeInsets.zero,
                         tooltip: '全屏编辑',
-                        icon: const Icon(Icons.open_in_full_rounded, size: 18),
+                        icon: const Icon(Icons.open_in_full_rounded, size: 17),
                         onPressed: onExpandInput,
                       ),
                     ),
@@ -359,7 +403,8 @@ class ComposerBar extends StatelessWidget {
                       maxLines: 5,
                       textInputAction: TextInputAction.newline,
                       decoration: const InputDecoration(
-                        hintText: '输入指令，切后台不刷新…',
+                        hintText: '输入指令，/ 或 @…',
+                        hintMaxLines: 1,
                         isDense: true,
                       ),
                       onChanged: onInputChanged,
@@ -458,6 +503,107 @@ List<SlashCommandOption> matchSlashSuggestions(
     }
   }
   return [...prefix, ...contains].take(5).toList(growable: false);
+}
+
+/// 识别输入框末尾 `@xxx` 文件提及并做模糊匹配（文件名优先，最多返回 6 条）。
+List<String> matchAtFileSuggestions(String rawInput, List<String> allFiles) {
+  if (allFiles.isEmpty) return const [];
+  final match = RegExp(r'(?:^|\s)@([^\s@]*)$').firstMatch(rawInput);
+  if (match == null) return const [];
+  final q = (match.group(1) ?? '').trim().toLowerCase();
+  if (q.isEmpty) {
+    return allFiles.take(6).toList(growable: false);
+  }
+  final basePrefix = <String>[];
+  final baseContains = <String>[];
+  final pathContains = <String>[];
+  for (final f in allFiles) {
+    final lower = f.toLowerCase();
+    final base = lower.contains('/') ? lower.split('/').last : lower;
+    if (base.startsWith(q)) {
+      basePrefix.add(f);
+    } else if (base.contains(q)) {
+      baseContains.add(f);
+    } else if (lower.contains(q)) {
+      pathContains.add(f);
+    }
+  }
+  return [...basePrefix, ...baseContains, ...pathContains]
+      .take(6)
+      .toList(growable: false);
+}
+
+/// 将输入框末尾的 `@xxx` 替换为 `@path `，保留前文不变。
+String applyAtFileSuggestion(String rawInput, String filePath) {
+  final match = RegExp(r'(^|\s)@([^\s@]*)$').firstMatch(rawInput);
+  if (match == null) {
+    return rawInput.trim().isEmpty
+        ? '@$filePath '
+        : '${rawInput.trimRight()} @$filePath ';
+  }
+  final leadingSpace = match.group(1) ?? '';
+  final prefix = rawInput.substring(0, match.start);
+  return '$prefix$leadingSpace@$filePath ';
+}
+
+class _AtFileSuggestPanel extends StatelessWidget {
+  final List<String> files;
+  final ValueChanged<String> onSelect;
+
+  const _AtFileSuggestPanel({required this.files, required this.onSelect});
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Container(
+      constraints: const BoxConstraints(maxHeight: 196),
+      decoration: BoxDecoration(
+        color: theme.colorScheme.surfaceContainerLow,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(
+          color: theme.colorScheme.outlineVariant.withValues(alpha: 0.6),
+        ),
+      ),
+      child: ListView.separated(
+        shrinkWrap: true,
+        padding: const EdgeInsets.symmetric(vertical: 4),
+        itemCount: files.length,
+        separatorBuilder: (_, _) => Divider(
+          height: 1,
+          color: theme.colorScheme.outlineVariant.withValues(alpha: 0.35),
+        ),
+        itemBuilder: (_, idx) {
+          final filePath = files[idx];
+          return InkWell(
+            onTap: () => onSelect(filePath),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              child: Row(
+                children: [
+                  Icon(
+                    Icons.description_outlined,
+                    size: 15,
+                    color: theme.colorScheme.primary,
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      filePath,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        fontWeight: FontWeight.w500,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
 }
 
 class _SlashSuggestPanel extends StatelessWidget {

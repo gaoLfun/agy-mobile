@@ -10,13 +10,14 @@ import 'bookmarks_screen.dart';
 import 'session_drawer.dart';
 import 'settings_screen.dart';
 import 'usage_stats_screen.dart';
+import 'widgets/chat_message_list.dart';
 import 'widgets/chat_search_bar.dart';
 import 'widgets/chat_status_views.dart';
 import 'widgets/composer_bar.dart';
 import 'widgets/composer_sheets.dart';
 import 'widgets/expanded_composer_sheet.dart';
-import 'widgets/message_bubble.dart';
 import 'widgets/permission_sheet.dart';
+import 'widgets/workspace_inspector_sheet.dart';
 
 class ChatScreen extends StatefulWidget {
   final AppController controller;
@@ -46,6 +47,8 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   BookmarkedMessage? _pendingJumpBookmark;
   String? _highlightedMessageId;
   Timer? _highlightTimer;
+  bool _isVoiceListening = false;
+  String _voiceBaseText = '';
 
   @override
   void initState() {
@@ -53,11 +56,19 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     WidgetsBinding.instance.addObserver(this);
     widget.controller.addListener(_onControllerChanged);
     _scrollCtrl.addListener(_onScroll);
+    setNativeVoiceCallbacks(
+      onResult: _handleVoiceResult,
+      onError: _handleVoiceError,
+    );
     unawaited(_syncSessionStateIfChanged());
   }
 
   @override
   void dispose() {
+    if (_isVoiceListening) {
+      unawaited(stopNativeVoiceInput());
+    }
+    setNativeVoiceCallbacks();
     _highlightTimer?.cancel();
     WidgetsBinding.instance.removeObserver(this);
     widget.controller.removeListener(_onControllerChanged);
@@ -66,6 +77,60 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     _inputCtrl.dispose();
     _searchCtrl.dispose();
     super.dispose();
+  }
+
+  void _handleVoiceResult(String recognized, bool isFinal) {
+    if (!mounted) return;
+    final clean = recognized.trim();
+    if (clean.isNotEmpty) {
+      final combined = _voiceBaseText.trim().isEmpty
+          ? clean
+          : '${_voiceBaseText.trimRight()} $clean';
+      _fillInput(combined);
+    }
+    if (isFinal && _isVoiceListening) {
+      setState(() => _isVoiceListening = false);
+    }
+  }
+
+  void _handleVoiceError(String err) {
+    if (!mounted) return;
+    if (_isVoiceListening) {
+      setState(() => _isVoiceListening = false);
+    }
+    if (err.trim().isNotEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('语音听写：$err')),
+      );
+    }
+  }
+
+  Future<void> _toggleVoiceInput() async {
+    if (_isVoiceListening) {
+      await stopNativeVoiceInput();
+      if (mounted) setState(() => _isVoiceListening = false);
+      return;
+    }
+    _voiceBaseText = _inputCtrl.text;
+    try {
+      final ok = await startNativeVoiceInput();
+      if (!mounted) return;
+      if (ok) {
+        if (widget.controller.preferences.hapticEnabled) {
+          HapticFeedback.lightImpact();
+        }
+        setState(() => _isVoiceListening = true);
+      } else {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('当前平台暂不支持原生端侧语音听写')),
+        );
+      }
+    } on PlatformException catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(e.message ?? '无法启动语音听写：${e.code}')),
+      );
+    }
   }
 
   String _currentSessionKey() {
@@ -249,9 +314,9 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     if (action == null || !mounted) return;
     if (action == ChatAttachmentAction.file) {
       try {
-        final file = await pickChatFileAttachment();
-        if (file == null || !mounted) return;
-        setState(() => _pendingFiles.add(file));
+        final files = await pickChatFileAttachments();
+        if (files.isEmpty || !mounted) return;
+        setState(() => _pendingFiles.addAll(files));
       } on PlatformException catch (e) {
         if (!mounted) return;
         ScaffoldMessenger.of(context).showSnackBar(
@@ -281,6 +346,10 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   }
 
   Future<void> _send() async {
+    if (_isVoiceListening) {
+      unawaited(stopNativeVoiceInput());
+      setState(() => _isVoiceListening = false);
+    }
     final text = _inputCtrl.text.trim();
     if (text.isEmpty && _pendingImages.isEmpty && _pendingFiles.isEmpty) return;
     if (widget.controller.preferences.hapticEnabled) {
@@ -382,6 +451,20 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     }
   }
 
+  void _applyAtFile(String filePath) {
+    final next = applyAtFileSuggestion(_inputCtrl.text, filePath);
+    _fillInput(next, focus: true);
+  }
+
+  void _openWorkspaceInspector() {
+    _dismissKeyboard();
+    showWorkspaceInspectorSheet(
+      context: context,
+      controller: widget.controller,
+      onMentionFile: _applyAtFile,
+    );
+  }
+
   void _applySlashCommand(SlashCommandOption cmd) =>
       _fillInput('/${cmd.name} ', focus: true);
 
@@ -463,6 +546,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                       session: ctrl.activeSession!,
                       messageCount: messages.length,
                     ),
+            onOpenWorkspace: _openWorkspaceInspector,
             onSearch: () => setState(() {
               _isSearching = true;
               _activeMatchCursor = 0;
@@ -525,111 +609,34 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                                     _scaffoldKey.currentState?.openDrawer();
                                   },
                                 )
-                              : GestureDetector(
-                                  behavior: HitTestBehavior.translucent,
-                                  onTap: _dismissKeyboard,
-                                  child: Align(
-                                    alignment: Alignment.topCenter,
-                                    child: ListView.builder(
-                                      key: ValueKey('msg_list_$sessionKey'),
-                                      controller: _scrollCtrl,
-                                      reverse: true,
-                                      shrinkWrap: messages.length <= 12,
-                                      keyboardDismissBehavior:
-                                          ScrollViewKeyboardDismissBehavior
-                                              .onDrag,
-                                      physics:
-                                          const AlwaysScrollableScrollPhysics(),
-                                      padding: const EdgeInsets.only(
-                                        top: 8,
-                                        bottom: 16,
-                                      ),
-                                      itemCount: messages.length,
-                                      itemBuilder: (_, reversedIdx) {
-                                        final i =
-                                            messages.length - 1 - reversedIdx;
-                                        final msg = messages[i];
-                                        final isMatch =
-                                            searchMatches.contains(i);
-                                        final isActive = i == activeMatchMsgIdx;
-                                        final isHighlighted =
-                                            _highlightedMessageId == msg.id;
-                                        final key = (isMatch || isHighlighted)
-                                            ? _messageKeys.putIfAbsent(
-                                                msg.id,
-                                                GlobalKey.new,
-                                              )
-                                            : null;
-                                        final canRetry = !ctrl.isSending &&
-                                            i == messages.length - 1 &&
-                                            msg.role == ChatRole.assistant &&
-                                            !msg.isStreaming &&
-                                            i > 0 &&
-                                            messages[i - 1].role ==
-                                                ChatRole.user &&
-                                            (messages[i - 1]
-                                                    .text
-                                                    .trim()
-                                                    .isNotEmpty ||
-                                                messages[i - 1]
-                                                    .images
-                                                    .isNotEmpty);
-                                        final retryPrevMsg =
-                                            canRetry ? messages[i - 1] : null;
-                                        return KeyedSubtree(
-                                          key: key,
-                                          child: MessageBubble(
-                                            message: msg,
-                                            isSearchMatch: isMatch,
-                                            isActiveSearchMatch:
-                                                isActive || isHighlighted,
-                                            isBookmarked:
-                                                ctrl.isMessageBookmarked(msg.id),
-                                            hapticEnabled:
-                                                ctrl.preferences.hapticEnabled,
-                                            showThinking:
-                                                ctrl.preferences.showThinking,
-                                            showToolCalls:
-                                                ctrl.preferences.showToolCalls,
-                                            onToggleBookmark: () => unawaited(
-                                              ctrl.toggleBookmark(msg),
-                                            ),
-                                            onRetry: retryPrevMsg == null
-                                                ? null
-                                                : () {
-                                                    _scrollToLatest();
-                                                    unawaited(
-                                                      ctrl.sendMessage(
-                                                        retryPrevMsg.text,
-                                                        images: List<
-                                                            ChatImageAttachment>.from(
-                                                          retryPrevMsg.images,
-                                                        ),
-                                                      ),
-                                                    );
-                                                  },
-                                            onLongPressUser: () =>
-                                                showUserMessageActionsSheet(
-                                              context: context,
-                                              message: msg,
-                                              hapticEnabled:
-                                                  ctrl.preferences.hapticEnabled,
-                                              onEditAndResend: (t, imgs) {
-                                                if (imgs.isNotEmpty) {
-                                                  setState(() {
-                                                    _pendingImages
-                                                      ..clear()
-                                                      ..addAll(imgs);
-                                                  });
-                                                }
-                                                _fillInput(t, focus: true);
-                                              },
-                                            ),
-                                          ),
-                                        );
-                                      },
-                                    ),
-                                  ),
+                              : ChatMessageListView(
+                                  sessionKey: sessionKey,
+                                  scrollController: _scrollCtrl,
+                                  controller: ctrl,
+                                  messages: messages,
+                                  searchMatches: searchMatches,
+                                  activeMatchMsgIdx: activeMatchMsgIdx,
+                                  highlightedMessageId: _highlightedMessageId,
+                                  messageKeys: _messageKeys,
+                                  onDismissKeyboard: _dismissKeyboard,
+                                  onScrollToLatest: _scrollToLatest,
+                                  onEditAndResend: (t, imgs, files) {
+                                    if (imgs.isNotEmpty || files.isNotEmpty) {
+                                      setState(() {
+                                        if (imgs.isNotEmpty) {
+                                          _pendingImages
+                                            ..clear()
+                                            ..addAll(imgs);
+                                        }
+                                        if (files.isNotEmpty) {
+                                          _pendingFiles
+                                            ..clear()
+                                            ..addAll(files);
+                                        }
+                                      });
+                                    }
+                                    _fillInput(t, focus: true);
+                                  },
                                 ),
                           if (_showScrollToBottom)
                             Positioned(
@@ -700,8 +707,8 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                   context: context,
                   controller: ctrl,
                   inputController: _inputCtrl,
-                  pendingImageCount:
-                      _pendingImages.length + _pendingFiles.length,
+                  pendingImageCount: _pendingImages.length,
+                  pendingFileCount: _pendingFiles.length,
                   onDraftChanged: (v) =>
                       unawaited(ctrl.saveDraftForActive(v)),
                   onSend: _send,
@@ -709,6 +716,9 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                 onApplyCompact: () => _fillInput('/compact ', focus: true),
                 onSelectSlashCommand: (cmd) =>
                     _fillInput('/${cmd.name} ', focus: true),
+                onSelectAtFile: _applyAtFile,
+                isVoiceListening: _isVoiceListening,
+                onToggleVoice: _toggleVoiceInput,
                 onSend: _send,
                 onCancel: () {
                   if (ctrl.preferences.hapticEnabled) {

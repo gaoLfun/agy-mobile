@@ -49,6 +49,7 @@ mixin _SessionSyncMixin on _AppControllerState {
       await refreshSessions(allowAutoSync: false);
       if (_disposed) return;
       unawaited(refreshBridgeNotifyConfig());
+      unawaited(refreshWorkspaceFiles());
       if (_reconnectNeedsReconcile) {
         // 后台并发运行中的全部会话均挂入收尾对齐集合，避免漏掉非当前聚焦会话
         _reconcileAfterTurnFinish.addAll(remoteRunningSessionIds);
@@ -203,6 +204,7 @@ mixin _SessionSyncMixin on _AppControllerState {
     _notifySafe();
 
     if (!isConnected) return;
+    unawaited(refreshWorkspaceFiles());
     final hasLocal = (_messagesBySession[sessionId]?.isNotEmpty ?? false);
     if (isSessionActiveOrRunning(sessionId)) {
       if (remoteRunningSessionIds.contains(sessionId) ||
@@ -231,7 +233,10 @@ mixin _SessionSyncMixin on _AppControllerState {
     }
   }
 
-  Future<void> createNewSession({String? cwd}) async {
+  Future<void> createNewSession({
+    String? cwd,
+    List<String> additionalDirectories = const [],
+  }) async {
     if (!isConnected) return;
     final targetCwd =
         (cwd != null && cwd.trim().isNotEmpty)
@@ -240,7 +245,10 @@ mixin _SessionSyncMixin on _AppControllerState {
                 ? '/root'
                 : config.defaultCwd.trim());
     try {
-      final meta = await client.newSession(cwd: targetCwd);
+      final meta = await client.newSession(
+        cwd: targetCwd,
+        additionalDirectories: additionalDirectories,
+      );
       final now = DateTime.now();
       final summary = SessionSummary(
         sessionId: meta.sessionId,
@@ -419,17 +427,27 @@ mixin _SessionSyncMixin on _AppControllerState {
 
     switch (kind) {
       case 'user_message_chunk':
-        final text = extractTextContent(update['content']);
-        if (text.isEmpty) return;
+        final rawContent = update['content'];
+        final text = extractTextContent(rawContent);
+        final img = extractUserImageAttachment(rawContent);
+        final file = extractUserFileAttachment(rawContent);
+        if (text.isEmpty && img == null && file == null) return;
         if (list.isNotEmpty &&
             list.last.role == ChatRole.user &&
             list.last.isStreaming) {
-          list[list.length - 1] = list.last.copyWith(text: list.last.text + text);
+          final prev = list.last;
+          list[list.length - 1] = prev.copyWith(
+            text: text.isNotEmpty ? prev.text + text : prev.text,
+            images: img != null ? [...prev.images, img] : prev.images,
+            files: file != null ? [...prev.files, file] : prev.files,
+          );
         } else {
           list.add(ChatMessage(
             id: 'h-u-${_msgSeq++}',
             role: ChatRole.user,
             text: text,
+            images: img != null ? [img] : const [],
+            files: file != null ? [file] : const [],
             createdAt: DateTime.now(),
             isStreaming: true,
           ));
