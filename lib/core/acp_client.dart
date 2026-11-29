@@ -66,7 +66,8 @@ class AcpClient {
   final void Function(String level, String message)? onLog;
   final void Function(Map<String, dynamic> update)? onSessionUpdate;
   final void Function(PermissionRequestItem request)? onPermissionRequest;
-  final void Function(bool isReconnect, String clientId)? onBridgeEvent;
+  final void Function(bool isReconnect, String clientId, bool needsReconcile)?
+      onBridgeEvent;
   final void Function()? onBridgeRestarted;
   final void Function(Set<String> runningIds, Set<String> waitingApprovalIds)?
       onBridgeSessionStatus;
@@ -371,8 +372,13 @@ class AcpClient {
     if (decoded['jsonrpc'] == null) {
       if (bridgeType == 'connected' || bridgeType == 'reconnect') {
         final cid = (decoded['clientId'] as String?) ?? '';
-        _log('INFO', '← 桥接事件: $bridgeType (clientId=$cid)');
-        onBridgeEvent?.call(bridgeType == 'reconnect', cid);
+        final needsReconcile =
+            bridgeType == 'reconnect' && decoded['needsReconcile'] == true;
+        _log(
+          'INFO',
+          '← 桥接事件: $bridgeType (clientId=$cid'
+          '${needsReconcile ? ', needsReconcile=true' : ''})',
+        );
         if (decoded.containsKey('runningSessionIds') ||
             decoded.containsKey('pendingPermissionSessionIds')) {
           onBridgeSessionStatus?.call(
@@ -380,6 +386,11 @@ class AcpClient {
             _parseStringSet(decoded['pendingPermissionSessionIds']),
           );
         }
+        onBridgeEvent?.call(
+          bridgeType == 'reconnect',
+          cid,
+          needsReconcile,
+        );
         return;
       }
       if (bridgeType == 'bridge_restarted') {

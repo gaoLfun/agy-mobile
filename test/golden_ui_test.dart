@@ -1,8 +1,11 @@
+import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:agy_mobile/core/acp_models.dart';
 import 'package:agy_mobile/core/app_controller.dart';
 import 'package:agy_mobile/core/local_store.dart';
+import 'package:agy_mobile/core/ws_transport.dart';
 import 'package:agy_mobile/main.dart';
 import 'package:agy_mobile/ui/bookmarks_screen.dart';
 import 'package:agy_mobile/ui/settings_screen.dart';
@@ -12,6 +15,57 @@ import 'package:agy_mobile/ui/widgets/composer_bar.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+
+class _RetryFakeWebSocket implements AcpWebSocket {
+  final StreamController<String> _incoming = StreamController<String>();
+  final List<Map<String, dynamic>> sentPrompts = [];
+
+  @override
+  Stream<String> get messages => _incoming.stream;
+
+  void _reply(Object id, Map<String, dynamic> result) {
+    if (!_incoming.isClosed) {
+      _incoming.add(jsonEncode({'jsonrpc': '2.0', 'id': id, 'result': result}));
+    }
+  }
+
+  @override
+  void send(String text) {
+    final msg = jsonDecode(text) as Map<String, dynamic>;
+    final id = msg['id'];
+    final method = msg['method'] as String?;
+    final params = (msg['params'] as Map<String, dynamic>?) ?? const {};
+    if (id == null) return;
+    if (method == 'initialize') {
+      _reply(id, {
+        'protocolVersion': 1,
+        'agentInfo': {'name': 'FakeACP', 'version': '1.0'},
+        'agentCapabilities': {
+          'loadSession': true,
+          'promptCapabilities': {'image': true},
+          'sessionCapabilities': {'resume': {}, 'load': {}, 'list': {}},
+        },
+      });
+    } else if (method == 'session/list') {
+      _reply(id, {'sessions': const []});
+    } else if (method == 'session/resume' || method == 'session/load') {
+      _reply(id, {'sessionId': params['sessionId'] ?? 's1'});
+    } else if (method == 'session/prompt') {
+      sentPrompts.add(params);
+      _reply(id, {'stopReason': 'end_turn'});
+    } else {
+      _reply(id, const {});
+    }
+  }
+
+  @override
+  void ping() {}
+
+  @override
+  Future<void> close() async {
+    await _incoming.close();
+  }
+}
 
 /// 生成 iPhone 15 (390x844) 与 iPhone SE (375x667) 真中文像素截图，
 /// 严格校验零 RenderFlex overflow、零文字裁切、零按钮漂移。
@@ -1025,6 +1079,346 @@ void main() {
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
 
+    ctrl.dispose();
+  });
+
+  testWidgets(
+      '17_cross_session_permission_se (375x667 跨会话审批归属提示与跳转)',
+      (tester) async {
+    await setViewport(tester, const Size(375, 667));
+    final ctrl = buildRichController();
+    ctrl.seedForTest(
+      permissions: const [
+        PermissionRequestItem(
+          rpcId: 99,
+          sessionId: 's2',
+          title: '允许写入巡检报告',
+          detail: 'cat /root/report.md',
+          options: [
+            PermissionOptionItem(
+              optionId: 'allow_once',
+              name: 'Allow once',
+              kind: 'allow_once',
+            ),
+            PermissionOptionItem(
+              optionId: 'reject_once',
+              name: 'Reject',
+              kind: 'reject_once',
+            ),
+          ],
+        ),
+      ],
+    );
+    await tester.pumpWidget(AgyMobileApp(controller: ctrl));
+    await tester.pumpAndSettle();
+
+    expect(find.text('来自会话：机队巡检与 Tailnet 安全核查'), findsOneWidget);
+    expect(find.text('跳转查看'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    await expectLater(
+      find.byType(AgyMobileApp),
+      matchesGoldenFile('goldens/17_cross_session_permission_se.png'),
+    );
+
+    await tester.tap(find.text('跳转查看'));
+    await tester.pumpAndSettle();
+    expect(ctrl.activeSessionId, 's2');
+    expect(tester.takeException(), isNull);
+    ctrl.dispose();
+  });
+
+  testWidgets(
+      'v0.8.0 流式进度文案、无效图片占位与工具详情复制 (375x667)',
+      (tester) async {
+    await setViewport(tester, const Size(375, 667));
+    final ctrl = buildRichController();
+    // 1) 关闭工具调用与思考过程时，流式空正文动态展示状态文案
+    await ctrl.updatePreferences(
+      ctrl.preferences.copyWith(showThinking: false, showToolCalls: false),
+    );
+    ctrl.seedForTest(
+      messagesBySession: {
+        's1': [
+          ChatMessage(
+            id: 'u-bad-img',
+            role: ChatRole.user,
+            text: '看图',
+            images: const [
+              ChatImageAttachment(
+                mimeType: 'image/png',
+                base64Data: 'invalid-base64!!!',
+                name: 'broken.png',
+              ),
+            ],
+            createdAt: DateTime(2026, 11, 29, 15, 0),
+          ),
+          ChatMessage(
+            id: 'a-stream',
+            role: ChatRole.assistant,
+            text: '',
+            thinking: '正在分析路由与缓存逻辑',
+            toolCalls: const [
+              ToolCallItem(
+                toolCallId: 'tc1',
+                title: '检查日志',
+                status: 'in_progress',
+              ),
+              ToolCallItem(
+                toolCallId: 'tc2',
+                title: '核验配置',
+                status: 'completed',
+                detail: 'PORT=8795\nBIND=100.64.0.1',
+              ),
+            ],
+            isStreaming: true,
+            createdAt: DateTime(2026, 11, 29, 15, 1),
+          ),
+        ],
+      },
+    );
+    await tester.pumpWidget(AgyMobileApp(controller: ctrl));
+    await tester.pump();
+    // 无效 base64 显示占位图标，不崩溃
+    expect(find.byIcon(Icons.broken_image_outlined), findsOneWidget);
+    // showToolCalls=false 且 toolCalls 非空 -> 正在执行工具 (2)…
+    expect(find.text('正在执行工具 (2)…'), findsOneWidget);
+
+    // 开启 showToolCalls，保持 showThinking=false -> 正在思考…
+    await ctrl.updatePreferences(
+      ctrl.preferences.copyWith(showThinking: false, showToolCalls: true),
+    );
+    await tester.pump();
+    expect(find.text('正在思考…'), findsOneWidget);
+
+    // 2) 展开工具详情后点击复制图标弹出轻提示
+    await tester.tap(find.text('核验配置'));
+    await tester.pump();
+    expect(find.byTooltip('复制工具详情'), findsOneWidget);
+    await tester.tap(find.byTooltip('复制工具详情'));
+    await tester.pump();
+    expect(find.text('已复制工具详情'), findsOneWidget);
+
+    // 开启 showThinking=true -> 正在生成回复…
+    await ctrl.updatePreferences(
+      ctrl.preferences.copyWith(showThinking: true, showToolCalls: true),
+    );
+    await tester.pump();
+    expect(find.text('正在生成回复…'), findsOneWidget);
+
+    // 3) ComposerBar 待发送图片为无效 base64 时也安全展示占位图标
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AgyTheme.light(),
+        home: Scaffold(
+          body: ComposerBar(
+            controller: ctrl,
+            inputController: TextEditingController(),
+            pendingImages: const [
+              ChatImageAttachment(
+                mimeType: 'image/png',
+                base64Data: '***invalid***',
+                name: 'bad.png',
+              ),
+            ],
+            onRemoveImage: (_) {},
+            onPickImage: () {},
+            onSend: () {},
+            onCancel: () {},
+            onTapModel: () {},
+            onTapThought: () {},
+            onTapMode: () {},
+            onTapAllCommands: () {},
+            onTapQuickPrompts: () {},
+            onInputChanged: (_) {},
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    expect(find.byIcon(Icons.broken_image_outlined), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    ctrl.dispose();
+  });
+
+  testWidgets('v0.8.0 收藏夹展开收起、宽表横滑与链接点击 (375x667)',
+      (tester) async {
+    await setViewport(tester, const Size(375, 667));
+    final longBody =
+        '${List.filled(13, '这是一段较长的收藏内容用于验证超过四百二十字不再死截断而是按需展开全文。').join()}\n\n'
+        '[发布说明](https://github.com/gaoLfun/agy-mobile/releases)\n\n'
+        '| 模块 | 状态 | 延迟 | 覆盖范围 | 备注 |\n'
+        '| --- | --- | --- | --- | --- |\n'
+        '| Runtime | active | 1.2ms | Tailnet | 完整尾部标记 TAIL_OK |\n';
+    final ctrl = buildRichController(
+      bookmarks: [
+        BookmarkedMessage(
+          id: 'bm-long',
+          sessionId: 's1',
+          sessionTitle: '长文与宽表收藏验证',
+          text: longBody,
+          savedAt: DateTime(2026, 11, 29, 16, 0),
+        ),
+      ],
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        debugShowCheckedModeBanner: false,
+        theme: AgyTheme.light(),
+        home: BookmarksScreen(controller: ctrl),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('展开全文'), findsOneWidget);
+    expect(find.textContaining('TAIL_OK'), findsNothing);
+    await tester.tap(find.text('展开全文'));
+    await tester.pumpAndSettle();
+    expect(find.text('收起'), findsOneWidget);
+    expect(find.textContaining('TAIL_OK'), findsOneWidget);
+
+    // 点击 Markdown 链接（测试环境无原生浏览器返回 false，自动复制并弹提示）
+    String? copiedClipboard;
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      SystemChannels.platform,
+      (call) async {
+        if (call.method == 'Clipboard.setData') {
+          copiedClipboard = (call.arguments as Map?)?['text'] as String?;
+        }
+        return null;
+      },
+    );
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      const MethodChannel('com.gaolfun.agymobile/native'),
+      (call) async => false,
+    );
+    addTearDown(() {
+      tester.binding.defaultBinaryMessenger
+          .setMockMethodCallHandler(SystemChannels.platform, null);
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        const MethodChannel('com.gaolfun.agymobile/native'),
+        null,
+      );
+    });
+    final linkFinder = find.text('发布说明', findRichText: true);
+    await Scrollable.ensureVisible(tester.element(linkFinder), alignment: 0.3);
+    await tester.pumpAndSettle();
+    await tester.tap(linkFinder);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(
+      copiedClipboard,
+      'https://github.com/gaoLfun/agy-mobile/releases',
+    );
+    expect(find.text('已复制链接到剪贴板'), findsOneWidget);
+
+    await tester.ensureVisible(find.text('收起'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('收起'));
+    await tester.pumpAndSettle();
+    expect(find.text('展开全文'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    ctrl.dispose();
+  });
+
+  testWidgets('v0.8.0 最后一条助手回复快捷重试（仅末条且原样透传文本与图片）',
+      (tester) async {
+    await setViewport(tester, const Size(375, 667));
+    final fakeWs = _RetryFakeWebSocket();
+    final ctrl = AppController(
+      store: MemoryLocalStore(),
+      notifier: NoopLocalNotifier(),
+      connector: (_, {required headers}) async => fakeWs,
+    );
+    ctrl.seedForTest(
+      config: const ServerConfig(
+        name: '主控服务器',
+        scheme: 'ws',
+        host: '100.64.0.1:8795',
+      ),
+      sessions: [
+        SessionSummary(
+          sessionId: 's1',
+          title: '重试校验会话',
+          cwd: '/root',
+          updatedAt: DateTime(2026, 11, 29, 16, 10),
+        ),
+      ],
+      activeSessionId: 's1',
+    );
+    await ctrl.connectAndSync();
+    const tinyPngBase64 =
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=';
+    const rawUserText = '  请原样检查   第一行\n第二行   ';
+    ctrl.seedForTest(
+      messagesBySession: {
+        's1': [
+          ChatMessage(
+            id: 'u1',
+            role: ChatRole.user,
+            text: '第一轮问题',
+            createdAt: DateTime(2026, 11, 29, 16, 1),
+          ),
+          ChatMessage(
+            id: 'a1',
+            role: ChatRole.assistant,
+            text: '第一轮回复',
+            createdAt: DateTime(2026, 11, 29, 16, 2),
+          ),
+          ChatMessage(
+            id: 'u2',
+            role: ChatRole.user,
+            text: rawUserText,
+            images: const [
+              ChatImageAttachment(
+                mimeType: 'image/png',
+                base64Data: tinyPngBase64,
+                name: 'retry.png',
+              ),
+            ],
+            createdAt: DateTime(2026, 11, 29, 16, 3),
+          ),
+          ChatMessage(
+            id: 'a2',
+            role: ChatRole.assistant,
+            text: '第二轮回复',
+            createdAt: DateTime(2026, 11, 29, 16, 4),
+          ),
+        ],
+      },
+    );
+
+    await tester.pumpWidget(AgyMobileApp(controller: ctrl));
+    await tester.pumpAndSettle();
+
+    // 仅最后一条助手回复显示「重试」
+    expect(find.text('重试'), findsOneWidget);
+
+    // 发送中时不显示「重试」
+    ctrl.isSending = true;
+    await tester.pumpWidget(AgyMobileApp(controller: ctrl));
+    await tester.pump();
+    expect(find.text('重试'), findsNothing);
+
+    ctrl.isSending = false;
+    await tester.pumpWidget(AgyMobileApp(controller: ctrl));
+    await tester.pump();
+    expect(find.text('重试'), findsOneWidget);
+
+    await tester.tap(find.text('重试'));
+    await tester.pumpAndSettle();
+
+    expect(fakeWs.sentPrompts.length, 1);
+    final promptList = fakeWs.sentPrompts.first['prompt'] as List<dynamic>;
+    final textBlock = promptList.whereType<Map<String, dynamic>>().firstWhere(
+          (b) => b['type'] == 'text',
+        );
+    final imageBlock = promptList.whereType<Map<String, dynamic>>().firstWhere(
+          (b) => b['type'] == 'image',
+        );
+    expect(textBlock['text'], rawUserText.trim());
+    expect(imageBlock['data'], tinyPngBase64);
+    expect(imageBlock['mimeType'], 'image/png');
+    expect(tester.takeException(), isNull);
     ctrl.dispose();
   });
 }

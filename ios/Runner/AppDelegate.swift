@@ -4,6 +4,29 @@ import UserNotifications
 
 @main
 @objc class AppDelegate: FlutterAppDelegate, FlutterImplicitEngineDelegate {
+  private var backgroundTaskID: UIBackgroundTaskIdentifier = .invalid
+
+  private func endBackgroundTaskIfNeeded(_ application: UIApplication) {
+    if backgroundTaskID != .invalid {
+      let taskID = backgroundTaskID
+      backgroundTaskID = .invalid
+      application.endBackgroundTask(taskID)
+    }
+  }
+
+  override func applicationDidEnterBackground(_ application: UIApplication) {
+    super.applicationDidEnterBackground(application)
+    endBackgroundTaskIfNeeded(application)
+    backgroundTaskID = application.beginBackgroundTask(withName: "AgyBackgroundGrace") { [weak self] in
+      self?.endBackgroundTaskIfNeeded(application)
+    }
+  }
+
+  override func applicationWillEnterForeground(_ application: UIApplication) {
+    super.applicationWillEnterForeground(application)
+    endBackgroundTaskIfNeeded(application)
+  }
+
   override func application(
     _ application: UIApplication,
     didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?

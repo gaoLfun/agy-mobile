@@ -5,7 +5,7 @@ import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../core/app_controller.dart';
-import 'theme.dart';
+import 'widgets/chat_status_views.dart';
 import 'widgets/code_block_builder.dart';
 
 /// 星标收藏夹页：顶部搜索 + 按时间倒序展示收藏卡片（复制、跳回原会话、删除）。
@@ -20,6 +20,7 @@ class BookmarksScreen extends StatefulWidget {
 
 class _BookmarksScreenState extends State<BookmarksScreen> {
   final TextEditingController _searchCtrl = TextEditingController();
+  final Set<String> _expandedIds = {};
   String _query = '';
 
   @override
@@ -139,10 +140,27 @@ class _BookmarksScreenState extends State<BookmarksScreen> {
                               const SizedBox(height: 10),
                           itemBuilder: (_, i) {
                             final bm = filtered[i];
+                            final trimmed = bm.text.trim();
+                            final canExpand = trimmed.length > 420;
+                            final isExpanded = _expandedIds.contains(bm.id);
+                            final displayText = (canExpand && !isExpanded)
+                                ? _previewMarkdown(trimmed)
+                                : trimmed;
                             return _BookmarkCard(
                               bookmark: bm,
                               dateLabel: _formatSavedAt(bm.savedAt),
-                              previewText: _previewMarkdown(bm.text),
+                              previewText: displayText,
+                              canExpand: canExpand,
+                              isExpanded: isExpanded,
+                              onToggleExpand: canExpand
+                                  ? () => setState(() {
+                                        if (isExpanded) {
+                                          _expandedIds.remove(bm.id);
+                                        } else {
+                                          _expandedIds.add(bm.id);
+                                        }
+                                      })
+                                  : null,
                               hapticEnabled: ctrl.preferences.hapticEnabled,
                               onCopy: () {
                                 if (ctrl.preferences.hapticEnabled) {
@@ -190,6 +208,9 @@ class _BookmarkCard extends StatelessWidget {
   final BookmarkedMessage bookmark;
   final String dateLabel;
   final String previewText;
+  final bool canExpand;
+  final bool isExpanded;
+  final VoidCallback? onToggleExpand;
   final bool hapticEnabled;
   final VoidCallback onCopy;
   final VoidCallback? onJumpToSession;
@@ -199,6 +220,9 @@ class _BookmarkCard extends StatelessWidget {
     required this.bookmark,
     required this.dateLabel,
     required this.previewText,
+    required this.canExpand,
+    required this.isExpanded,
+    required this.onToggleExpand,
     required this.hapticEnabled,
     required this.onCopy,
     required this.onJumpToSession,
@@ -246,33 +270,37 @@ class _BookmarkCard extends StatelessWidget {
             MarkdownBody(
               data: previewText,
               selectable: false,
+              onTapLink: (_, href, _) => handleMarkdownLinkTap(context, href),
               builders: {
                 'pre': CodeBlockElementBuilder(hapticEnabled: hapticEnabled),
               },
-              styleSheet: MarkdownStyleSheet(
-                p: theme.textTheme.bodySmall?.copyWith(height: 1.5),
-                h1: theme.textTheme.titleSmall?.copyWith(
-                  fontWeight: FontWeight.w700,
-                ),
-                h2: theme.textTheme.titleSmall?.copyWith(
-                  fontWeight: FontWeight.w600,
-                ),
-                h3: theme.textTheme.labelLarge?.copyWith(
-                  fontWeight: FontWeight.w600,
-                ),
-                listBullet: theme.textTheme.bodySmall,
-                code: TextStyle(
-                  fontFamily: AgyTheme.monoFont,
-                  fontFamilyFallback: AgyTheme.fontFallback,
-                  fontSize: 12,
-                  color: theme.colorScheme.onSurface,
-                  backgroundColor: theme.colorScheme.surfaceContainerHighest
-                      .withValues(alpha: 0.6),
-                ),
-                codeblockDecoration: const BoxDecoration(),
-                codeblockPadding: EdgeInsets.zero,
-              ),
+              styleSheet: buildChatMarkdownStyleSheet(theme, compact: true),
             ),
+            if (canExpand && onToggleExpand != null) ...[
+              const SizedBox(height: 4),
+              Align(
+                alignment: Alignment.centerLeft,
+                child: TextButton.icon(
+                  onPressed: onToggleExpand,
+                  style: TextButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                    minimumSize: Size.zero,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 6,
+                      vertical: 4,
+                    ),
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  ),
+                  icon: Icon(
+                    isExpanded
+                        ? Icons.expand_less_rounded
+                        : Icons.expand_more_rounded,
+                    size: 16,
+                  ),
+                  label: Text(isExpanded ? '收起' : '展开全文'),
+                ),
+              ),
+            ],
             const SizedBox(height: 4),
             Row(
               children: [

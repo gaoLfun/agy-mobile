@@ -1,11 +1,8 @@
-import 'dart:convert';
-
 import 'package:flutter/services.dart';
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/acp_models.dart';
-import '../theme.dart';
 import 'chat_status_views.dart';
 import 'code_block_builder.dart';
 import 'diff_viewer_sheet.dart';
@@ -125,6 +122,7 @@ class MessageBubble extends StatelessWidget {
   final bool showThinking;
   final bool showToolCalls;
   final VoidCallback? onToggleBookmark;
+  final VoidCallback? onRetry;
   final VoidCallback? onLongPressUser;
 
   const MessageBubble({
@@ -137,6 +135,7 @@ class MessageBubble extends StatelessWidget {
     this.showThinking = true,
     this.showToolCalls = true,
     this.onToggleBookmark,
+    this.onRetry,
     this.onLongPressUser,
   });
 
@@ -191,6 +190,7 @@ class MessageBubble extends StatelessWidget {
       showThinking: showThinking,
       showToolCalls: showToolCalls,
       onToggleBookmark: onToggleBookmark,
+      onRetry: onRetry,
     );
   }
 }
@@ -247,27 +247,37 @@ class _UserBubble extends StatelessWidget {
                     spacing: 6,
                     runSpacing: 6,
                     children: message.images.map((img) {
-                      try {
-                        final bytes = base64Decode(img.base64Data);
-                        return GestureDetector(
-                          onTap: () => showFullscreenImagePreview(
-                            context,
-                            bytes,
-                            title: img.name,
-                          ),
-                          child: ClipRRect(
+                      final bytes = img.decodedBytes;
+                      if (bytes == null) {
+                        return Container(
+                          width: 96,
+                          height: 96,
+                          decoration: BoxDecoration(
+                            color: Colors.white12,
                             borderRadius: BorderRadius.circular(8),
-                            child: Image.memory(
-                              bytes,
-                              width: 96,
-                              height: 96,
-                              fit: BoxFit.cover,
-                            ),
+                          ),
+                          child: const Icon(
+                            Icons.broken_image_outlined,
+                            color: Colors.white70,
                           ),
                         );
-                      } catch (_) {
-                        return const Icon(Icons.image, color: Colors.white70);
                       }
+                      return GestureDetector(
+                        onTap: () => showFullscreenImagePreview(
+                          context,
+                          bytes,
+                          title: img.name,
+                        ),
+                        child: ClipRRect(
+                          borderRadius: BorderRadius.circular(8),
+                          child: Image.memory(
+                            bytes,
+                            width: 96,
+                            height: 96,
+                            fit: BoxFit.cover,
+                          ),
+                        ),
+                      );
                     }).toList(),
                   ),
                   if (message.text.isNotEmpty) const SizedBox(height: 8),
@@ -298,6 +308,7 @@ class _AssistantBubble extends StatelessWidget {
   final bool showThinking;
   final bool showToolCalls;
   final VoidCallback? onToggleBookmark;
+  final VoidCallback? onRetry;
 
   const _AssistantBubble({
     required this.message,
@@ -308,7 +319,18 @@ class _AssistantBubble extends StatelessWidget {
     this.showThinking = true,
     this.showToolCalls = true,
     this.onToggleBookmark,
+    this.onRetry,
   });
+
+  String _streamingStatusText() {
+    if (!showToolCalls && message.toolCalls.isNotEmpty) {
+      return '正在执行工具 (${message.toolCalls.length})…';
+    }
+    if (!showThinking && message.thinking.trim().isNotEmpty) {
+      return '正在思考…';
+    }
+    return '正在生成回复…';
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -344,7 +366,7 @@ class _AssistantBubble extends StatelessWidget {
             ],
             if (showToolCalls && message.toolCalls.isNotEmpty) ...[
               for (final tool in message.toolCalls) ...[
-                ToolCallTile(tool: tool),
+                ToolCallTile(tool: tool, hapticEnabled: hapticEnabled),
                 const SizedBox(height: 6),
               ],
               if (fileDiffs.isNotEmpty) ...[
@@ -367,56 +389,7 @@ class _AssistantBubble extends StatelessWidget {
                 builders: {
                   'pre': CodeBlockElementBuilder(hapticEnabled: hapticEnabled),
                 },
-                styleSheet: MarkdownStyleSheet(
-                  p: theme.textTheme.bodyMedium?.copyWith(height: 1.55),
-                  h1: theme.textTheme.titleLarge?.copyWith(
-                    fontWeight: FontWeight.w700,
-                  ),
-                  h2: theme.textTheme.titleMedium?.copyWith(
-                    fontWeight: FontWeight.w700,
-                  ),
-                  h3: theme.textTheme.titleSmall?.copyWith(
-                    fontWeight: FontWeight.w600,
-                  ),
-                  a: theme.textTheme.bodyMedium?.copyWith(
-                    color: theme.colorScheme.primary,
-                    decoration: TextDecoration.underline,
-                  ),
-                  listBullet: theme.textTheme.bodyMedium,
-                  strong: theme.textTheme.bodyMedium?.copyWith(
-                    fontWeight: FontWeight.w600,
-                  ),
-                  code: TextStyle(
-                    fontFamily: AgyTheme.monoFont,
-                    fontFamilyFallback: AgyTheme.fontFallback,
-                    fontSize: 13,
-                    color: theme.colorScheme.onSurface,
-                    backgroundColor: theme.colorScheme.surfaceContainerHighest
-                        .withValues(alpha: 0.6),
-                  ),
-                  codeblockDecoration: const BoxDecoration(),
-                  codeblockPadding: EdgeInsets.zero,
-                  tableColumnWidth: const IntrinsicColumnWidth(),
-                  tableScrollbarThumbVisibility: true,
-                  tableHead: theme.textTheme.bodySmall?.copyWith(
-                    fontWeight: FontWeight.w600,
-                  ),
-                  tableBody: theme.textTheme.bodySmall,
-                  tableHeadCellsDecoration: BoxDecoration(
-                    color: theme.colorScheme.surfaceContainerHighest
-                        .withValues(alpha: 0.55),
-                  ),
-                  tableCellsPadding: const EdgeInsets.symmetric(
-                    horizontal: 10,
-                    vertical: 6,
-                  ),
-                  tableBorder: TableBorder.all(
-                    color: theme.colorScheme.outlineVariant
-                        .withValues(alpha: 0.7),
-                    width: 0.8,
-                    borderRadius: BorderRadius.circular(8),
-                  ),
-                ),
+                styleSheet: buildChatMarkdownStyleSheet(theme),
               )
             else if (message.isStreaming)
               Row(
@@ -430,22 +403,26 @@ class _AssistantBubble extends StatelessWidget {
                     ),
                   ),
                   const SizedBox(width: 8),
-                  Text(
-                    '正在生成回复…',
-                    style: theme.textTheme.bodySmall?.copyWith(
-                      color: theme.colorScheme.onSurfaceVariant,
+                  Expanded(
+                    child: Text(
+                      _streamingStatusText(),
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: theme.colorScheme.onSurfaceVariant,
+                      ),
                     ),
                   ),
                 ],
               ),
-            if (message.text.trim().isNotEmpty && !message.isStreaming) ...[
+            if (!message.isStreaming &&
+                (message.text.trim().isNotEmpty || onRetry != null)) ...[
               const SizedBox(height: 8),
               Align(
                 alignment: Alignment.centerRight,
                 child: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    if (onToggleBookmark != null) ...[
+                    if (onToggleBookmark != null &&
+                        message.text.trim().isNotEmpty) ...[
                       Tooltip(
                         message: isBookmarked ? '取消收藏' : '收藏回复',
                         child: InkWell(
@@ -475,44 +452,81 @@ class _AssistantBubble extends StatelessWidget {
                       ),
                       const SizedBox(width: 4),
                     ],
-                    InkWell(
-                      borderRadius: BorderRadius.circular(8),
-                      onTap: () {
-                        if (hapticEnabled) {
-                          HapticFeedback.selectionClick();
-                        }
-                        Clipboard.setData(ClipboardData(text: message.text));
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          const SnackBar(
-                            content: Text('已复制回复内容'),
-                            duration: Duration(seconds: 1),
+                    if (onRetry != null) ...[
+                      InkWell(
+                        borderRadius: BorderRadius.circular(8),
+                        onTap: () {
+                          if (hapticEnabled) {
+                            HapticFeedback.lightImpact();
+                          }
+                          onRetry!();
+                        },
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 4,
                           ),
-                        );
-                      },
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 8,
-                          vertical: 4,
-                        ),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Icon(
-                              Icons.copy_rounded,
-                              size: 14,
-                              color: theme.colorScheme.onSurfaceVariant,
-                            ),
-                            const SizedBox(width: 4),
-                            Text(
-                              '复制',
-                              style: theme.textTheme.labelSmall?.copyWith(
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(
+                                Icons.refresh_rounded,
+                                size: 14,
                                 color: theme.colorScheme.onSurfaceVariant,
                               ),
-                            ),
-                          ],
+                              const SizedBox(width: 4),
+                              Text(
+                                '重试',
+                                style: theme.textTheme.labelSmall?.copyWith(
+                                  color: theme.colorScheme.onSurfaceVariant,
+                                ),
+                              ),
+                            ],
+                          ),
                         ),
                       ),
-                    ),
+                      if (message.text.trim().isNotEmpty)
+                        const SizedBox(width: 4),
+                    ],
+                    if (message.text.trim().isNotEmpty)
+                      InkWell(
+                        borderRadius: BorderRadius.circular(8),
+                        onTap: () {
+                          if (hapticEnabled) {
+                            HapticFeedback.selectionClick();
+                          }
+                          Clipboard.setData(ClipboardData(text: message.text));
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            const SnackBar(
+                              content: Text('已复制回复内容'),
+                              duration: Duration(seconds: 1),
+                            ),
+                          );
+                        },
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 4,
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(
+                                Icons.copy_rounded,
+                                size: 14,
+                                color: theme.colorScheme.onSurfaceVariant,
+                              ),
+                              const SizedBox(width: 4),
+                              Text(
+                                '复制',
+                                style: theme.textTheme.labelSmall?.copyWith(
+                                  color: theme.colorScheme.onSurfaceVariant,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
                   ],
                 ),
               ),

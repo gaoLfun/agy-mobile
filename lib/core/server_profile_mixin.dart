@@ -1,22 +1,7 @@
 part of 'app_controller.dart';
 
-/// 多服务器档案切换、离线用量统计、原始协议流量监控、Diff 聚合与 Markdown 导出。
+/// 多服务器档案管理与跨服切换隔离。
 mixin _ServerProfileMixin on _AppControllerState {
-  List<DiagLogEntry> get rawTrafficLogs => List.unmodifiable(_rawTrafficLogs);
-
-  /// 聚合当前活跃会话所有消息的去重文件变更 Diff 列表。
-  List<FileDiffItem> get activeSessionDiffs {
-    var result = const <FileDiffItem>[];
-    for (final msg in activeMessages) {
-      for (final tc in msg.toolCalls) {
-        if (tc.fileDiffs.isNotEmpty) {
-          result = mergeFileDiffs(result, tc.fileDiffs);
-        }
-      }
-    }
-    return result;
-  }
-
   Future<void> saveServerAndConnect({
     required ServerConfig nextConfig,
     required String nextToken,
@@ -56,6 +41,12 @@ mixin _ServerProfileMixin on _AppControllerState {
     _permissionQueue.clear();
     _queuedPromptsBySession.clear();
     _sendingSessionIds.clear();
+    _localPromptInFlight.clear();
+    _reconcileAfterTurnFinish.clear();
+    _turnNotifiedSessions.clear();
+    _reconnectNeedsReconcile = false;
+    _expandedProjectCwds.clear();
+    _drawerExpandInitialized = false;
 
     activeServerId = target.id;
     config = target.config;
@@ -67,6 +58,12 @@ mixin _ServerProfileMixin on _AppControllerState {
     sessions = await store.loadSessions(serverId: _currentServerId);
     bookmarks = List.unmodifiable(
       await store.loadBookmarks(serverId: _currentServerId),
+    );
+    _syncedSessionUpdatedAt = Map<String, int>.from(
+      await store.loadSyncedUpdatedAt(serverId: _currentServerId),
+    );
+    pinnedSessionIds = Set.unmodifiable(
+      await store.loadPinnedSessionIds(serverId: _currentServerId),
     );
     activeSessionId = null;
     _messagesBySession.clear();
@@ -155,6 +152,12 @@ mixin _ServerProfileMixin on _AppControllerState {
     _permissionQueue.clear();
     _queuedPromptsBySession.clear();
     _sendingSessionIds.clear();
+    _localPromptInFlight.clear();
+    _reconcileAfterTurnFinish.clear();
+    _turnNotifiedSessions.clear();
+    _reconnectNeedsReconcile = false;
+    _expandedProjectCwds.clear();
+    _drawerExpandInitialized = false;
 
     activeServerId = null;
     config = const ServerConfig();
@@ -162,6 +165,8 @@ mixin _ServerProfileMixin on _AppControllerState {
     phase = ConnectionPhase.disconnected;
     sessions = const [];
     bookmarks = const [];
+    _syncedSessionUpdatedAt = {};
+    pinnedSessionIds = const {};
     activeSessionId = null;
     _messagesBySession.clear();
     usageStats = null;
@@ -175,79 +180,4 @@ mixin _ServerProfileMixin on _AppControllerState {
     await store.saveToken('');
     _notifySafe();
   }
-
-  Future<void> loadUsageStats({String? range}) async {
-    if (range != null && range.trim().isNotEmpty) {
-      usageRange = range.trim();
-    }
-    if (!isConnected) {
-      usageStatsError = '当前未连接到服务器';
-      _notifySafe();
-      return;
-    }
-    final sid = usageRange == 'session' ? activeSessionId : null;
-    if (usageRange == 'session' && (sid == null || sid.isEmpty)) {
-      usageStatsError = '当前无活跃会话';
-      _notifySafe();
-      return;
-    }
-
-    isLoadingUsageStats = true;
-    usageStatsError = null;
-    _notifySafe();
-    try {
-      usageStats = await client.fetchUsageStats(
-        range: usageRange,
-        sessionId: sid,
-      );
-      if (usageStats != null &&
-          usageStats!.sessionId == activeSessionId &&
-          activeSessionId != null) {
-        activeContextTokens = usageStats!.latestContextTokens;
-        if (usageStats!.contextWindowLimit > 0) {
-          activeContextLimit = usageStats!.contextWindowLimit;
-        }
-      }
-    } catch (e) {
-      usageStatsError = '$e';
-      _addLog('WARN', '获取用量统计失败: $e');
-    } finally {
-      isLoadingUsageStats = false;
-      _notifySafe();
-    }
-  }
-
-  void setCaptureRawTraffic(bool enabled) {
-    captureRawTraffic = enabled;
-    _notifySafe();
-  }
-
-  void clearRawTrafficLogs() {
-    _rawTrafficLogs.clear();
-    _notifySafe();
-  }
-
-  void _handleRawFrame(String direction, String rawJson) {
-    if (!captureRawTraffic) return;
-    final preview = rawJson.length > 2000
-        ? '${rawJson.substring(0, 2000)}…(${rawJson.length}B)'
-        : rawJson;
-    _rawTrafficLogs.add(DiagLogEntry(
-      time: DateTime.now(),
-      level: direction,
-      message: preview,
-    ));
-    if (_rawTrafficLogs.length > _AppControllerState._maxRawTrafficLogs) {
-      _rawTrafficLogs.removeRange(
-        0,
-        _rawTrafficLogs.length - _AppControllerState._maxRawTrafficLogs,
-      );
-    }
-    _notifySafe();
-  }
-
-  String exportActiveSessionMarkdown() => formatSessionMarkdown(
-        session: activeSession,
-        messages: activeMessages,
-      );
 }

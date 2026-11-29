@@ -1,0 +1,442 @@
+part of 'app_controller.dart';
+
+/// 用量统计、收藏夹、离线提醒配置、Markdown 导出、抽屉分组与模型/偏好管理。
+mixin _WorkspaceExtrasMixin on _AppControllerState {
+  List<DiagLogEntry> get logs => List.unmodifiable(_logs);
+
+  List<DiagLogEntry> get rawTrafficLogs => List.unmodifiable(_rawTrafficLogs);
+
+  /// 聚合当前活跃会话所有消息的去重文件变更 Diff 列表。
+  List<FileDiffItem> get activeSessionDiffs {
+    var result = const <FileDiffItem>[];
+    for (final msg in activeMessages) {
+      for (final tc in msg.toolCalls) {
+        if (tc.fileDiffs.isNotEmpty) {
+          result = mergeFileDiffs(result, tc.fileDiffs);
+        }
+      }
+    }
+    return result;
+  }
+
+  /// 按 sessionId 查找会话标题（未找到或为空时回退「未命名会话」）。
+  String sessionTitleFor(String sid) {
+    if (sid.isEmpty) return '未命名会话';
+    for (final s in sessions) {
+      if (s.sessionId == sid) {
+        final t = s.title.trim();
+        return t.isNotEmpty ? t : '未命名会话';
+      }
+    }
+    return '未命名会话';
+  }
+
+  String get currentModelLabel {
+    if (currentModelId == null) return '模型';
+    for (final m in availableModels) {
+      if (m.id == currentModelId) return m.name;
+    }
+    return currentModelId!;
+  }
+
+  String get currentModeLabel {
+    const zhMode = {
+      'default': '默认审批',
+      'accept-edits': '自动改文件',
+      'auto': '自动执行',
+      'plan': '规划模式',
+    };
+    final id = currentModeId;
+    if (id == null) return '模式';
+    if (zhMode.containsKey(id)) return zhMode[id]!;
+    for (final m in availableModes) {
+      if (m.id == id) return m.name;
+    }
+    return id;
+  }
+
+  String get currentThoughtLabel {
+    const zhThought = {
+      'low': '低',
+      'medium': '中',
+      'high': '高',
+      'xhigh': '极高',
+      'max': '最高',
+    };
+    final id = currentThoughtLevel;
+    if (id == null) return '思考';
+    final lower = id.toLowerCase();
+    if (zhThought.containsKey(lower)) return zhThought[lower]!;
+    for (final t in availableThoughtLevels) {
+      if (t.id == id) return t.name;
+    }
+    return id;
+  }
+
+  bool isPinned(String sid) => pinnedSessionIds.contains(sid);
+
+  /// 左侧抽屉默认仅展开当前活跃会话所属项目（以及存在进行中/待审批会话的项目），
+  /// 避免默认把所有历史项目全部摊开。
+  bool isProjectGroupExpanded(SessionProjectGroup group) {
+    if (!_drawerExpandInitialized && groupedSessions.isNotEmpty) {
+      _drawerExpandInitialized = true;
+      final active = activeSession;
+      if (active != null) {
+        _expandedProjectCwds.add(normalizeCwdPath(active.cwd));
+      } else {
+        _expandedProjectCwds.add(groupedSessions.first.cwd);
+      }
+    }
+    if (_expandedProjectCwds.contains(group.cwd)) return true;
+    return group.sessions.any((s) => isSessionActiveOrRunning(s.sessionId));
+  }
+
+  void toggleProjectGroupExpanded(String cwd) {
+    if (!_drawerExpandInitialized && groupedSessions.isNotEmpty) {
+      _drawerExpandInitialized = true;
+      final active = activeSession;
+      if (active != null) {
+        _expandedProjectCwds.add(normalizeCwdPath(active.cwd));
+      } else {
+        _expandedProjectCwds.add(groupedSessions.first.cwd);
+      }
+    }
+    if (!_expandedProjectCwds.add(cwd)) {
+      _expandedProjectCwds.remove(cwd);
+    }
+    _notifySafe();
+  }
+
+  void handleDrawerOpened() {
+    if (!isConnected) return;
+    final now = DateTime.now();
+    if (_lastDrawerRefreshAt != null &&
+        now.difference(_lastDrawerRefreshAt!) < const Duration(seconds: 3)) {
+      return;
+    }
+    _lastDrawerRefreshAt = now;
+    unawaited(refreshSessions(allowAutoSync: false));
+  }
+
+  List<SessionProjectGroup> get groupedSessions {
+    final buckets = <String, List<SessionSummary>>{};
+    for (final s in sessions) {
+      final norm = normalizeCwdPath(s.cwd);
+      buckets.putIfAbsent(norm, () => []).add(s);
+    }
+    final groups = <SessionProjectGroup>[];
+    for (final entry in buckets.entries) {
+      final list = List<SessionSummary>.from(entry.value);
+      list.sort((a, b) {
+        final aPinned = isPinned(a.sessionId);
+        final bPinned = isPinned(b.sessionId);
+        if (aPinned != bPinned) return aPinned ? -1 : 1;
+        return b.updatedAt.compareTo(a.updatedAt);
+      });
+      groups.add(SessionProjectGroup(
+        projectName: projectNameFromCwd(entry.key),
+        cwd: entry.key,
+        sessions: List.unmodifiable(list),
+      ));
+    }
+    groups.sort((a, b) {
+      DateTime latest(List<SessionSummary> items) => items
+          .map((e) => e.updatedAt)
+          .reduce((x, y) => x.isAfter(y) ? x : y);
+      return latest(b.sessions).compareTo(latest(a.sessions));
+    });
+    return List.unmodifiable(groups);
+  }
+
+  Future<void> switchModel(String modelId) async {
+    final sid = activeSessionId;
+    if (sid == null || !isConnected) return;
+    final configId = _modelConfigOptionId ?? 'model';
+    try {
+      await client.setConfigOption(
+        sessionId: sid,
+        configId: configId,
+        value: modelId,
+      );
+      currentModelId = modelId;
+      _addLog('INFO', '已切换模型: $modelId');
+      _notifySafe();
+    } catch (e) {
+      _addLog('WARN', '切换模型失败: $e');
+      errorMessage = '切换模型失败: $e';
+      _notifySafe();
+    }
+  }
+
+  Future<void> switchMode(String modeId) async {
+    final sid = activeSessionId;
+    if (sid == null || !isConnected) return;
+    try {
+      await client.setMode(sessionId: sid, modeId: modeId);
+      currentModeId = modeId;
+      _addLog('INFO', '已切换模式: $modeId');
+      _notifySafe();
+    } catch (e) {
+      _addLog('WARN', '切换模式失败: $e');
+      errorMessage = '切换模式失败: $e';
+      _notifySafe();
+    }
+  }
+
+  Future<void> switchThoughtLevel(String levelId) async {
+    final sid = activeSessionId;
+    if (sid == null || !isConnected) return;
+    final configId = _thoughtConfigOptionId ?? 'thought_level';
+    try {
+      await client.setConfigOption(
+        sessionId: sid,
+        configId: configId,
+        value: levelId,
+      );
+      currentThoughtLevel = levelId;
+      _addLog('INFO', '已切换思考深度: $levelId');
+      _notifySafe();
+    } catch (e) {
+      _addLog('WARN', '切换思考深度失败: $e');
+      errorMessage = '切换思考深度失败: $e';
+      _notifySafe();
+    }
+  }
+
+  Future<void> togglePinSession(String sid) async {
+    final next = Set<String>.from(pinnedSessionIds);
+    if (!next.add(sid)) {
+      next.remove(sid);
+    }
+    pinnedSessionIds = Set.unmodifiable(next);
+    _notifySafe();
+    await store.savePinnedSessionIds(next, serverId: _currentServerId);
+  }
+
+  Future<void> updatePreferences(AppPreferences next) async {
+    preferences = next;
+    _notifySafe();
+    await store.savePreferences(next);
+  }
+
+  bool isMessageBookmarked(String msgId) =>
+      bookmarks.any((b) => b.id == msgId);
+
+  Future<void> toggleBookmark(ChatMessage msg) async {
+    if (isMessageBookmarked(msg.id)) {
+      await removeBookmark(msg.id);
+      return;
+    }
+    final sid = activeSessionId ?? '';
+    final sessionTitle = sessionTitleFor(sid);
+    final content = msg.text.isNotEmpty ? msg.text : msg.thinking;
+    final item = BookmarkedMessage(
+      id: msg.id,
+      sessionId: sid,
+      sessionTitle: sessionTitle,
+      text: content,
+      savedAt: DateTime.now(),
+    );
+    bookmarks = List.unmodifiable([item, ...bookmarks]);
+    _notifySafe();
+    await store.saveBookmark(item, serverId: _currentServerId);
+  }
+
+  Future<void> removeBookmark(String bookmarkId) async {
+    final next = bookmarks.where((b) => b.id != bookmarkId).toList();
+    if (next.length == bookmarks.length) return;
+    bookmarks = List.unmodifiable(next);
+    _notifySafe();
+    await store.deleteBookmark(bookmarkId, serverId: _currentServerId);
+  }
+
+  @override
+  Future<void> refreshBridgeNotifyConfig() async {
+    if (!isConnected) return;
+    try {
+      final cfg = await client.fetchBridgeNotifyConfig();
+      if (_disposed) return;
+      bridgeNotifyConfig = cfg;
+      _notifySafe();
+    } catch (e) {
+      if (_disposed) return;
+      _addLog('WARN', '获取服务端提醒配置失败: $e');
+    }
+  }
+
+  Future<void> updateBridgeNotifyConfig(BridgeNotifyConfig next) async {
+    final prev = bridgeNotifyConfig;
+    bridgeNotifyConfig = next;
+    _notifySafe();
+    if (!isConnected) return;
+    try {
+      final saved = await client.updateBridgeNotifyConfig(next);
+      if (_disposed) return;
+      bridgeNotifyConfig = saved;
+      _notifySafe();
+    } catch (e) {
+      if (_disposed) return;
+      bridgeNotifyConfig = prev;
+      errorMessage = '更新提醒配置失败: $e';
+      _addLog('WARN', '更新服务端提醒配置失败: $e');
+      _notifySafe();
+    }
+  }
+
+  Future<void> sendTestLocalNotification() async {
+    await notifier.init();
+    await notifier.show(
+      id: 9001,
+      title: 'Agy 本地提醒测试',
+      body: '回复完成或需要权限审批时，将通过系统横幅提醒您。',
+    );
+  }
+
+  @override
+  void _notifyTurnCompleted(String sid) {
+    if (_disposed ||
+        !_inBackground ||
+        !preferences.localNotificationsEnabled ||
+        !_turnNotifiedSessions.add(sid)) {
+      return;
+    }
+    var title = 'Agy';
+    for (final s in sessions) {
+      if (s.sessionId == sid && s.title.trim().isNotEmpty) {
+        title = s.title.trim();
+        break;
+      }
+    }
+    final preview = _lastAssistantPreview(_messagesBySession[sid] ?? const []);
+    unawaited(notifier.show(
+      id: _notifySeq++,
+      title: '$title · 回复已完成',
+      body: preview.isNotEmpty ? preview : '请返回查看最新回复',
+    ));
+  }
+
+  String _lastAssistantPreview(List<ChatMessage> list) {
+    for (var i = list.length - 1; i >= 0; i--) {
+      final m = list[i];
+      if (m.role == ChatRole.assistant) {
+        final single = m.text.replaceAll(RegExp(r'\s+'), ' ').trim();
+        if (single.isNotEmpty) {
+          return single.length > 80 ? '${single.substring(0, 80)}…' : single;
+        }
+        if (m.toolCalls.isNotEmpty) {
+          return '已完成：${m.toolCalls.last.title}';
+        }
+      }
+    }
+    return '';
+  }
+
+  @override
+  Future<void> _refreshActiveContextUsage(String sid) async {
+    if (!isConnected || _disposed || sid.isEmpty) return;
+    try {
+      final report = await client.fetchUsageStats(
+        range: 'session',
+        sessionId: sid,
+      );
+      if (_disposed || activeSessionId != sid) return;
+      activeContextTokens = report.latestContextTokens;
+      if (report.contextWindowLimit > 0) {
+        activeContextLimit = report.contextWindowLimit;
+      }
+      _notifySafe();
+    } catch (_) {}
+  }
+
+  Future<void> loadUsageStats({String? range}) async {
+    if (range != null && range.trim().isNotEmpty) {
+      usageRange = range.trim();
+    }
+    if (!isConnected) {
+      usageStatsError = '当前未连接到服务器';
+      _notifySafe();
+      return;
+    }
+    final sid = usageRange == 'session' ? activeSessionId : null;
+    if (usageRange == 'session' && (sid == null || sid.isEmpty)) {
+      usageStatsError = '当前无活跃会话';
+      _notifySafe();
+      return;
+    }
+
+    isLoadingUsageStats = true;
+    usageStatsError = null;
+    _notifySafe();
+    try {
+      usageStats = await client.fetchUsageStats(
+        range: usageRange,
+        sessionId: sid,
+      );
+      if (usageStats != null &&
+          usageStats!.sessionId == activeSessionId &&
+          activeSessionId != null) {
+        activeContextTokens = usageStats!.latestContextTokens;
+        if (usageStats!.contextWindowLimit > 0) {
+          activeContextLimit = usageStats!.contextWindowLimit;
+        }
+      }
+    } catch (e) {
+      usageStatsError = '$e';
+      _addLog('WARN', '获取用量统计失败: $e');
+    } finally {
+      isLoadingUsageStats = false;
+      _notifySafe();
+    }
+  }
+
+  void setCaptureRawTraffic(bool enabled) {
+    captureRawTraffic = enabled;
+    _notifySafe();
+  }
+
+  void clearRawTrafficLogs() {
+    _rawTrafficLogs.clear();
+    _notifySafe();
+  }
+
+  void _handleRawFrame(String direction, String rawJson) {
+    if (!captureRawTraffic) return;
+    final preview = rawJson.length > 2000
+        ? '${rawJson.substring(0, 2000)}…(${rawJson.length}B)'
+        : rawJson;
+    _rawTrafficLogs.add(DiagLogEntry(
+      time: DateTime.now(),
+      level: direction,
+      message: preview,
+    ));
+    if (_rawTrafficLogs.length > _AppControllerState._maxRawTrafficLogs) {
+      _rawTrafficLogs.removeRange(
+        0,
+        _rawTrafficLogs.length - _AppControllerState._maxRawTrafficLogs,
+      );
+    }
+    _notifySafe();
+  }
+
+  String exportActiveSessionMarkdown() => formatSessionMarkdown(
+        session: activeSession,
+        messages: activeMessages,
+      );
+
+  void clearLogs() {
+    _logs.clear();
+    _notifySafe();
+  }
+
+  Future<String> loadDraftForActive() async {
+    final sid = activeSessionId;
+    if (sid == null) return '';
+    return store.loadDraft(sid);
+  }
+
+  Future<void> saveDraftForActive(String text) async {
+    final sid = activeSessionId;
+    if (sid == null) return;
+    await store.saveDraft(sid, text);
+  }
+}

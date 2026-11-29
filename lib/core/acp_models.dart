@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:typed_data';
 
 enum ConnectionPhase { disconnected, connecting, connected, reconnecting, error }
 
@@ -265,6 +266,9 @@ class ToolCallItem {
 }
 
 class ChatImageAttachment {
+  static final Expando<Object> _decodedCache = Expando<Object>();
+  static final Object _decodeFailed = Object();
+
   final String mimeType;
   final String base64Data;
   final String? name;
@@ -274,6 +278,26 @@ class ChatImageAttachment {
     required this.base64Data,
     this.name,
   });
+
+  /// 懒解码并缓存图片字节（失败或空串返回 null，避免流式重绘每帧重复 base64Decode）。
+  Uint8List? get decodedBytes {
+    final cached = _decodedCache[this];
+    if (cached != null) {
+      return identical(cached, _decodeFailed) ? null : cached as Uint8List;
+    }
+    if (base64Data.isEmpty) {
+      _decodedCache[this] = _decodeFailed;
+      return null;
+    }
+    try {
+      final bytes = base64Decode(base64Data);
+      _decodedCache[this] = bytes;
+      return bytes;
+    } catch (_) {
+      _decodedCache[this] = _decodeFailed;
+      return null;
+    }
+  }
 
   Map<String, dynamic> toJson() => {
         'mimeType': mimeType,

@@ -9,12 +9,16 @@ class PermissionBanner extends StatelessWidget {
   final PermissionRequestItem request;
   final void Function(String? optionId) onAnswer;
   final bool hapticEnabled;
+  final String? sourceSessionTitle;
+  final VoidCallback? onJumpToSession;
 
   const PermissionBanner({
     super.key,
     required this.request,
     required this.onAnswer,
     this.hapticEnabled = false,
+    this.sourceSessionTitle,
+    this.onJumpToSession,
   });
 
   String _localizeOptionName(PermissionOptionItem opt) {
@@ -49,6 +53,63 @@ class PermissionBanner extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.start,
         mainAxisSize: MainAxisSize.min,
         children: [
+          if (sourceSessionTitle != null &&
+              sourceSessionTitle!.trim().isNotEmpty) ...[
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+              decoration: BoxDecoration(
+                color: theme.colorScheme.tertiary.withValues(alpha: 0.14),
+                borderRadius: BorderRadius.circular(8),
+              ),
+              child: Row(
+                children: [
+                  Icon(
+                    Icons.swap_horiz_rounded,
+                    size: 15,
+                    color: theme.colorScheme.onTertiaryContainer,
+                  ),
+                  const SizedBox(width: 5),
+                  Expanded(
+                    child: Text(
+                      '来自会话：${sourceSessionTitle!.trim()}',
+                      style: theme.textTheme.labelSmall?.copyWith(
+                        color: theme.colorScheme.onTertiaryContainer,
+                        fontWeight: FontWeight.w600,
+                      ),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                  if (onJumpToSession != null) ...[
+                    const SizedBox(width: 6),
+                    TextButton(
+                      onPressed: () {
+                        if (hapticEnabled) {
+                          HapticFeedback.selectionClick();
+                        }
+                        onJumpToSession!();
+                      },
+                      style: TextButton.styleFrom(
+                        minimumSize: Size.zero,
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 4,
+                        ),
+                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                        visualDensity: VisualDensity.compact,
+                        foregroundColor: theme.colorScheme.primary,
+                      ),
+                      child: const Text(
+                        '跳转查看',
+                        style: TextStyle(fontWeight: FontWeight.w600),
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+            const SizedBox(height: 8),
+          ],
           Row(
             children: [
               Icon(

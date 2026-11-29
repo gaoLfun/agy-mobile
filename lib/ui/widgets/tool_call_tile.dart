@@ -1,3 +1,4 @@
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/acp_models.dart';
@@ -76,8 +77,13 @@ class _ThinkingAccordionState extends State<ThinkingAccordion> {
 
 class ToolCallTile extends StatefulWidget {
   final ToolCallItem tool;
+  final bool hapticEnabled;
 
-  const ToolCallTile({super.key, required this.tool});
+  const ToolCallTile({
+    super.key,
+    required this.tool,
+    this.hapticEnabled = false,
+  });
 
   @override
   State<ToolCallTile> createState() => _ToolCallTileState();
@@ -144,15 +150,60 @@ class _ToolCallTileState extends State<ToolCallTile> {
           ),
           if (_expanded && hasDetail)
             Padding(
-              padding: const EdgeInsets.fromLTRB(10, 0, 10, 10),
-              child: SelectableText(
-                widget.tool.detail!,
-                style: theme.textTheme.bodySmall?.copyWith(
-                  fontFamily: AgyTheme.monoFont,
-                  fontFamilyFallback: AgyTheme.fontFallback,
-                  fontSize: 12,
-                  color: theme.colorScheme.onSurfaceVariant,
-                ),
+              padding: const EdgeInsets.fromLTRB(10, 0, 6, 10),
+              child: Stack(
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.only(right: 30, top: 2),
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(minHeight: 24),
+                      child: SizedBox(
+                        width: double.infinity,
+                        child: SelectableText(
+                          widget.tool.detail!,
+                          style: theme.textTheme.bodySmall?.copyWith(
+                            fontFamily: AgyTheme.monoFont,
+                            fontFamilyFallback: AgyTheme.fontFallback,
+                            fontSize: 12,
+                            color: theme.colorScheme.onSurfaceVariant,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                  Positioned(
+                    top: 0,
+                    right: 0,
+                    child: Tooltip(
+                      message: '复制工具详情',
+                      child: InkWell(
+                        borderRadius: BorderRadius.circular(6),
+                        onTap: () {
+                          if (widget.hapticEnabled) {
+                            HapticFeedback.selectionClick();
+                          }
+                          Clipboard.setData(
+                            ClipboardData(text: widget.tool.detail!),
+                          );
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            const SnackBar(
+                              content: Text('已复制工具详情'),
+                              duration: Duration(seconds: 1),
+                            ),
+                          );
+                        },
+                        child: Padding(
+                          padding: const EdgeInsets.all(4),
+                          child: Icon(
+                            Icons.copy_rounded,
+                            size: 14,
+                            color: theme.colorScheme.onSurfaceVariant,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
               ),
             ),
         ],

@@ -2835,4 +2835,515 @@ void main() {
       ctrl.dispose();
     });
   });
+
+  group('v0.8.0 核心修复、后台补全闭环与跨服隔离', () {
+    test('Bug 1: 多会话切走后本地通知标题按完成 sid 查找且同一轮最多弹 1 次', () async {
+      final fakeNotifier = _FakeLocalNotifier();
+      late _FakeWebSocket ws;
+      final promptCompleters = <String, Completer<void>>{};
+      final promptRpcIds = <String, Object>{};
+
+      final store = MemoryLocalStore(
+        config: const ServerConfig(host: '127.0.0.1:9999'),
+        lastSessionId: 'sess-a',
+        sessions: [
+          SessionSummary(
+            sessionId: 'sess-a',
+            title: '前端构建会话',
+            cwd: '/root/a',
+            updatedAt: DateTime(2026, 11, 29, 12, 0),
+          ),
+          SessionSummary(
+            sessionId: 'sess-b',
+            title: '后端排障会话',
+            cwd: '/root/b',
+            updatedAt: DateTime(2026, 11, 29, 11, 0),
+          ),
+        ],
+        messages: {
+          'sess-a': [
+            ChatMessage(
+              id: 'a0',
+              role: ChatRole.user,
+              text: 'init a',
+              createdAt: DateTime(2026, 11, 29),
+            ),
+          ],
+          'sess-b': [
+            ChatMessage(
+              id: 'b0',
+              role: ChatRole.user,
+              text: 'init b',
+              createdAt: DateTime(2026, 11, 29),
+            ),
+          ],
+        },
+      );
+
+      final ctrl = AppController(
+        store: store,
+        notifier: fakeNotifier,
+        connector: (uri, {required headers}) async {
+          ws = _FakeWebSocket(
+            onSend: (msg, sock) {
+              final id = msg['id'];
+              final method = msg['method'] as String?;
+              final params = msg['params'] as Map<String, dynamic>? ?? const {};
+              if (method == 'initialize') {
+                sock.emit({
+                  'jsonrpc': '2.0',
+                  'id': id,
+                  'result': {
+                    'agentInfo': {'name': 'Agy', 'version': '1.5.20'},
+                    'agentCapabilities': {
+                      'sessionCapabilities': {'list': {}, 'resume': {}, 'load': {}},
+                    },
+                  },
+                });
+              } else if (method == 'session/list') {
+                sock.emit({
+                  'jsonrpc': '2.0',
+                  'id': id,
+                  'result': {
+                    'sessions': [
+                      {'sessionId': 'sess-a', 'title': '前端构建会话', 'cwd': '/root/a'},
+                      {'sessionId': 'sess-b', 'title': '后端排障会话', 'cwd': '/root/b'},
+                    ],
+                  },
+                });
+              } else if (method == 'bridge/notify_config') {
+                sock.emit({'jsonrpc': '2.0', 'id': id, 'result': {}});
+              } else if (method == 'bridge/stats') {
+                sock.emit({'jsonrpc': '2.0', 'id': id, 'result': {'range': 'session'}});
+              } else if (method == 'session/resume') {
+                sock.emit({
+                  'jsonrpc': '2.0',
+                  'id': id,
+                  'result': {'sessionId': params['sessionId']},
+                });
+              } else if (method == 'session/prompt') {
+                final sid = params['sessionId'] as String;
+                promptRpcIds[sid] = id!;
+                final c = Completer<void>();
+                promptCompleters[sid] = c;
+                c.future.then((_) {
+                  sock.emit({
+                    'jsonrpc': '2.0',
+                    'method': 'session/update',
+                    'params': {
+                      'sessionId': sid,
+                      'update': {
+                        'sessionUpdate': 'agent_message_chunk',
+                        'content': {'type': 'text', 'text': '$sid 搞定'},
+                      },
+                    },
+                  });
+                  sock.emit({
+                    'jsonrpc': '2.0',
+                    'id': id,
+                    'result': {'stopReason': 'end_turn'},
+                  });
+                });
+              }
+            },
+          );
+          return ws;
+        },
+      );
+
+      await ctrl.bootstrap();
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+
+      // 在 sess-a 发消息，然后切去 sess-b 并切后台
+      final sendA = ctrl.sendMessage('跑构建');
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+      await ctrl.selectSession('sess-b');
+      expect(ctrl.activeSessionId, 'sess-b');
+      await ctrl.handleLifecycleChanged(false);
+
+      // 情况 1: session/prompt 先返回，bridge_turn_finished 紧随其后 -> 仅弹 1 次且标题为“前端构建会话”
+      promptCompleters['sess-a']!.complete();
+      await sendA;
+      ws.emit({
+        'type': 'bridge_turn_finished',
+        'sessionId': 'sess-a',
+        'status': 'completed',
+      });
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(fakeNotifier.shown.length, 1);
+      expect(fakeNotifier.shown.last.title, '前端构建会话 · 回复已完成');
+      expect(fakeNotifier.shown.last.body, 'sess-a 搞定');
+
+      // 情况 2: bridge_turn_finished 先到达，session/prompt 后返回 -> 同样仅弹 1 次且标题为“后端排障会话”
+      await ctrl.handleLifecycleChanged(true);
+      final sendB = ctrl.sendMessage('查日志');
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+      await ctrl.handleLifecycleChanged(false);
+      ws.emit({
+        'jsonrpc': '2.0',
+        'method': 'session/update',
+        'params': {
+          'sessionId': 'sess-b',
+          'update': {
+            'sessionUpdate': 'agent_message_chunk',
+            'content': {'type': 'text', 'text': 'sess-b 先完成'},
+          },
+        },
+      });
+      ws.emit({
+        'type': 'bridge_turn_finished',
+        'sessionId': 'sess-b',
+        'status': 'completed',
+      });
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+      promptCompleters['sess-b']!.complete();
+      await sendB;
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(fakeNotifier.shown.length, 2);
+      expect(fakeNotifier.shown.last.title, '后端排障会话 · 回复已完成');
+
+      ctrl.dispose();
+    });
+
+    test('Bug 2 & Bug 3: 权限审批优先当前会话、sessionTitleFor 与 ChatImageAttachment 懒解码缓存',
+        () {
+      final store = MemoryLocalStore();
+      final ctrl = AppController(store: store, notifier: _FakeLocalNotifier());
+      ctrl.seedForTest(
+        activeSessionId: 'sess-a',
+        sessions: [
+          SessionSummary(
+            sessionId: 'sess-a',
+            title: '当前会话 A',
+            cwd: '/root/a',
+            updatedAt: DateTime(2026, 11, 29),
+          ),
+          SessionSummary(
+            sessionId: 'sess-b',
+            title: '后台会话 B',
+            cwd: '/root/b',
+            updatedAt: DateTime(2026, 11, 29),
+          ),
+        ],
+        permissions: const [
+          PermissionRequestItem(
+            rpcId: 101,
+            sessionId: 'sess-b',
+            title: '后台审批',
+            detail: 'rm -rf tmp',
+            options: [],
+          ),
+          PermissionRequestItem(
+            rpcId: 102,
+            sessionId: 'sess-a',
+            title: '当前审批',
+            detail: 'git status',
+            options: [],
+          ),
+        ],
+      );
+
+      expect(ctrl.sessionTitleFor('sess-a'), '当前会话 A');
+      expect(ctrl.sessionTitleFor('sess-b'), '后台会话 B');
+      expect(ctrl.sessionTitleFor('missing'), '未命名会话');
+      expect(ctrl.sessionTitleFor(''), '未命名会话');
+
+      // 优先命中当前会话 sess-a
+      expect(ctrl.currentPermission?.rpcId, 102);
+      ctrl.answerPermission(ctrl.currentPermission!, optionId: 'allow_once');
+      // 剩余后台会话 sess-b 审批
+      expect(ctrl.currentPermission?.rpcId, 101);
+      expect(ctrl.sessionTitleFor(ctrl.currentPermission!.sessionId), '后台会话 B');
+
+      // Bug 3: 懒解码缓存命中与异常容错
+      const tinyPng =
+          'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=';
+      const validImg = ChatImageAttachment(
+        mimeType: 'image/png',
+        base64Data: tinyPng,
+      );
+      final b1 = validImg.decodedBytes;
+      final b2 = validImg.decodedBytes;
+      expect(b1, isNotNull);
+      expect(identical(b1, b2), isTrue);
+
+      const brokenImg = ChatImageAttachment(
+        mimeType: 'image/png',
+        base64Data: '%%%not-valid-base64%%%',
+      );
+      expect(brokenImg.decodedBytes, isNull);
+      expect(brokenImg.decodedBytes, isNull);
+      const emptyImg = ChatImageAttachment(mimeType: 'image/png', base64Data: '');
+      expect(emptyImg.decodedBytes, isNull);
+
+      ctrl.dispose();
+    });
+
+    test('后台补全闭环: reconnect needsReconcile 与冷启动运行中均在 turn 结束后双缓冲补全',
+        () async {
+      var connSeq = 0;
+      var loadCalls = 0;
+      bool? lastForceRefresh;
+      late _FakeWebSocket ws2;
+      late _FakeWebSocket ws3;
+
+      final store = MemoryLocalStore(
+        config: const ServerConfig(host: '127.0.0.1:9999'),
+        clientId: 'client-reconcile',
+        lastSessionId: 'sess-rec',
+        syncedUpdatedAt: {'sess-rec': 1000},
+        sessions: [
+          SessionSummary(
+            sessionId: 'sess-rec',
+            title: '断网补全会话',
+            cwd: '/root/proj',
+            updatedAt: DateTime.fromMillisecondsSinceEpoch(1000),
+          ),
+        ],
+        // 冷启动本地无消息（!hasLocal），验证 bridgeRunning && !hasLocal 场景
+      );
+
+      final ctrl = AppController(
+        store: store,
+        notifier: _FakeLocalNotifier(),
+        connector: (uri, {required headers}) async {
+          connSeq++;
+          final cur = connSeq;
+          late _FakeWebSocket ws;
+          ws = _FakeWebSocket(
+            onSend: (msg, sock) {
+              final id = msg['id'];
+              final method = msg['method'] as String?;
+              final params = msg['params'] as Map<String, dynamic>? ?? const {};
+              if (method == 'initialize') {
+                sock.emit({
+                  'jsonrpc': '2.0',
+                  'id': id,
+                  'result': {
+                    'agentInfo': {'name': 'Agy', 'version': '1.5.20'},
+                    'agentCapabilities': {
+                      'loadSession': true,
+                      'sessionCapabilities': {'list': {}, 'resume': {}, 'load': {}},
+                    },
+                  },
+                });
+              } else if (method == 'session/list') {
+                sock.emit({
+                  'jsonrpc': '2.0',
+                  'id': id,
+                  'result': {
+                    'sessions': [
+                      {
+                        'sessionId': 'sess-rec',
+                        'title': '断网补全会话',
+                        'cwd': '/root/proj',
+                        'updatedAt': DateTime.fromMillisecondsSinceEpoch(1000)
+                            .toIso8601String(),
+                        'runStatus': cur == 3 ? 'completed' : 'running',
+                      },
+                    ],
+                  },
+                });
+              } else if (method == 'bridge/notify_config') {
+                sock.emit({'jsonrpc': '2.0', 'id': id, 'result': {}});
+              } else if (method == 'bridge/stats') {
+                sock.emit({'jsonrpc': '2.0', 'id': id, 'result': {'range': 'session'}});
+              } else if (method == 'session/load') {
+                loadCalls++;
+                lastForceRefresh = params['_bridgeRefresh'] == true;
+                sock.emit({
+                  'jsonrpc': '2.0',
+                  'method': 'session/update',
+                  'params': {
+                    'sessionId': 'sess-rec',
+                    'update': {
+                      'sessionUpdate': 'agent_message_chunk',
+                      'content': {'type': 'text', 'text': '补全第$cur次历史'},
+                    },
+                  },
+                });
+                sock.emit({
+                  'jsonrpc': '2.0',
+                  'id': id,
+                  'result': {'sessionId': 'sess-rec'},
+                });
+              }
+            },
+          );
+
+          if (cur == 1) {
+            Future<void>.microtask(() {
+              ws.emit({
+                'type': 'connected',
+                'clientId': 'client-reconcile',
+                'runningSessionIds': ['sess-rec'],
+                'pendingPermissionSessionIds': <String>[],
+              });
+            });
+          } else if (cur == 2) {
+            ws2 = ws;
+            Future<void>.microtask(() {
+              ws.emit({
+                'type': 'reconnect',
+                'clientId': 'client-reconcile',
+                'needsReconcile': true,
+                'runningSessionIds': ['sess-rec'],
+                'pendingPermissionSessionIds': <String>[],
+              });
+            });
+          } else if (cur == 3) {
+            ws3 = ws;
+            Future<void>.microtask(() {
+              ws.emit({
+                'type': 'reconnect',
+                'clientId': 'client-reconcile',
+                'needsReconcile': true,
+                'runningSessionIds': <String>[],
+                'pendingPermissionSessionIds': <String>[],
+              });
+            });
+          }
+          return ws;
+        },
+      );
+
+      // 1) 冷启动发现运行中且 !hasLocal：绝不立即 load，等待 bridge_turn_finished 后再补全
+      await ctrl.bootstrap();
+      await Future<void>.delayed(const Duration(milliseconds: 40));
+      expect(ctrl.isSending, isTrue);
+      expect(loadCalls, 0);
+
+      // 2) 重连携带 needsReconcile=true 且仍在运行：依然保护不中断（loadCalls 仍为 0）
+      await ctrl.connectAndSync();
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(loadCalls, 0);
+
+      // 3) 收到 bridge_turn_finished：自动静默双缓冲 reloadSessionHistory('sess-rec', true)
+      ws2.emit({
+        'type': 'bridge_turn_finished',
+        'sessionId': 'sess-rec',
+        'status': 'completed',
+      });
+      await Future<void>.delayed(const Duration(milliseconds: 40));
+      expect(loadCalls, 1);
+      expect(lastForceRefresh, isTrue);
+      expect(ctrl.activeMessages.last.text, '补全第2次历史');
+
+      // 4) 重连携带 needsReconcile=true 且任务已结束：直接在 _doConnectAndSync 触发双缓冲 reload
+      await ctrl.connectAndSync();
+      await Future<void>.delayed(const Duration(milliseconds: 40));
+      expect(loadCalls, 2);
+      expect(lastForceRefresh, isTrue);
+      expect(ctrl.activeMessages.last.text, '补全第3次历史');
+      expect(ws3.closed, isFalse);
+
+      ctrl.dispose();
+    });
+
+    test('Bug 6: 跨服水位 syncedUpdatedAt 与置顶会话 pinnedSessionIds 按 serverId 严格隔离',
+        () async {
+      final store = MemoryLocalStore(
+        serverProfiles: const [
+          ServerProfile(
+            id: 'default',
+            config: ServerConfig(name: '默认服', host: '127.0.0.1:8795'),
+          ),
+          ServerProfile(
+            id: 'srv-2',
+            config: ServerConfig(name: '备服二', host: '127.0.0.1:8796'),
+          ),
+        ],
+        activeServerId: 'default',
+        pinnedSessionIds: const {'s-def-pin'},
+        syncedUpdatedAt: {'s-def-pin': 1111},
+      );
+
+      final ctrl = AppController(
+        store: store,
+        notifier: _FakeLocalNotifier(),
+        connector: (uri, {required headers}) async {
+          return _FakeWebSocket(
+            onSend: (msg, sock) {
+              final id = msg['id'];
+              final method = msg['method'] as String?;
+              if (method == 'initialize') {
+                sock.emit({
+                  'jsonrpc': '2.0',
+                  'id': id,
+                  'result': {
+                    'agentInfo': {'name': 'Agy', 'version': '1.5.20'},
+                    'agentCapabilities': {'sessionCapabilities': {'list': {}}},
+                  },
+                });
+              } else if (method == 'session/list') {
+                final isSrv2 = uri.authority.endsWith(':8796');
+                sock.emit({
+                  'jsonrpc': '2.0',
+                  'id': id,
+                  'result': {
+                    'sessions': [
+                      {
+                        'sessionId': isSrv2 ? 's-2-pin' : 's-def-pin',
+                        'title': isSrv2 ? '二号服会话' : '默认服会话',
+                        'cwd': '/root',
+                        'updatedAt': DateTime.fromMillisecondsSinceEpoch(
+                          isSrv2 ? 2222 : 1111,
+                        ).toIso8601String(),
+                      },
+                    ],
+                  },
+                });
+              } else if (method == 'bridge/notify_config') {
+                sock.emit({'jsonrpc': '2.0', 'id': id, 'result': {}});
+              } else if (method == 'session/load') {
+                sock.emit({
+                  'jsonrpc': '2.0',
+                  'id': id,
+                  'result': {'sessionId': msg['params']['sessionId']},
+                });
+              }
+            },
+          );
+        },
+      );
+
+      await ctrl.bootstrap();
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+      expect(ctrl.pinnedSessionIds, {'s-def-pin'});
+
+      // 切到 srv-2：置顶不应泄漏默认服的 s-def-pin
+      await ctrl.switchServer('srv-2');
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+      expect(ctrl.pinnedSessionIds, isEmpty);
+      await ctrl.togglePinSession('s-2-pin');
+      expect(ctrl.pinnedSessionIds, {'s-2-pin'});
+      expect(
+        await store.loadPinnedSessionIds(serverId: 'default'),
+        {'s-def-pin'},
+      );
+      expect(
+        await store.loadPinnedSessionIds(serverId: 'srv-2'),
+        {'s-2-pin'},
+      );
+      expect(
+        (await store.loadSyncedUpdatedAt(serverId: 'srv-2'))['s-2-pin'],
+        2222,
+      );
+      expect(
+        (await store.loadSyncedUpdatedAt(serverId: 'default'))['s-2-pin'],
+        isNull,
+      );
+
+      // 切回 default：恢复默认服置顶与水位
+      await ctrl.switchServer('default');
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+      expect(ctrl.pinnedSessionIds, {'s-def-pin'});
+      expect(
+        (await store.loadSyncedUpdatedAt(serverId: 'default'))['s-def-pin'],
+        1111,
+      );
+
+      ctrl.dispose();
+    });
+  });
 }

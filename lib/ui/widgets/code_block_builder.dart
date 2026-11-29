@@ -4,6 +4,58 @@ import 'package:material_ui/material_ui.dart';
 
 import '../theme.dart';
 
+/// 聊天与收藏夹共用的 Markdown 样式表（支持横滑宽表、高对比链接与独立代码块）。
+MarkdownStyleSheet buildChatMarkdownStyleSheet(
+  ThemeData theme, {
+  bool compact = false,
+}) {
+  final baseText =
+      compact ? theme.textTheme.bodySmall : theme.textTheme.bodyMedium;
+  return MarkdownStyleSheet(
+    p: baseText?.copyWith(height: compact ? 1.5 : 1.55),
+    h1: (compact ? theme.textTheme.titleSmall : theme.textTheme.titleLarge)
+        ?.copyWith(fontWeight: FontWeight.w700),
+    h2: (compact ? theme.textTheme.titleSmall : theme.textTheme.titleMedium)
+        ?.copyWith(fontWeight: compact ? FontWeight.w600 : FontWeight.w700),
+    h3: (compact ? theme.textTheme.labelLarge : theme.textTheme.titleSmall)
+        ?.copyWith(fontWeight: FontWeight.w600),
+    a: baseText?.copyWith(
+      color: theme.colorScheme.primary,
+      decoration: TextDecoration.underline,
+    ),
+    listBullet: baseText,
+    strong: baseText?.copyWith(fontWeight: FontWeight.w600),
+    code: TextStyle(
+      fontFamily: AgyTheme.monoFont,
+      fontFamilyFallback: AgyTheme.fontFallback,
+      fontSize: compact ? 12 : 13,
+      color: theme.colorScheme.onSurface,
+      backgroundColor:
+          theme.colorScheme.surfaceContainerHighest.withValues(alpha: 0.6),
+    ),
+    codeblockDecoration: const BoxDecoration(),
+    codeblockPadding: EdgeInsets.zero,
+    tableColumnWidth: const IntrinsicColumnWidth(),
+    tableScrollbarThumbVisibility: true,
+    tableHead: theme.textTheme.bodySmall?.copyWith(
+      fontWeight: FontWeight.w600,
+    ),
+    tableBody: theme.textTheme.bodySmall,
+    tableHeadCellsDecoration: BoxDecoration(
+      color: theme.colorScheme.surfaceContainerHighest.withValues(alpha: 0.55),
+    ),
+    tableCellsPadding: const EdgeInsets.symmetric(
+      horizontal: 10,
+      vertical: 6,
+    ),
+    tableBorder: TableBorder.all(
+      color: theme.colorScheme.outlineVariant.withValues(alpha: 0.7),
+      width: 0.8,
+      borderRadius: BorderRadius.circular(8),
+    ),
+  );
+}
+
 /// 自定义 Markdown `pre` 代码块构建器：顶部显示语言标签与独立复制按钮，下方支持横向滑动。
 class CodeBlockElementBuilder extends MarkdownElementBuilder {
   final bool hapticEnabled;

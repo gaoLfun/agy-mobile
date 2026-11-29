@@ -9,6 +9,8 @@ import 'package:sqflite/sqflite.dart';
 
 import 'acp_models.dart';
 
+export 'memory_local_store.dart';
+
 /// 本地持久化接口：iOS 走 Keychain + SQLite，Web/测试走内存优雅回退。
 abstract class LocalStore {
   Future<void> init();
@@ -41,8 +43,11 @@ abstract class LocalStore {
   Future<void> deleteBookmark(String id, {String serverId = 'default'});
   Future<String> loadDraft(String sessionId);
   Future<void> saveDraft(String sessionId, String draft);
-  Future<Set<String>> loadPinnedSessionIds();
-  Future<void> savePinnedSessionIds(Set<String> ids);
+  Future<Set<String>> loadPinnedSessionIds({String serverId = 'default'});
+  Future<void> savePinnedSessionIds(
+    Set<String> ids, {
+    String serverId = 'default',
+  });
   Future<AppPreferences> loadPreferences();
   Future<void> savePreferences(AppPreferences prefs);
   Future<List<ServerProfile>> loadServerProfiles();
@@ -51,8 +56,11 @@ abstract class LocalStore {
   Future<void> saveActiveServerId(String? id);
   Future<String> loadTokenForServer(String serverId);
   Future<void> saveTokenForServer(String serverId, String token);
-  Future<Map<String, int>> loadSyncedUpdatedAt();
-  Future<void> saveSyncedUpdatedAt(Map<String, int> map);
+  Future<Map<String, int>> loadSyncedUpdatedAt({String serverId = 'default'});
+  Future<void> saveSyncedUpdatedAt(
+    Map<String, int> map, {
+    String serverId = 'default',
+  });
 }
 
 class DeviceLocalStore implements LocalStore {
@@ -84,6 +92,16 @@ class DeviceLocalStore implements LocalStore {
   String _normServerId(String serverId) {
     final trimmed = serverId.trim();
     return trimmed.isEmpty ? 'default' : trimmed;
+  }
+
+  String _pinnedKey(String serverId) {
+    final sid = _normServerId(serverId);
+    return sid == 'default' ? _kPinnedSessions : '${_kPinnedSessions}_$sid';
+  }
+
+  String _syncedUpdatedAtKey(String serverId) {
+    final sid = _normServerId(serverId);
+    return sid == 'default' ? _kSyncedUpdatedAt : '${_kSyncedUpdatedAt}_$sid';
   }
 
   @override
@@ -431,16 +449,21 @@ class DeviceLocalStore implements LocalStore {
   }
 
   @override
-  Future<Set<String>> loadPinnedSessionIds() async {
-    final list = _prefs?.getStringList(_kPinnedSessions);
+  Future<Set<String>> loadPinnedSessionIds({
+    String serverId = 'default',
+  }) async {
+    final list = _prefs?.getStringList(_pinnedKey(serverId));
     if (list == null) return <String>{};
     return list.where((e) => e.isNotEmpty).toSet();
   }
 
   @override
-  Future<void> savePinnedSessionIds(Set<String> ids) async {
+  Future<void> savePinnedSessionIds(
+    Set<String> ids, {
+    String serverId = 'default',
+  }) async {
     await _prefs?.setStringList(
-      _kPinnedSessions,
+      _pinnedKey(serverId),
       ids.where((e) => e.isNotEmpty).toList(),
     );
   }
@@ -558,8 +581,10 @@ class DeviceLocalStore implements LocalStore {
   }
 
   @override
-  Future<Map<String, int>> loadSyncedUpdatedAt() async {
-    final raw = _prefs?.getString(_kSyncedUpdatedAt);
+  Future<Map<String, int>> loadSyncedUpdatedAt({
+    String serverId = 'default',
+  }) async {
+    final raw = _prefs?.getString(_syncedUpdatedAtKey(serverId));
     if (raw == null || raw.isEmpty) return {};
     try {
       final decoded = jsonDecode(raw);
@@ -575,238 +600,10 @@ class DeviceLocalStore implements LocalStore {
   }
 
   @override
-  Future<void> saveSyncedUpdatedAt(Map<String, int> map) async {
-    await _prefs?.setString(_kSyncedUpdatedAt, jsonEncode(map));
-  }
-}
-
-/// 纯内存存储实现（供单元测试与 Golden 金图测试使用）。
-class MemoryLocalStore implements LocalStore {
-  ServerConfig config;
-  String token;
-  String clientId;
-  String? lastSessionId;
-  List<SessionSummary> sessions;
-  final Map<String, List<ChatMessage>> messages;
-  final Map<String, List<SessionSummary>> _sessionsByServer = {};
-  final Map<String, Map<String, List<ChatMessage>>> _messagesByServer = {};
-  final Map<String, List<BookmarkedMessage>> _bookmarksByServer = {};
-  final Map<String, String> drafts = {};
-  Set<String> pinnedSessionIds;
-  AppPreferences preferences;
-  List<ServerProfile> serverProfiles;
-  String? activeServerId;
-  final Map<String, String> serverTokens;
-  Map<String, int> syncedUpdatedAt;
-
-  MemoryLocalStore({
-    this.config = const ServerConfig(),
-    this.token = '',
-    this.clientId = 'test-client-1',
-    this.lastSessionId,
-    List<SessionSummary>? sessions,
-    Map<String, List<ChatMessage>>? messages,
-    List<BookmarkedMessage>? bookmarks,
-    Set<String>? pinnedSessionIds,
-    AppPreferences? preferences,
-    List<ServerProfile>? serverProfiles,
-    this.activeServerId,
-    Map<String, String>? serverTokens,
-    Map<String, int>? syncedUpdatedAt,
-  })  : sessions = sessions ?? [],
-        messages = messages ?? {},
-        pinnedSessionIds = pinnedSessionIds ?? <String>{},
-        preferences = preferences ?? const AppPreferences(),
-        serverProfiles = serverProfiles ?? [],
-        serverTokens = serverTokens ?? {},
-        syncedUpdatedAt = syncedUpdatedAt ?? {} {
-    if (bookmarks != null && bookmarks.isNotEmpty) {
-      _bookmarksByServer['default'] = List<BookmarkedMessage>.from(bookmarks);
-    }
-  }
-
-  String _normServerId(String serverId) {
-    final trimmed = serverId.trim();
-    return trimmed.isEmpty ? 'default' : trimmed;
-  }
-
-  @override
-  Future<void> init() async {}
-
-  @override
-  Future<ServerConfig> loadConfig() async => config;
-
-  @override
-  Future<void> saveConfig(ServerConfig c) async => config = c;
-
-  @override
-  Future<String> loadToken() async => token;
-
-  @override
-  Future<void> saveToken(String t) async => token = t;
-
-  @override
-  Future<String> getOrCreateClientId() async => clientId;
-
-  @override
-  Future<String?> loadLastSessionId() async => lastSessionId;
-
-  @override
-  Future<void> saveLastSessionId(String? s) async => lastSessionId = s;
-
-  @override
-  Future<List<SessionSummary>> loadSessions({
+  Future<void> saveSyncedUpdatedAt(
+    Map<String, int> map, {
     String serverId = 'default',
   }) async {
-    final sid = _normServerId(serverId);
-    if (sid == 'default') return List<SessionSummary>.from(sessions);
-    return List<SessionSummary>.from(_sessionsByServer[sid] ?? const []);
+    await _prefs?.setString(_syncedUpdatedAtKey(serverId), jsonEncode(map));
   }
-
-  @override
-  Future<void> saveSessions(
-    List<SessionSummary> s, {
-    String serverId = 'default',
-  }) async {
-    final sid = _normServerId(serverId);
-    if (sid == 'default') {
-      sessions = List<SessionSummary>.from(s);
-    } else {
-      _sessionsByServer[sid] = List<SessionSummary>.from(s);
-    }
-  }
-
-  @override
-  Future<List<ChatMessage>> loadMessages(
-    String sessionId, {
-    String serverId = 'default',
-  }) async {
-    final sid = _normServerId(serverId);
-    if (sid == 'default') {
-      return List<ChatMessage>.from(messages[sessionId] ?? const []);
-    }
-    return List<ChatMessage>.from(
-      _messagesByServer[sid]?[sessionId] ?? const [],
-    );
-  }
-
-  @override
-  Future<void> saveMessages(
-    String sessionId,
-    List<ChatMessage> m, {
-    String serverId = 'default',
-  }) async {
-    final sid = _normServerId(serverId);
-    if (sid == 'default') {
-      messages[sessionId] = List<ChatMessage>.from(m);
-    } else {
-      _messagesByServer.putIfAbsent(sid, () => {})[sessionId] =
-          List<ChatMessage>.from(m);
-    }
-  }
-
-  @override
-  Future<List<BookmarkedMessage>> loadBookmarks({
-    String serverId = 'default',
-  }) async {
-    final sid = _normServerId(serverId);
-    final list = List<BookmarkedMessage>.from(
-      _bookmarksByServer[sid] ?? const [],
-    );
-    list.sort((a, b) => b.savedAt.compareTo(a.savedAt));
-    return list;
-  }
-
-  @override
-  Future<void> saveBookmark(
-    BookmarkedMessage bookmark, {
-    String serverId = 'default',
-  }) async {
-    final sid = _normServerId(serverId);
-    final list = _bookmarksByServer.putIfAbsent(sid, () => []);
-    list.removeWhere((b) => b.id == bookmark.id);
-    list.insert(0, bookmark);
-  }
-
-  @override
-  Future<void> deleteBookmark(
-    String id, {
-    String serverId = 'default',
-  }) async {
-    final sid = _normServerId(serverId);
-    _bookmarksByServer[sid]?.removeWhere((b) => b.id == id);
-  }
-
-  @override
-  Future<String> loadDraft(String sid) async => drafts[sid] ?? '';
-
-  @override
-  Future<void> saveDraft(String sid, String d) async => drafts[sid] = d;
-
-  @override
-  Future<Set<String>> loadPinnedSessionIds() async =>
-      Set<String>.from(pinnedSessionIds);
-
-  @override
-  Future<void> savePinnedSessionIds(Set<String> ids) async =>
-      pinnedSessionIds = Set<String>.from(ids);
-
-  @override
-  Future<AppPreferences> loadPreferences() async => preferences;
-
-  @override
-  Future<void> savePreferences(AppPreferences prefs) async =>
-      preferences = prefs;
-
-  @override
-  Future<List<ServerProfile>> loadServerProfiles() async {
-    if (serverProfiles.isNotEmpty) {
-      return List<ServerProfile>.from(serverProfiles);
-    }
-    if (config.isConfigured) {
-      serverProfiles = [ServerProfile(id: 'default', config: config)];
-      activeServerId ??= 'default';
-      if (token.trim().isNotEmpty &&
-          (serverTokens['default'] ?? '').isEmpty) {
-        serverTokens['default'] = token.trim();
-      }
-      return List<ServerProfile>.from(serverProfiles);
-    }
-    return const [];
-  }
-
-  @override
-  Future<void> saveServerProfiles(List<ServerProfile> profiles) async =>
-      serverProfiles = List<ServerProfile>.from(profiles);
-
-  @override
-  Future<String?> loadActiveServerId() async => activeServerId;
-
-  @override
-  Future<void> saveActiveServerId(String? id) async => activeServerId = id;
-
-  @override
-  Future<String> loadTokenForServer(String serverId) async {
-    final v2 = serverTokens[serverId];
-    if (v2 != null && v2.isNotEmpty) return v2;
-    return serverId == 'default' ? token : '';
-  }
-
-  @override
-  Future<void> saveTokenForServer(String serverId, String t) async {
-    final clean = t.trim();
-    if (clean.isEmpty) {
-      serverTokens.remove(serverId);
-    } else {
-      serverTokens[serverId] = clean;
-    }
-  }
-
-  @override
-  Future<Map<String, int>> loadSyncedUpdatedAt() async =>
-      Map<String, int>.from(syncedUpdatedAt);
-
-  @override
-  Future<void> saveSyncedUpdatedAt(Map<String, int> map) async =>
-      syncedUpdatedAt = Map<String, int>.from(map);
 }

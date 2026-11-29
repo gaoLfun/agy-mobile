@@ -1,5 +1,3 @@
-import 'dart:convert';
-
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/acp_models.dart';
@@ -196,25 +194,40 @@ class ComposerBar extends StatelessWidget {
                     separatorBuilder: (_, _) => const SizedBox(width: 6),
                     itemBuilder: (_, idx) {
                       final img = pendingImages[idx];
-                      final bytes = base64Decode(img.base64Data);
+                      final bytes = img.decodedBytes;
                       return Stack(
                         children: [
-                          GestureDetector(
-                            onTap: () => showFullscreenImagePreview(
-                              context,
-                              bytes,
-                              title: img.name,
-                            ),
-                            child: ClipRRect(
-                              borderRadius: BorderRadius.circular(8),
-                              child: Image.memory(
+                          if (bytes == null)
+                            Container(
+                              width: 54,
+                              height: 54,
+                              decoration: BoxDecoration(
+                                color: theme.colorScheme.surfaceContainerHighest,
+                                borderRadius: BorderRadius.circular(8),
+                              ),
+                              child: Icon(
+                                Icons.broken_image_outlined,
+                                size: 22,
+                                color: theme.colorScheme.onSurfaceVariant,
+                              ),
+                            )
+                          else
+                            GestureDetector(
+                              onTap: () => showFullscreenImagePreview(
+                                context,
                                 bytes,
-                                width: 54,
-                                height: 54,
-                                fit: BoxFit.cover,
+                                title: img.name,
+                              ),
+                              child: ClipRRect(
+                                borderRadius: BorderRadius.circular(8),
+                                child: Image.memory(
+                                  bytes,
+                                  width: 54,
+                                  height: 54,
+                                  fit: BoxFit.cover,
+                                ),
                               ),
                             ),
-                          ),
                           Positioned(
                             right: 0,
                             top: 0,

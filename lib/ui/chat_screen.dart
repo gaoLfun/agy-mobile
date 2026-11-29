@@ -336,6 +336,22 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                                               GlobalKey.new,
                                             )
                                           : null;
+                                      final canRetry = !ctrl.isSending &&
+                                          i == messages.length - 1 &&
+                                          msg.role == ChatRole.assistant &&
+                                          !msg.isStreaming &&
+                                          i > 0 &&
+                                          messages[i - 1].role ==
+                                              ChatRole.user &&
+                                          (messages[i - 1]
+                                                  .text
+                                                  .trim()
+                                                  .isNotEmpty ||
+                                              messages[i - 1]
+                                                  .images
+                                                  .isNotEmpty);
+                                      final retryPrevMsg =
+                                          canRetry ? messages[i - 1] : null;
                                       return KeyedSubtree(
                                         key: key,
                                         child: MessageBubble(
@@ -352,6 +368,17 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                                               ctrl.preferences.showToolCalls,
                                           onToggleBookmark: () =>
                                               unawaited(ctrl.toggleBookmark(msg)),
+                                          onRetry: retryPrevMsg == null
+                                              ? null
+                                              : () => unawaited(
+                                                    ctrl.sendMessage(
+                                                      retryPrevMsg.text,
+                                                      images: List<
+                                                          ChatImageAttachment>.from(
+                                                        retryPrevMsg.images,
+                                                      ),
+                                                    ),
+                                                  ),
                                           onLongPressUser: () =>
                                               showUserMessageActionsSheet(
                                             context: context,
@@ -391,6 +418,14 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                 PermissionBanner(
                   request: perm,
                   hapticEnabled: ctrl.preferences.hapticEnabled,
+                  sourceSessionTitle: (perm.sessionId.isNotEmpty &&
+                          perm.sessionId != activeSid)
+                      ? ctrl.sessionTitleFor(perm.sessionId)
+                      : null,
+                  onJumpToSession: (perm.sessionId.isNotEmpty &&
+                          perm.sessionId != activeSid)
+                      ? () => unawaited(ctrl.selectSession(perm.sessionId))
+                      : null,
                   onAnswer: (optId) =>
                       ctrl.answerPermission(perm, optionId: optId),
                 ),

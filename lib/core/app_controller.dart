@@ -26,8 +26,9 @@ export 'local_notifier.dart'
 
 part 'session_sync_mixin.dart';
 part 'server_profile_mixin.dart';
+part 'workspace_extras_mixin.dart';
 
-/// 共享状态基类（拆分为 SessionSyncMixin 与 ServerProfileMixin 保持单文件体量精干）。
+/// 共享状态基类（按职责拆分为 SessionSyncMixin、ServerProfileMixin 与 WorkspaceExtrasMixin）。
 abstract class _AppControllerState extends ChangeNotifier {
   static const int _maxLogs = 200;
   static const int _maxRawTrafficLogs = 300;
@@ -89,6 +90,9 @@ abstract class _AppControllerState extends ChangeNotifier {
   BridgeNotifyConfig bridgeNotifyConfig = const BridgeNotifyConfig();
 
   final Set<String> _sendingSessionIds = {};
+  final Set<String> _localPromptInFlight = {};
+  final Set<String> _reconcileAfterTurnFinish = {};
+  final Set<String> _turnNotifiedSessions = {};
   bool isLoadingHistory = false;
   Set<String> remoteRunningSessionIds = const {};
   Set<String> remoteWaitingApprovalSessionIds = const {};
@@ -96,6 +100,7 @@ abstract class _AppControllerState extends ChangeNotifier {
   bool _drawerExpandInitialized = false;
   DateTime? _lastDrawerRefreshAt;
   bool _receivedBridgeStatusSnapshot = false;
+  bool _reconnectNeedsReconcile = false;
   bool _inBackground = false;
   bool _disposed = false;
   bool _reconnectedDuringSend = false;
@@ -154,7 +159,15 @@ abstract class _AppControllerState extends ChangeNotifier {
   }
 
   Future<void> connectAndSync();
+  Future<void> refreshSessions({bool allowAutoSync = true});
+  Future<void> reloadSessionHistory([
+    String? explicitSessionId,
+    bool forceRefresh = false,
+  ]);
   Future<void> _refreshActiveContextUsage(String sid);
+  Future<void> refreshBridgeNotifyConfig();
+  void _notifyTurnCompleted(String sid);
+  Future<void> _drainSessionQueue(String sid);
 
   bool isSessionSending(String sid) =>
       _sendingSessionIds.contains(sid) ||
@@ -207,7 +220,7 @@ abstract class _AppControllerState extends ChangeNotifier {
 /// - 双缓冲同步：reloadSessionHistory 使用临时缓冲区原子替换，失败无损；
 /// - 竞态保护：跟踪 materializedSessions 与 resumingSessions，防止并发 load 重复回放。
 class AppController extends _AppControllerState
-    with _SessionSyncMixin, _ServerProfileMixin {
+    with _SessionSyncMixin, _ServerProfileMixin, _WorkspaceExtrasMixin {
   AppController({
     required super.store,
     LocalNotifier? notifier,
@@ -227,132 +240,22 @@ class AppController extends _AppControllerState
     );
   }
 
-  PermissionRequestItem? get currentPermission =>
-      _permissionQueue.isEmpty ? null : _permissionQueue.first;
-
-  List<DiagLogEntry> get logs => List.unmodifiable(_logs);
+  /// 优先返回当前活跃会话的待审批项，否则返回队列首项。
+  PermissionRequestItem? get currentPermission {
+    if (_permissionQueue.isEmpty) return null;
+    final sid = activeSessionId;
+    if (sid != null && sid.isNotEmpty) {
+      for (final p in _permissionQueue) {
+        if (p.sessionId == sid) return p;
+      }
+    }
+    return _permissionQueue.first;
+  }
 
   List<QueuedPromptItem> get queuedPrompts {
     final sid = activeSessionId;
     if (sid == null) return const [];
     return List.unmodifiable(_queuedPromptsBySession[sid] ?? const []);
-  }
-
-  String get currentModelLabel {
-    if (currentModelId == null) return '模型';
-    for (final m in availableModels) {
-      if (m.id == currentModelId) return m.name;
-    }
-    return currentModelId!;
-  }
-
-  String get currentModeLabel {
-    const zhMode = {
-      'default': '默认审批',
-      'accept-edits': '自动改文件',
-      'auto': '自动执行',
-      'plan': '规划模式',
-    };
-    final id = currentModeId;
-    if (id == null) return '模式';
-    if (zhMode.containsKey(id)) return zhMode[id]!;
-    for (final m in availableModes) {
-      if (m.id == id) return m.name;
-    }
-    return id;
-  }
-
-  String get currentThoughtLabel {
-    const zhThought = {
-      'low': '低',
-      'medium': '中',
-      'high': '高',
-      'xhigh': '极高',
-      'max': '最高',
-    };
-    final id = currentThoughtLevel;
-    if (id == null) return '思考';
-    final lower = id.toLowerCase();
-    if (zhThought.containsKey(lower)) return zhThought[lower]!;
-    for (final t in availableThoughtLevels) {
-      if (t.id == id) return t.name;
-    }
-    return id;
-  }
-
-  bool isPinned(String sid) => pinnedSessionIds.contains(sid);
-
-  /// 左侧抽屉默认仅展开当前活跃会话所属项目（以及存在进行中/待审批会话的项目），
-  /// 避免默认把所有历史项目全部摊开。
-  bool isProjectGroupExpanded(SessionProjectGroup group) {
-    if (!_drawerExpandInitialized && groupedSessions.isNotEmpty) {
-      _drawerExpandInitialized = true;
-      final active = activeSession;
-      if (active != null) {
-        _expandedProjectCwds.add(normalizeCwdPath(active.cwd));
-      } else {
-        _expandedProjectCwds.add(groupedSessions.first.cwd);
-      }
-    }
-    if (_expandedProjectCwds.contains(group.cwd)) return true;
-    return group.sessions.any((s) => isSessionActiveOrRunning(s.sessionId));
-  }
-
-  void toggleProjectGroupExpanded(String cwd) {
-    if (!_drawerExpandInitialized && groupedSessions.isNotEmpty) {
-      _drawerExpandInitialized = true;
-      final active = activeSession;
-      if (active != null) {
-        _expandedProjectCwds.add(normalizeCwdPath(active.cwd));
-      } else {
-        _expandedProjectCwds.add(groupedSessions.first.cwd);
-      }
-    }
-    if (!_expandedProjectCwds.add(cwd)) {
-      _expandedProjectCwds.remove(cwd);
-    }
-    _notifySafe();
-  }
-
-  void handleDrawerOpened() {
-    if (!isConnected) return;
-    final now = DateTime.now();
-    if (_lastDrawerRefreshAt != null &&
-        now.difference(_lastDrawerRefreshAt!) < const Duration(seconds: 3)) {
-      return;
-    }
-    _lastDrawerRefreshAt = now;
-    unawaited(refreshSessions(allowAutoSync: false));
-  }
-
-  List<SessionProjectGroup> get groupedSessions {
-    final buckets = <String, List<SessionSummary>>{};
-    for (final s in sessions) {
-      final norm = normalizeCwdPath(s.cwd);
-      buckets.putIfAbsent(norm, () => []).add(s);
-    }
-    final groups = <SessionProjectGroup>[];
-    for (final entry in buckets.entries) {
-      final list = List<SessionSummary>.from(entry.value);
-      list.sort((a, b) {
-        final aPinned = isPinned(a.sessionId);
-        final bPinned = isPinned(b.sessionId);
-        if (aPinned != bPinned) return aPinned ? -1 : 1;
-        return b.updatedAt.compareTo(a.updatedAt);
-      });
-      groups.add(SessionProjectGroup(
-        projectName: projectNameFromCwd(entry.key),
-        cwd: entry.key,
-        sessions: List.unmodifiable(list),
-      ));
-    }
-    groups.sort((a, b) {
-      DateTime latest(List<SessionSummary> items) => items
-          .map((e) => e.updatedAt)
-          .reduce((x, y) => x.isAfter(y) ? x : y);
-      return latest(b.sessions).compareTo(latest(a.sessions));
-    });
-    return List.unmodifiable(groups);
   }
 
   Future<void> bootstrap() async {
@@ -383,14 +286,16 @@ class AppController extends _AppControllerState
     }
 
     _syncedSessionUpdatedAt = Map<String, int>.from(
-      await store.loadSyncedUpdatedAt(),
+      await store.loadSyncedUpdatedAt(serverId: _currentServerId),
     );
     clientId = await store.getOrCreateClientId();
     sessions = await store.loadSessions(serverId: _currentServerId);
     bookmarks = List.unmodifiable(
       await store.loadBookmarks(serverId: _currentServerId),
     );
-    pinnedSessionIds = Set.unmodifiable(await store.loadPinnedSessionIds());
+    pinnedSessionIds = Set.unmodifiable(
+      await store.loadPinnedSessionIds(serverId: _currentServerId),
+    );
     preferences = await store.loadPreferences();
     final lastSid = await store.loadLastSessionId();
     if (lastSid != null && lastSid.isNotEmpty) {
@@ -501,128 +406,6 @@ class AppController extends _AppControllerState
     _notifySafe();
   }
 
-  @override
-  Future<void> connectAndSync() {
-    final existing = _connectInFlight;
-    if (existing != null) return existing;
-    final future = _doConnectAndSync();
-    _connectInFlight = future;
-    return future.whenComplete(() {
-      if (identical(_connectInFlight, future)) {
-        _connectInFlight = null;
-      }
-    });
-  }
-
-  Future<void> _doConnectAndSync() async {
-    final uri = config.toUri();
-    if (uri == null) {
-      phase = ConnectionPhase.disconnected;
-      _notifySafe();
-      return;
-    }
-    _reconnectTimer?.cancel();
-    phase =
-        _reconnectAttempts > 0
-            ? ConnectionPhase.reconnecting
-            : ConnectionPhase.connecting;
-    errorMessage = null;
-    _notifySafe();
-
-    try {
-      _receivedBridgeStatusSnapshot = false;
-      await client.connect(uri: uri, token: token, clientId: clientId);
-      if (_disposed) return;
-      initInfo = await client.initialize();
-      if (_disposed) return;
-      phase = ConnectionPhase.connected;
-      _reconnectAttempts = 0;
-      _materializedSessions.clear();
-      _addLog(
-        'INFO',
-        '初始化成功: ${initInfo!.agentName} ${initInfo!.agentVersion}',
-      );
-      _notifySafe();
-
-      await refreshSessions(allowAutoSync: false);
-      if (_disposed) return;
-      unawaited(refreshBridgeNotifyConfig());
-      final sid = activeSessionId;
-      if (sid != null && sid.isNotEmpty) {
-        final bridgeRunning = remoteRunningSessionIds.contains(sid) ||
-            remoteWaitingApprovalSessionIds.contains(sid);
-        if (bridgeRunning) {
-          // 保护运行中任务：重连发现服务端仍在跑，绝不触发 session/load 或热重启，直接无缝续流
-          _sendingSessionIds.add(sid);
-          _materializedSessions.add(sid);
-          _addLog('INFO', '会话 $sid 正在桥接端执行中，保持流式续接（已跳过重载）');
-          _notifySafe();
-        } else {
-          // 若桥接明确回报无运行中任务，说明后台期间本轮已结束，先复位本地发送态再决定是否拉新
-          if (_receivedBridgeStatusSnapshot &&
-              _sendingSessionIds.remove(sid)) {
-            _finalizeMessageList(_messagesBySession[sid]);
-            _notifySafe();
-          }
-          final hasLocal = _messagesBySession[sid]?.isNotEmpty ?? false;
-          final stale = !isSessionActiveOrRunning(sid) && _isSessionStale(sid);
-          if (stale || !hasLocal) {
-            await reloadSessionHistory(sid, true);
-          } else if (initInfo?.canResumeSession ?? true) {
-            await _reattachSessionSilently(sid);
-          } else {
-            await reloadSessionHistory(sid, true);
-          }
-        }
-      }
-    } catch (e) {
-      if (_disposed) return;
-      phase = ConnectionPhase.error;
-      errorMessage = '$e';
-      _addLog('ERROR', '连接失败: $e');
-      _notifySafe();
-      _scheduleReconnect();
-    }
-  }
-
-  /// App 生命周期切换处理：回前台时绝不清空本地缓存，先轻量探活，失败则静默重连 + session/resume。
-  Future<void> handleLifecycleChanged(bool resumed) async {
-    if (!resumed) {
-      _inBackground = true;
-      _reconnectTimer?.cancel();
-      return;
-    }
-    _inBackground = false;
-    final now = DateTime.now();
-    if (_lastResumeAt != null &&
-        now.difference(_lastResumeAt!) < const Duration(seconds: 1)) {
-      return;
-    }
-    _lastResumeAt = now;
-    if (!config.isConfigured) return;
-
-    _addLog('INFO', '应用回到前台，保持本地画面并静默检查连接');
-    if (!client.isConnected || phase != ConnectionPhase.connected) {
-      await connectAndSync();
-      return;
-    }
-    try {
-      final list = await client.listSessions(
-        timeout: const Duration(milliseconds: 2500),
-      );
-      await _applySessionList(list);
-      final sid = activeSessionId;
-      if (sid != null &&
-          !_materializedSessions.contains(sid) &&
-          !_reloadInFlight.containsKey(sid)) {
-        await _reattachSessionSilently(sid);
-      }
-    } catch (e) {
-      _addLog('WARN', '回前台探活失败，立即静默重连: $e');
-      await connectAndSync();
-    }
-  }
-
   void removeQueuedPrompt(String id) {
     var removed = false;
     for (final q in _queuedPromptsBySession.values) {
@@ -677,6 +460,7 @@ class AppController extends _AppControllerState
     await _drainSessionQueue(sid);
   }
 
+  @override
   Future<void> _drainSessionQueue(String sid) async {
     while (!_disposed &&
         isConnected &&
@@ -719,6 +503,8 @@ class AppController extends _AppControllerState
       createdAt: DateTime.now(),
     );
     list.add(userMsg);
+    _turnNotifiedSessions.remove(sid);
+    _localPromptInFlight.add(sid);
     _sendingSessionIds.add(sid);
     errorMessage = null;
     _notifySafe();
@@ -812,21 +598,12 @@ class AppController extends _AppControllerState
       if (turnSucceeded && !_disposed) {
         unawaited(_refreshActiveContextUsage(sid));
         unawaited(refreshSessions(allowAutoSync: false));
-        if (_inBackground &&
-            preferences.localNotificationsEnabled &&
-            _hasTurnReply(_messagesBySession[sid] ?? const [], userMsg.id)) {
-          final title = activeSession?.title.trim().isNotEmpty == true
-              ? activeSession!.title.trim()
-              : 'Agy';
-          final preview =
-              _lastAssistantPreview(_messagesBySession[sid] ?? const []);
-          unawaited(notifier.show(
-            id: _notifySeq++,
-            title: '$title · 回复已完成',
-            body: preview.isNotEmpty ? preview : '请返回查看最新回复',
-          ));
+        if (_hasTurnReply(_messagesBySession[sid] ?? const [], userMsg.id)) {
+          _notifyTurnCompleted(sid);
         }
+        _turnNotifiedSessions.add(sid);
       }
+      _localPromptInFlight.remove(sid);
     }
   }
 
@@ -835,167 +612,6 @@ class AppController extends _AppControllerState
     if (sid == null || !isConnected) return;
     await client.cancelTurn(sid);
     _addLog('INFO', '已请求中断当前回复');
-  }
-
-  Future<void> switchModel(String modelId) async {
-    final sid = activeSessionId;
-    if (sid == null || !isConnected) return;
-    final configId = _modelConfigOptionId ?? 'model';
-    try {
-      await client.setConfigOption(
-        sessionId: sid,
-        configId: configId,
-        value: modelId,
-      );
-      currentModelId = modelId;
-      _addLog('INFO', '已切换模型: $modelId');
-      _notifySafe();
-    } catch (e) {
-      _addLog('WARN', '切换模型失败: $e');
-      errorMessage = '切换模型失败: $e';
-      _notifySafe();
-    }
-  }
-
-  Future<void> switchMode(String modeId) async {
-    final sid = activeSessionId;
-    if (sid == null || !isConnected) return;
-    try {
-      await client.setMode(sessionId: sid, modeId: modeId);
-      currentModeId = modeId;
-      _addLog('INFO', '已切换模式: $modeId');
-      _notifySafe();
-    } catch (e) {
-      _addLog('WARN', '切换模式失败: $e');
-      errorMessage = '切换模式失败: $e';
-      _notifySafe();
-    }
-  }
-
-  Future<void> switchThoughtLevel(String levelId) async {
-    final sid = activeSessionId;
-    if (sid == null || !isConnected) return;
-    final configId = _thoughtConfigOptionId ?? 'thought_level';
-    try {
-      await client.setConfigOption(
-        sessionId: sid,
-        configId: configId,
-        value: levelId,
-      );
-      currentThoughtLevel = levelId;
-      _addLog('INFO', '已切换思考深度: $levelId');
-      _notifySafe();
-    } catch (e) {
-      _addLog('WARN', '切换思考深度失败: $e');
-      errorMessage = '切换思考深度失败: $e';
-      _notifySafe();
-    }
-  }
-
-  Future<void> togglePinSession(String sid) async {
-    final next = Set<String>.from(pinnedSessionIds);
-    if (!next.add(sid)) {
-      next.remove(sid);
-    }
-    pinnedSessionIds = Set.unmodifiable(next);
-    _notifySafe();
-    await store.savePinnedSessionIds(next);
-  }
-
-  Future<void> updatePreferences(AppPreferences next) async {
-    preferences = next;
-    _notifySafe();
-    await store.savePreferences(next);
-  }
-
-  bool isMessageBookmarked(String msgId) =>
-      bookmarks.any((b) => b.id == msgId);
-
-  Future<void> toggleBookmark(ChatMessage msg) async {
-    if (isMessageBookmarked(msg.id)) {
-      await removeBookmark(msg.id);
-      return;
-    }
-    final sid = activeSessionId ?? '';
-    final rawTitle = activeSession?.title.trim() ?? '';
-    final sessionTitle = rawTitle.isNotEmpty ? rawTitle : '未命名会话';
-    final content = msg.text.isNotEmpty ? msg.text : msg.thinking;
-    final item = BookmarkedMessage(
-      id: msg.id,
-      sessionId: sid,
-      sessionTitle: sessionTitle,
-      text: content,
-      savedAt: DateTime.now(),
-    );
-    bookmarks = List.unmodifiable([item, ...bookmarks]);
-    _notifySafe();
-    await store.saveBookmark(item, serverId: _currentServerId);
-  }
-
-  Future<void> removeBookmark(String bookmarkId) async {
-    final next = bookmarks.where((b) => b.id != bookmarkId).toList();
-    if (next.length == bookmarks.length) return;
-    bookmarks = List.unmodifiable(next);
-    _notifySafe();
-    await store.deleteBookmark(bookmarkId, serverId: _currentServerId);
-  }
-
-  Future<void> refreshBridgeNotifyConfig() async {
-    if (!isConnected) return;
-    try {
-      final cfg = await client.fetchBridgeNotifyConfig();
-      if (_disposed) return;
-      bridgeNotifyConfig = cfg;
-      _notifySafe();
-    } catch (e) {
-      if (_disposed) return;
-      _addLog('WARN', '获取服务端提醒配置失败: $e');
-    }
-  }
-
-  Future<void> updateBridgeNotifyConfig(BridgeNotifyConfig next) async {
-    final prev = bridgeNotifyConfig;
-    bridgeNotifyConfig = next;
-    _notifySafe();
-    if (!isConnected) return;
-    try {
-      final saved = await client.updateBridgeNotifyConfig(next);
-      if (_disposed) return;
-      bridgeNotifyConfig = saved;
-      _notifySafe();
-    } catch (e) {
-      if (_disposed) return;
-      bridgeNotifyConfig = prev;
-      errorMessage = '更新提醒配置失败: $e';
-      _addLog('WARN', '更新服务端提醒配置失败: $e');
-      _notifySafe();
-    }
-  }
-
-  Future<void> sendTestLocalNotification() async {
-    await notifier.init();
-    await notifier.show(
-      id: 9001,
-      title: 'Agy 本地提醒测试',
-      body: '回复完成或需要权限审批时，将通过系统横幅提醒您。',
-    );
-  }
-
-  @override
-  Future<void> _refreshActiveContextUsage(String sid) async {
-    if (!isConnected || _disposed || sid.isEmpty) return;
-    try {
-      final report = await client.fetchUsageStats(
-        range: 'session',
-        sessionId: sid,
-      );
-      if (_disposed || activeSessionId != sid) return;
-      activeContextTokens = report.latestContextTokens;
-      if (report.contextWindowLimit > 0) {
-        activeContextLimit = report.contextWindowLimit;
-      }
-      _notifySafe();
-    } catch (_) {}
   }
 
   void answerPermission(PermissionRequestItem req, {String? optionId}) {
@@ -1008,23 +624,6 @@ class AppController extends _AppControllerState
     _notifySafe();
   }
 
-  void clearLogs() {
-    _logs.clear();
-    _notifySafe();
-  }
-
-  Future<String> loadDraftForActive() async {
-    final sid = activeSessionId;
-    if (sid == null) return '';
-    return store.loadDraft(sid);
-  }
-
-  Future<void> saveDraftForActive(String text) async {
-    final sid = activeSessionId;
-    if (sid == null) return;
-    await store.saveDraft(sid, text);
-  }
-
   void _handlePermissionRequest(PermissionRequestItem req) {
     _permissionQueue.add(req);
     _notifySafe();
@@ -1034,107 +633,6 @@ class AppController extends _AppControllerState
         title: '需要权限审批',
         body: req.title.isNotEmpty ? req.title : '请返回应用确认操作权限',
       ));
-    }
-  }
-
-  void _handleBridgeEvent(bool isReconnect, String cid) {
-    if (cid.isNotEmpty) clientId = cid;
-    if (isReconnect && hasAnySendingSession) {
-      _reconnectedDuringSend = true;
-    }
-  }
-
-  void _handleBridgeRestarted() {
-    final inFlight = _reloadInFlight.keys.toSet();
-    _materializedSessions.removeWhere((sid) => !inFlight.contains(sid));
-    remoteRunningSessionIds = const {};
-    remoteWaitingApprovalSessionIds = const {};
-    _addLog('WARN', '收到 bridge_restarted，已清理非加载中会话的 materialized 状态');
-    _notifySafe();
-  }
-
-  void _handleBridgeSessionStatus(
-    Set<String> runningIds,
-    Set<String> waitingApprovalIds,
-  ) {
-    _receivedBridgeStatusSnapshot = true;
-    remoteRunningSessionIds = Set.unmodifiable(runningIds);
-    remoteWaitingApprovalSessionIds = Set.unmodifiable(waitingApprovalIds);
-    for (final sid in runningIds) {
-      _sendingSessionIds.add(sid);
-    }
-    for (final sid in waitingApprovalIds) {
-      _sendingSessionIds.add(sid);
-    }
-    _notifySafe();
-  }
-
-  void _handleBridgeTurnFinished(String sid, String status) {
-    if (remoteRunningSessionIds.contains(sid)) {
-      final next = Set<String>.from(remoteRunningSessionIds)..remove(sid);
-      remoteRunningSessionIds = Set.unmodifiable(next);
-    }
-    final list = _messagesBySession[sid];
-    if (list != null) {
-      _finalizeMessageList(list);
-      unawaited(store.saveMessages(sid, list, serverId: _currentServerId));
-    }
-    _recordSyncedUpdatedAt(
-      sid,
-      overrideMs: DateTime.now().millisecondsSinceEpoch,
-    );
-    final wasSending = _sendingSessionIds.remove(sid);
-    if (wasSending || activeSessionId == sid) {
-      if (!_disposed && activeSessionId == sid) {
-        unawaited(_refreshActiveContextUsage(sid));
-      }
-      if (!_disposed &&
-          _inBackground &&
-          preferences.localNotificationsEnabled &&
-          status == 'completed') {
-        final matched = sessions.where((s) => s.sessionId == sid);
-        final title = matched.isNotEmpty && matched.first.title.trim().isNotEmpty
-            ? matched.first.title.trim()
-            : 'Agy';
-        final preview = _lastAssistantPreview(list ?? const []);
-        unawaited(notifier.show(
-          id: _notifySeq++,
-          title: '$title · 回复已完成',
-          body: preview.isNotEmpty ? preview : '请返回查看最新回复',
-        ));
-      }
-    }
-    if (!_disposed && isConnected) {
-      unawaited(refreshSessions(allowAutoSync: false));
-      if (_queuedPromptsBySession[sid]?.isNotEmpty ?? false) {
-        unawaited(_drainSessionQueue(sid));
-      }
-    }
-    _notifySafe();
-  }
-
-  String _lastAssistantPreview(List<ChatMessage> list) {
-    for (var i = list.length - 1; i >= 0; i--) {
-      final m = list[i];
-      if (m.role == ChatRole.assistant) {
-        final single = m.text.replaceAll(RegExp(r'\s+'), ' ').trim();
-        if (single.isNotEmpty) {
-          return single.length > 80 ? '${single.substring(0, 80)}…' : single;
-        }
-        if (m.toolCalls.isNotEmpty) {
-          return '已完成：${m.toolCalls.last.title}';
-        }
-      }
-    }
-    return '';
-  }
-
-  void _handleDisconnected(String reason) {
-    phase = ConnectionPhase.disconnected;
-    _materializedSessions.clear();
-    _notifySafe();
-    if (!_inBackground && config.isConfigured) {
-      _scheduleReconnect();
     }
   }
 
@@ -1161,22 +659,6 @@ class AppController extends _AppControllerState
       text: '发送失败：$error',
       createdAt: DateTime.now(),
     ));
-  }
-
-  void _scheduleReconnect() {
-    if (_disposed || _inBackground || !config.isConfigured) return;
-    _reconnectTimer?.cancel();
-    _reconnectAttempts++;
-    final delaySec = (_reconnectAttempts <= 1)
-        ? 2
-        : (_reconnectAttempts == 2 ? 4 : 8);
-    phase = ConnectionPhase.reconnecting;
-    _notifySafe();
-    _reconnectTimer = Timer(Duration(seconds: delaySec), () {
-      if (!_disposed && !_inBackground) {
-        unawaited(connectAndSync());
-      }
-    });
   }
 
   @override

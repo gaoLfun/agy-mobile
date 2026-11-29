@@ -1,7 +1,140 @@
 part of 'app_controller.dart';
 
-/// 会话列表同步、跨端 updatedAt 自动拉新、双缓冲历史回放与 session/update 处理。
+/// 连接重连、生命周期、桥接事件同步、双缓冲历史回放与 session/update 处理。
 mixin _SessionSyncMixin on _AppControllerState {
+  @override
+  Future<void> connectAndSync() {
+    final existing = _connectInFlight;
+    if (existing != null) return existing;
+    final future = _doConnectAndSync();
+    _connectInFlight = future;
+    return future.whenComplete(() {
+      if (identical(_connectInFlight, future)) {
+        _connectInFlight = null;
+      }
+    });
+  }
+
+  Future<void> _doConnectAndSync() async {
+    final uri = config.toUri();
+    if (uri == null) {
+      phase = ConnectionPhase.disconnected;
+      _notifySafe();
+      return;
+    }
+    _reconnectTimer?.cancel();
+    phase =
+        _reconnectAttempts > 0
+            ? ConnectionPhase.reconnecting
+            : ConnectionPhase.connecting;
+    errorMessage = null;
+    _notifySafe();
+
+    try {
+      _receivedBridgeStatusSnapshot = false;
+      _reconnectNeedsReconcile = false;
+      await client.connect(uri: uri, token: token, clientId: clientId);
+      if (_disposed) return;
+      initInfo = await client.initialize();
+      if (_disposed) return;
+      phase = ConnectionPhase.connected;
+      _reconnectAttempts = 0;
+      _materializedSessions.clear();
+      _addLog(
+        'INFO',
+        '初始化成功: ${initInfo!.agentName} ${initInfo!.agentVersion}',
+      );
+      _notifySafe();
+
+      await refreshSessions(allowAutoSync: false);
+      if (_disposed) return;
+      unawaited(refreshBridgeNotifyConfig());
+      final sid = activeSessionId;
+      if (sid != null && sid.isNotEmpty) {
+        final bridgeRunning = remoteRunningSessionIds.contains(sid) ||
+            remoteWaitingApprovalSessionIds.contains(sid);
+        final hasLocal = _messagesBySession[sid]?.isNotEmpty ?? false;
+        if (bridgeRunning) {
+          // 保护运行中任务：重连发现服务端仍在跑，绝不触发 session/load 或热重启，直接无缝续流
+          if (_reconnectNeedsReconcile || !hasLocal) {
+            _reconcileAfterTurnFinish.add(sid);
+          }
+          _sendingSessionIds.add(sid);
+          _materializedSessions.add(sid);
+          _turnNotifiedSessions.remove(sid);
+          _addLog('INFO', '会话 $sid 正在桥接端执行中，保持流式续接（已跳过重载）');
+          _notifySafe();
+        } else {
+          // 若桥接明确回报无运行中任务，说明后台期间本轮已结束，先复位本地发送态再决定是否拉新
+          if (_receivedBridgeStatusSnapshot &&
+              _sendingSessionIds.remove(sid)) {
+            _finalizeMessageList(_messagesBySession[sid]);
+            _notifySafe();
+          }
+          final pendingReconcile = _reconcileAfterTurnFinish.remove(sid);
+          final stale = !isSessionActiveOrRunning(sid) && _isSessionStale(sid);
+          if (_reconnectNeedsReconcile ||
+              pendingReconcile ||
+              stale ||
+              !hasLocal) {
+            await reloadSessionHistory(sid, true);
+          } else if (initInfo?.canResumeSession ?? true) {
+            await _reattachSessionSilently(sid);
+          } else {
+            await reloadSessionHistory(sid, true);
+          }
+        }
+      }
+      _reconnectNeedsReconcile = false;
+    } catch (e) {
+      if (_disposed) return;
+      phase = ConnectionPhase.error;
+      errorMessage = '$e';
+      _addLog('ERROR', '连接失败: $e');
+      _notifySafe();
+      _scheduleReconnect();
+    }
+  }
+
+  /// App 生命周期切换处理：回前台时绝不清空本地缓存，先轻量探活，失败则静默重连 + session/resume。
+  Future<void> handleLifecycleChanged(bool resumed) async {
+    if (!resumed) {
+      _inBackground = true;
+      _reconnectTimer?.cancel();
+      return;
+    }
+    _inBackground = false;
+    final now = DateTime.now();
+    if (_lastResumeAt != null &&
+        now.difference(_lastResumeAt!) < const Duration(seconds: 1)) {
+      return;
+    }
+    _lastResumeAt = now;
+    if (!config.isConfigured) return;
+
+    _addLog('INFO', '应用回到前台，保持本地画面并静默检查连接');
+    if (!client.isConnected || phase != ConnectionPhase.connected) {
+      await connectAndSync();
+      return;
+    }
+    try {
+      final list = await client.listSessions(
+        timeout: const Duration(milliseconds: 2500),
+      );
+      await _applySessionList(list);
+      final sid = activeSessionId;
+      if (sid != null &&
+          !_materializedSessions.contains(sid) &&
+          !_reloadInFlight.containsKey(sid)) {
+        await _reattachSessionSilently(sid);
+      }
+    } catch (e) {
+      _addLog('WARN', '回前台探活失败，立即静默重连: $e');
+      await connectAndSync();
+    }
+  }
+
+  @override
   Future<void> refreshSessions({bool allowAutoSync = true}) async {
     if (!isConnected) return;
     try {
@@ -68,6 +201,9 @@ mixin _SessionSyncMixin on _AppControllerState {
           remoteWaitingApprovalSessionIds.contains(sessionId)) {
         _sendingSessionIds.add(sessionId);
         _materializedSessions.add(sessionId);
+        if (!hasLocal) {
+          _reconcileAfterTurnFinish.add(sessionId);
+        }
         _notifySafe();
       }
       if (!hasLocal && !remoteRunningSessionIds.contains(sessionId)) {
@@ -129,6 +265,7 @@ mixin _SessionSyncMixin on _AppControllerState {
   }
 
   /// 双缓冲加载会话历史：回放写入临时缓冲区，完成后原子替换，失败保留原本地消息。
+  @override
   Future<void> reloadSessionHistory([
     String? explicitSessionId,
     bool forceRefresh = false,
@@ -249,6 +386,15 @@ mixin _SessionSyncMixin on _AppControllerState {
     if (sid == null || update is! Map<String, dynamic>) return;
     final kind = (update['sessionUpdate'] as String?) ?? '';
     final isStaging = _stagingMessages.containsKey(sid);
+    if (!isStaging &&
+        !_sendingSessionIds.contains(sid) &&
+        !_localPromptInFlight.contains(sid) &&
+        (kind == 'user_message_chunk' ||
+            kind == 'agent_thought_chunk' ||
+            kind == 'agent_message_chunk' ||
+            kind == 'tool_call')) {
+      _turnNotifiedSessions.remove(sid);
+    }
     final list = isStaging
         ? _stagingMessages[sid]!
         : _messagesBySession.putIfAbsent(sid, () => []);
@@ -351,6 +497,141 @@ mixin _SessionSyncMixin on _AppControllerState {
     }
   }
 
+  void _handleBridgeEvent(bool isReconnect, String cid, bool needsReconcile) {
+    if (cid.isNotEmpty) clientId = cid;
+    if (isReconnect && hasAnySendingSession) {
+      _reconnectedDuringSend = true;
+    }
+    if (isReconnect && needsReconcile) {
+      _reconnectNeedsReconcile = true;
+      if (_connectInFlight == null && isConnected) {
+        final sid = activeSessionId;
+        if (sid != null && sid.isNotEmpty) {
+          if (isSessionActiveOrRunning(sid)) {
+            _reconcileAfterTurnFinish.add(sid);
+          } else {
+            _reconnectNeedsReconcile = false;
+            unawaited(reloadSessionHistory(sid, true));
+          }
+        }
+      }
+    }
+  }
+
+  void _handleBridgeRestarted() {
+    final inFlight = _reloadInFlight.keys.toSet();
+    _materializedSessions.removeWhere((sid) => !inFlight.contains(sid));
+    remoteRunningSessionIds = const {};
+    remoteWaitingApprovalSessionIds = const {};
+    _addLog('WARN', '收到 bridge_restarted，已清理非加载中会话的 materialized 状态');
+    _notifySafe();
+  }
+
+  void _handleBridgeSessionStatus(
+    Set<String> runningIds,
+    Set<String> waitingApprovalIds,
+  ) {
+    _receivedBridgeStatusSnapshot = true;
+    remoteRunningSessionIds = Set.unmodifiable(runningIds);
+    remoteWaitingApprovalSessionIds = Set.unmodifiable(waitingApprovalIds);
+    for (final sid in runningIds) {
+      if (!_sendingSessionIds.contains(sid)) {
+        _turnNotifiedSessions.remove(sid);
+      }
+      _sendingSessionIds.add(sid);
+    }
+    for (final sid in waitingApprovalIds) {
+      if (!_sendingSessionIds.contains(sid)) {
+        _turnNotifiedSessions.remove(sid);
+      }
+      _sendingSessionIds.add(sid);
+    }
+    _notifySafe();
+  }
+
+  void _handleBridgeTurnFinished(String sid, String status) {
+    if (remoteRunningSessionIds.contains(sid)) {
+      final next = Set<String>.from(remoteRunningSessionIds)..remove(sid);
+      remoteRunningSessionIds = Set.unmodifiable(next);
+    }
+    if (remoteWaitingApprovalSessionIds.contains(sid)) {
+      final next = Set<String>.from(remoteWaitingApprovalSessionIds)
+        ..remove(sid);
+      remoteWaitingApprovalSessionIds = Set.unmodifiable(next);
+    }
+    final nextRunStatus = status == 'interrupted'
+        ? SessionRunStatus.interrupted
+        : SessionRunStatus.completed;
+    var updatedSessionStatus = false;
+    final nextSessions = sessions.map((s) {
+      if (s.sessionId == sid && s.runStatus != nextRunStatus) {
+        updatedSessionStatus = true;
+        return s.copyWith(runStatus: nextRunStatus);
+      }
+      return s;
+    }).toList();
+    if (updatedSessionStatus) {
+      sessions = nextSessions;
+    }
+
+    final list = _messagesBySession[sid];
+    if (list != null) {
+      _finalizeMessageList(list);
+      unawaited(store.saveMessages(sid, list, serverId: _currentServerId));
+    }
+    _recordSyncedUpdatedAt(
+      sid,
+      overrideMs: DateTime.now().millisecondsSinceEpoch,
+    );
+    final wasSending = _sendingSessionIds.remove(sid);
+    if (wasSending || activeSessionId == sid) {
+      if (!_disposed && activeSessionId == sid) {
+        unawaited(_refreshActiveContextUsage(sid));
+      }
+      if (status == 'completed') {
+        _notifyTurnCompleted(sid);
+      }
+      _turnNotifiedSessions.add(sid);
+    }
+    final shouldReconcile = _reconcileAfterTurnFinish.remove(sid);
+    if (!_disposed && isConnected) {
+      if (shouldReconcile) {
+        _addLog('INFO', '会话 $sid 已安全结束，静默双缓冲补全历史');
+        unawaited(reloadSessionHistory(sid, true));
+      }
+      unawaited(refreshSessions(allowAutoSync: false));
+      if (_queuedPromptsBySession[sid]?.isNotEmpty ?? false) {
+        unawaited(_drainSessionQueue(sid));
+      }
+    }
+    _notifySafe();
+  }
+
+  void _handleDisconnected(String reason) {
+    phase = ConnectionPhase.disconnected;
+    _materializedSessions.clear();
+    _notifySafe();
+    if (!_inBackground && config.isConfigured) {
+      _scheduleReconnect();
+    }
+  }
+
+  void _scheduleReconnect() {
+    if (_disposed || _inBackground || !config.isConfigured) return;
+    _reconnectTimer?.cancel();
+    _reconnectAttempts++;
+    final delaySec = (_reconnectAttempts <= 1)
+        ? 2
+        : (_reconnectAttempts == 2 ? 4 : 8);
+    phase = ConnectionPhase.reconnecting;
+    _notifySafe();
+    _reconnectTimer = Timer(Duration(seconds: delaySec), () {
+      if (!_disposed && !_inBackground) {
+        unawaited(connectAndSync());
+      }
+    });
+  }
+
   ChatMessage _ensureStreamingAssistant(List<ChatMessage> list) {
     if (list.isNotEmpty &&
         list.last.role == ChatRole.assistant &&
@@ -411,6 +692,9 @@ mixin _SessionSyncMixin on _AppControllerState {
     final prev = _syncedSessionUpdatedAt[sid];
     if (prev != null && prev >= ms) return;
     _syncedSessionUpdatedAt[sid] = ms;
-    unawaited(store.saveSyncedUpdatedAt(_syncedSessionUpdatedAt));
+    unawaited(store.saveSyncedUpdatedAt(
+      _syncedSessionUpdatedAt,
+      serverId: _currentServerId,
+    ));
   }
 }
