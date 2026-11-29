@@ -343,3 +343,83 @@ class DiagLogEntry {
     return '[$hh:$mm:$ss][$level] $message';
   }
 }
+
+class SessionProjectGroup {
+  final String projectName;
+  final String cwd;
+  final List<SessionSummary> sessions;
+
+  const SessionProjectGroup({
+    required this.projectName,
+    required this.cwd,
+    required this.sessions,
+  });
+}
+
+class AppPreferences {
+  static const List<String> defaultQuickPrompts = [
+    '先出方案，别急着动手',
+    '请跑完完整验证并贴真实输出',
+    '帮我 review 一下最近的改动',
+  ];
+
+  final String themeMode; // 'system' | 'light' | 'dark'
+  final double textScale;
+  final bool groupByProject;
+  final List<String> quickPrompts;
+
+  const AppPreferences({
+    this.themeMode = 'system',
+    this.textScale = 1.0,
+    this.groupByProject = true,
+    this.quickPrompts = defaultQuickPrompts,
+  });
+
+  AppPreferences copyWith({
+    String? themeMode,
+    double? textScale,
+    bool? groupByProject,
+    List<String>? quickPrompts,
+  }) {
+    return AppPreferences(
+      themeMode: themeMode ?? this.themeMode,
+      textScale: textScale ?? this.textScale,
+      groupByProject: groupByProject ?? this.groupByProject,
+      quickPrompts: quickPrompts ?? this.quickPrompts,
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'themeMode': themeMode,
+        'textScale': textScale,
+        'groupByProject': groupByProject,
+        'quickPrompts': quickPrompts,
+      };
+
+  factory AppPreferences.fromJson(Map<String, dynamic> json) {
+    final rawTheme = json['themeMode'] as String?;
+    final themeMode =
+        (rawTheme == 'light' || rawTheme == 'dark' || rawTheme == 'system')
+            ? rawTheme!
+            : 'system';
+    final rawScale = json['textScale'];
+    final textScale =
+        rawScale is num ? rawScale.toDouble().clamp(0.7, 1.6) : 1.0;
+    final groupByProject =
+        json['groupByProject'] is bool ? json['groupByProject'] as bool : true;
+    final rawPrompts = json['quickPrompts'];
+    final quickPrompts =
+        rawPrompts is List
+            ? rawPrompts
+                .whereType<String>()
+                .where((s) => s.trim().isNotEmpty)
+                .toList()
+            : defaultQuickPrompts;
+    return AppPreferences(
+      themeMode: themeMode,
+      textScale: textScale,
+      groupByProject: groupByProject,
+      quickPrompts: List.unmodifiable(quickPrompts),
+    );
+  }
+}

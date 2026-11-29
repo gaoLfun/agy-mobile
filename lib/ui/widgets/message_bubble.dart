@@ -1,10 +1,11 @@
 import 'dart:convert';
 
-import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
+import 'package:material_ui/material_ui.dart';
 
 import '../../core/acp_models.dart';
+import '../theme.dart';
 
 class MessageBubble extends StatelessWidget {
   final ChatMessage message;
@@ -173,7 +174,8 @@ class _AssistantBubble extends StatelessWidget {
                     fontWeight: FontWeight.w600,
                   ),
                   code: TextStyle(
-                    fontFamily: 'monospace',
+                    fontFamily: AgyTheme.monoFont,
+                    fontFamilyFallback: AgyTheme.fontFallback,
                     fontSize: 13,
                     color: theme.colorScheme.onSurface,
                     backgroundColor: theme.colorScheme.surfaceContainerHighest
@@ -401,7 +403,8 @@ class _ToolCallTileState extends State<_ToolCallTile> {
               child: SelectableText(
                 widget.tool.detail!,
                 style: theme.textTheme.bodySmall?.copyWith(
-                  fontFamily: 'monospace',
+                  fontFamily: AgyTheme.monoFont,
+                  fontFamilyFallback: AgyTheme.fontFallback,
                   fontSize: 12,
                   color: theme.colorScheme.onSurfaceVariant,
                 ),

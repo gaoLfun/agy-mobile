@@ -1,7 +1,10 @@
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 
 import '../core/acp_models.dart';
 import '../core/app_controller.dart';
+import 'widgets/drawer_tiles.dart';
 
 class SessionDrawer extends StatefulWidget {
   final AppController controller;
@@ -19,17 +22,43 @@ class SessionDrawer extends StatefulWidget {
 
 class _SessionDrawerState extends State<SessionDrawer> {
   String _query = '';
+  final Set<String> _collapsedCwds = {};
+
+  bool _matchesQuery(SessionSummary s) {
+    final q = _query.trim().toLowerCase();
+    if (q.isEmpty) return true;
+    return s.title.toLowerCase().contains(q) ||
+        s.cwd.toLowerCase().contains(q);
+  }
+
+  String _formatTime(DateTime dt) {
+    if (dt.millisecondsSinceEpoch <= 0) return '';
+    final m = dt.month.toString().padLeft(2, '0');
+    final d = dt.day.toString().padLeft(2, '0');
+    final hh = dt.hour.toString().padLeft(2, '0');
+    final mm = dt.minute.toString().padLeft(2, '0');
+    return '$m-$d $hh:$mm';
+  }
+
+  void _toggleGroup(String cwd) {
+    setState(() {
+      if (!_collapsedCwds.add(cwd)) {
+        _collapsedCwds.remove(cwd);
+      }
+    });
+  }
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final ctrl = widget.controller;
-    final filtered = ctrl.sessions.where((s) {
-      if (_query.trim().isEmpty) return true;
-      final q = _query.trim().toLowerCase();
-      return s.title.toLowerCase().contains(q) ||
-          s.cwd.toLowerCase().contains(q);
-    }).toList();
+    final prefs = ctrl.preferences;
+    final tier = ctrl.tierName?.trim() ?? '';
+
+    final pinnedItems = ctrl.sessions
+        .where((s) => ctrl.isPinned(s.sessionId) && _matchesQuery(s))
+        .toList()
+      ..sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
 
     return Drawer(
       width: 300,
@@ -37,11 +66,15 @@ class _SessionDrawerState extends State<SessionDrawer> {
         child: Column(
           children: [
             Padding(
-              padding: const EdgeInsets.fromLTRB(16, 12, 12, 8),
+              padding: const EdgeInsets.fromLTRB(16, 12, 10, 8),
               child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  _StatusDot(phase: ctrl.phase),
-                  const SizedBox(width: 8),
+                  Padding(
+                    padding: const EdgeInsets.only(top: 6),
+                    child: DrawerStatusDot(phase: ctrl.phase),
+                  ),
+                  const SizedBox(width: 10),
                   Expanded(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
@@ -62,6 +95,10 @@ class _SessionDrawerState extends State<SessionDrawer> {
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                         ),
+                        if (tier.isNotEmpty) ...[
+                          const SizedBox(height: 5),
+                          DrawerTierBadge(tierName: tier),
+                        ],
                       ],
                     ),
                   ),
@@ -91,7 +128,7 @@ class _SessionDrawerState extends State<SessionDrawer> {
                       icon: const Icon(Icons.add_rounded, size: 18),
                       label: const Text('新建会话'),
                       style: FilledButton.styleFrom(
-                        minimumSize: const Size.fromHeight(42),
+                        minimumSize: const Size.fromHeight(40),
                       ),
                     ),
                   ),
@@ -105,7 +142,7 @@ class _SessionDrawerState extends State<SessionDrawer> {
               ),
             ),
             Padding(
-              padding: const EdgeInsets.fromLTRB(14, 4, 14, 8),
+              padding: const EdgeInsets.fromLTRB(14, 2, 14, 6),
               child: TextField(
                 decoration: const InputDecoration(
                   hintText: '搜索历史会话…',
@@ -115,69 +152,181 @@ class _SessionDrawerState extends State<SessionDrawer> {
                 onChanged: (v) => setState(() => _query = v),
               ),
             ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(14, 0, 14, 8),
+              child: SizedBox(
+                width: double.infinity,
+                child: SegmentedButton<bool>(
+                  showSelectedIcon: false,
+                  style: SegmentedButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    textStyle: theme.textTheme.labelMedium,
+                    padding: const EdgeInsets.symmetric(horizontal: 8),
+                  ),
+                  segments: const [
+                    ButtonSegment<bool>(
+                      value: true,
+                      icon: Icon(Icons.folder_outlined, size: 15),
+                      label: Text('按项目'),
+                    ),
+                    ButtonSegment<bool>(
+                      value: false,
+                      icon: Icon(Icons.schedule_rounded, size: 15),
+                      label: Text('按时间'),
+                    ),
+                  ],
+                  selected: {prefs.groupByProject},
+                  onSelectionChanged: (selection) {
+                    unawaited(ctrl.updatePreferences(
+                      prefs.copyWith(groupByProject: selection.first),
+                    ));
+                  },
+                ),
+              ),
+            ),
             const Divider(height: 1),
             Expanded(
-              child: filtered.isEmpty
-                  ? Center(
-                      child: Padding(
-                        padding: const EdgeInsets.all(24),
-                        child: Text(
-                          ctrl.isConnected ? '暂无历史会话' : '连接服务器后将显示本机历史会话',
-                          style: theme.textTheme.bodySmall?.copyWith(
-                            color: theme.colorScheme.onSurfaceVariant,
-                          ),
-                          textAlign: TextAlign.center,
-                        ),
-                      ),
-                    )
-                  : ListView.separated(
-                      padding: const EdgeInsets.symmetric(vertical: 6),
-                      itemCount: filtered.length,
-                      separatorBuilder: (_, _) => const SizedBox(height: 2),
-                      itemBuilder: (context, index) {
-                        final item = filtered[index];
-                        final selected = item.sessionId == ctrl.activeSessionId;
-                        return Padding(
-                          padding: const EdgeInsets.symmetric(horizontal: 8),
-                          child: ListTile(
-                            dense: true,
-                            selected: selected,
-                            selectedTileColor: theme
-                                .colorScheme
-                                .primaryContainer
-                                .withValues(alpha: 0.55),
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(10),
-                            ),
-                            title: Text(
-                              item.title,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: theme.textTheme.bodyMedium?.copyWith(
-                                fontWeight:
-                                    selected ? FontWeight.w600 : FontWeight.normal,
-                              ),
-                            ),
-                            subtitle: Text(
-                              item.cwd,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: theme.textTheme.bodySmall?.copyWith(
-                                color: theme.colorScheme.onSurfaceVariant,
-                              ),
-                            ),
-                            onTap: () {
-                              Navigator.of(context).pop();
-                              ctrl.selectSession(item.sessionId);
-                            },
-                          ),
-                        );
-                      },
-                    ),
+              child: _buildSessionList(
+                context,
+                ctrl: ctrl,
+                groupByProject: prefs.groupByProject,
+                pinnedItems: pinnedItems,
+              ),
             ),
           ],
         ),
       ),
+    );
+  }
+
+  Widget _buildSessionList(
+    BuildContext context, {
+    required AppController ctrl,
+    required bool groupByProject,
+    required List<SessionSummary> pinnedItems,
+  }) {
+    final theme = Theme.of(context);
+    final groups = ctrl.groupedSessions;
+    final hasAnyVisible = groupByProject
+        ? groups.any((g) => g.sessions.any(_matchesQuery))
+        : ctrl.sessions.any(_matchesQuery);
+
+    if (!hasAnyVisible && pinnedItems.isEmpty) {
+      return Center(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Text(
+            ctrl.isConnected ? '暂无历史会话' : '连接服务器后将显示本机历史会话',
+            style: theme.textTheme.bodySmall?.copyWith(
+              color: theme.colorScheme.onSurfaceVariant,
+            ),
+            textAlign: TextAlign.center,
+          ),
+        ),
+      );
+    }
+
+    final children = <Widget>[];
+
+    if (pinnedItems.isNotEmpty) {
+      children.add(
+        DrawerSectionLabel(
+          icon: Icons.push_pin_rounded,
+          label: '置顶会话 (${pinnedItems.length})',
+        ),
+      );
+      for (final item in pinnedItems) {
+        children.add(
+          DrawerSessionTile(
+            item: item,
+            subtitle: item.cwd,
+            selected: item.sessionId == ctrl.activeSessionId,
+            pinned: true,
+            onTap: () {
+              Navigator.of(context).pop();
+              ctrl.selectSession(item.sessionId);
+            },
+            onTogglePin: () => ctrl.togglePinSession(item.sessionId),
+          ),
+        );
+      }
+      children.add(const Padding(
+        padding: EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+        child: Divider(height: 1),
+      ));
+    }
+
+    if (groupByProject) {
+      for (final group in groups) {
+        final visible = group.sessions.where(_matchesQuery).toList();
+        if (visible.isEmpty) continue;
+        final collapsed = _collapsedCwds.contains(group.cwd);
+        children.add(
+          ProjectGroupHeader(
+            projectName: group.projectName,
+            count: visible.length,
+            collapsed: collapsed,
+            canCreate: ctrl.isConnected,
+            onToggle: () => _toggleGroup(group.cwd),
+            onCreateInProject: () {
+              Navigator.of(context).pop();
+              ctrl.createNewSession(cwd: group.cwd);
+            },
+          ),
+        );
+        if (!collapsed) {
+          for (final item in visible) {
+            children.add(
+              DrawerSessionTile(
+                item: item,
+                subtitle: _formatTime(item.updatedAt),
+                selected: item.sessionId == ctrl.activeSessionId,
+                pinned: ctrl.isPinned(item.sessionId),
+                onTap: () {
+                  Navigator.of(context).pop();
+                  ctrl.selectSession(item.sessionId);
+                },
+                onTogglePin: () => ctrl.togglePinSession(item.sessionId),
+              ),
+            );
+          }
+        }
+      }
+    } else {
+      final unpinned = ctrl.sessions
+          .where((s) => !ctrl.isPinned(s.sessionId) && _matchesQuery(s))
+          .toList()
+        ..sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
+      if (pinnedItems.isNotEmpty && unpinned.isNotEmpty) {
+        children.add(
+          const DrawerSectionLabel(
+            icon: Icons.schedule_rounded,
+            label: '最近会话',
+          ),
+        );
+      }
+      for (final item in unpinned) {
+        final timeStr = _formatTime(item.updatedAt);
+        children.add(
+          DrawerSessionTile(
+            item: item,
+            subtitle: timeStr.isEmpty ? item.cwd : '${item.cwd} · $timeStr',
+            selected: item.sessionId == ctrl.activeSessionId,
+            pinned: false,
+            onTap: () {
+              Navigator.of(context).pop();
+              ctrl.selectSession(item.sessionId);
+            },
+            onTogglePin: () => ctrl.togglePinSession(item.sessionId),
+          ),
+        );
+      }
+    }
+
+    return ListView(
+      padding: const EdgeInsets.symmetric(vertical: 6),
+      children: children,
     );
   }
 
@@ -194,32 +343,5 @@ class _SessionDrawerState extends State<SessionDrawer> {
       case ConnectionPhase.disconnected:
         return '未连接';
     }
-  }
-}
-
-class _StatusDot extends StatelessWidget {
-  final ConnectionPhase phase;
-
-  const _StatusDot({required this.phase});
-
-  @override
-  Widget build(BuildContext context) {
-    final Color c;
-    switch (phase) {
-      case ConnectionPhase.connected:
-        c = const Color(0xFF22C55E);
-      case ConnectionPhase.connecting:
-      case ConnectionPhase.reconnecting:
-        c = const Color(0xFFF59E0B);
-      case ConnectionPhase.error:
-        c = const Color(0xFFEF4444);
-      case ConnectionPhase.disconnected:
-        c = const Color(0xFF9CA3AF);
-    }
-    return Container(
-      width: 10,
-      height: 10,
-      decoration: BoxDecoration(color: c, shape: BoxShape.circle),
-    );
   }
 }

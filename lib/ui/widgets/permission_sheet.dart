@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/acp_models.dart';
+import '../theme.dart';
 
 /// 嵌入式权限审批卡片（位于输入框正上方，不与 iOS 键盘打架、不遮挡上下文）。
 class PermissionBanner extends StatelessWidget {
@@ -81,7 +82,8 @@ class PermissionBanner extends StatelessWidget {
                   child: Text(
                     request.detail,
                     style: theme.textTheme.bodySmall?.copyWith(
-                      fontFamily: 'monospace',
+                      fontFamily: AgyTheme.monoFont,
+                      fontFamilyFallback: AgyTheme.fontFallback,
                       fontSize: 12,
                     ),
                   ),

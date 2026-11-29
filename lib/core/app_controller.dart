@@ -7,6 +7,8 @@ import 'acp_models.dart';
 import 'local_store.dart';
 import 'ws_transport.dart';
 
+export 'acp_models.dart' show AppPreferences, SessionProjectGroup;
+
 /// 全局应用状态协调器：
 /// - 0 刷新核心：先显示 SQLite 本地缓存，回前台静默重连并优先走 session/resume；
 /// - 竞态保护：跟踪 materializedSessions 与 resumingSessions，防止并发 load 重复回放或异步回包拽回旧会话。
@@ -35,6 +37,12 @@ class AppController extends ChangeNotifier {
   String? _modelConfigOptionId;
   List<SelectOption> availableModes = const [];
   String? currentModeId;
+  String? tierName;
+  List<SelectOption> availableThoughtLevels = const [];
+  String? currentThoughtLevel;
+  String? _thoughtConfigOptionId;
+  Set<String> pinnedSessionIds = const {};
+  AppPreferences preferences = const AppPreferences();
   List<SlashCommandOption> slashCommands = const [
     SlashCommandOption(name: 'plan', description: '先制定详细实施规划'),
     SlashCommandOption(name: 'compact', description: '压缩当前对话上下文'),
@@ -48,6 +56,9 @@ class AppController extends ChangeNotifier {
   bool isSending = false;
   bool isLoadingHistory = false;
   bool _inBackground = false;
+  bool _disposed = false;
+  bool _reconnectedDuringSend = false;
+  Future<void>? _connectInFlight;
   Timer? _reconnectTimer;
   int _reconnectAttempts = 0;
   DateTime? _lastResumeAt;
@@ -112,12 +123,64 @@ class AppController extends ChangeNotifier {
     return id;
   }
 
+  String get currentThoughtLabel {
+    const zhThought = {
+      'low': '低',
+      'medium': '中',
+      'high': '高',
+      'xhigh': '极高',
+      'max': '最高',
+    };
+    final id = currentThoughtLevel;
+    if (id == null) return '思考';
+    final lower = id.toLowerCase();
+    if (zhThought.containsKey(lower)) return zhThought[lower]!;
+    for (final t in availableThoughtLevels) {
+      if (t.id == id) return t.name;
+    }
+    return id;
+  }
+
+  bool isPinned(String sid) => pinnedSessionIds.contains(sid);
+
+  List<SessionProjectGroup> get groupedSessions {
+    final buckets = <String, List<SessionSummary>>{};
+    for (final s in sessions) {
+      final norm = _normalizeCwd(s.cwd);
+      buckets.putIfAbsent(norm, () => []).add(s);
+    }
+    final groups = <SessionProjectGroup>[];
+    for (final entry in buckets.entries) {
+      final list = List<SessionSummary>.from(entry.value);
+      list.sort((a, b) {
+        final aPinned = isPinned(a.sessionId);
+        final bPinned = isPinned(b.sessionId);
+        if (aPinned != bPinned) return aPinned ? -1 : 1;
+        return b.updatedAt.compareTo(a.updatedAt);
+      });
+      groups.add(SessionProjectGroup(
+        projectName: _projectNameFromCwd(entry.key),
+        cwd: entry.key,
+        sessions: List.unmodifiable(list),
+      ));
+    }
+    groups.sort((a, b) {
+      DateTime latest(List<SessionSummary> items) => items
+          .map((e) => e.updatedAt)
+          .reduce((x, y) => x.isAfter(y) ? x : y);
+      return latest(b.sessions).compareTo(latest(a.sessions));
+    });
+    return List.unmodifiable(groups);
+  }
+
   Future<void> bootstrap() async {
     await store.init();
     config = await store.loadConfig();
     token = await store.loadToken();
     clientId = await store.getOrCreateClientId();
     sessions = await store.loadSessions();
+    pinnedSessionIds = Set.unmodifiable(await store.loadPinnedSessionIds());
+    preferences = await store.loadPreferences();
     final lastSid = await store.loadLastSessionId();
     if (lastSid != null && lastSid.isNotEmpty) {
       activeSessionId = lastSid;
@@ -126,7 +189,7 @@ class AppController extends ChangeNotifier {
         _messagesBySession[lastSid] = cached;
       }
     }
-    notifyListeners();
+    _notifySafe();
     if (config.isConfigured) {
       unawaited(connectAndSync());
     }
@@ -144,6 +207,11 @@ class AppController extends ChangeNotifier {
     String? currentModelId,
     List<SelectOption>? modes,
     String? currentModeId,
+    String? tierName,
+    List<SelectOption>? thoughtLevels,
+    String? currentThoughtLevel,
+    Set<String>? pinnedSessionIds,
+    AppPreferences? preferences,
     List<PermissionRequestItem>? permissions,
     List<DiagLogEntry>? logs,
   }) {
@@ -160,6 +228,15 @@ class AppController extends ChangeNotifier {
     if (currentModelId != null) this.currentModelId = currentModelId;
     if (modes != null) availableModes = modes;
     if (currentModeId != null) this.currentModeId = currentModeId;
+    if (tierName != null) this.tierName = tierName;
+    if (thoughtLevels != null) availableThoughtLevels = thoughtLevels;
+    if (currentThoughtLevel != null) {
+      this.currentThoughtLevel = currentThoughtLevel;
+    }
+    if (pinnedSessionIds != null) {
+      this.pinnedSessionIds = Set.unmodifiable(pinnedSessionIds);
+    }
+    if (preferences != null) this.preferences = preferences;
     if (permissions != null) {
       _permissionQueue
         ..clear()
@@ -170,7 +247,7 @@ class AppController extends ChangeNotifier {
         ..clear()
         ..addAll(logs);
     }
-    notifyListeners();
+    _notifySafe();
   }
 
   Future<void> saveServerAndConnect({
@@ -185,11 +262,23 @@ class AppController extends ChangeNotifier {
     await connectAndSync();
   }
 
-  Future<void> connectAndSync() async {
+  Future<void> connectAndSync() {
+    final existing = _connectInFlight;
+    if (existing != null) return existing;
+    final future = _doConnectAndSync();
+    _connectInFlight = future;
+    return future.whenComplete(() {
+      if (identical(_connectInFlight, future)) {
+        _connectInFlight = null;
+      }
+    });
+  }
+
+  Future<void> _doConnectAndSync() async {
     final uri = config.toUri();
     if (uri == null) {
       phase = ConnectionPhase.disconnected;
-      notifyListeners();
+      _notifySafe();
       return;
     }
     _reconnectTimer?.cancel();
@@ -198,11 +287,13 @@ class AppController extends ChangeNotifier {
             ? ConnectionPhase.reconnecting
             : ConnectionPhase.connecting;
     errorMessage = null;
-    notifyListeners();
+    _notifySafe();
 
     try {
       await client.connect(uri: uri, token: token, clientId: clientId);
+      if (_disposed) return;
       initInfo = await client.initialize();
+      if (_disposed) return;
       phase = ConnectionPhase.connected;
       _reconnectAttempts = 0;
       _materializedSessions.clear();
@@ -210,9 +301,10 @@ class AppController extends ChangeNotifier {
         'INFO',
         '初始化成功: ${initInfo!.agentName} ${initInfo!.agentVersion}',
       );
-      notifyListeners();
+      _notifySafe();
 
       await refreshSessions();
+      if (_disposed) return;
       final sid = activeSessionId;
       if (sid != null && sid.isNotEmpty) {
         final hasLocal = _messagesBySession[sid]?.isNotEmpty ?? false;
@@ -223,15 +315,16 @@ class AppController extends ChangeNotifier {
         }
       }
     } catch (e) {
+      if (_disposed) return;
       phase = ConnectionPhase.error;
       errorMessage = '$e';
       _addLog('ERROR', '连接失败: $e');
-      notifyListeners();
+      _notifySafe();
       _scheduleReconnect();
     }
   }
 
-  /// App 生命周期切换处理：回前台时绝不清空本地缓存，静默重连 + session/resume 附着。
+  /// App 生命周期切换处理：回前台时绝不清空本地缓存，先轻量探活，失败则静默重连 + session/resume。
   Future<void> handleLifecycleChanged(bool resumed) async {
     if (!resumed) {
       _inBackground = true;
@@ -252,11 +345,18 @@ class AppController extends ChangeNotifier {
       await connectAndSync();
       return;
     }
-    // 仍在线时轻量刷新列表并确保活跃会话已附着
-    unawaited(refreshSessions());
-    final sid = activeSessionId;
-    if (sid != null && !_materializedSessions.contains(sid)) {
-      unawaited(_reattachSessionSilently(sid));
+    try {
+      final list = await client.listSessions(
+        timeout: const Duration(milliseconds: 2500),
+      );
+      await _applySessionList(list);
+      final sid = activeSessionId;
+      if (sid != null && !_materializedSessions.contains(sid)) {
+        await _reattachSessionSilently(sid);
+      }
+    } catch (e) {
+      _addLog('WARN', '回前台探活失败，立即静默重连: $e');
+      await connectAndSync();
     }
   }
 
@@ -264,22 +364,25 @@ class AppController extends ChangeNotifier {
     if (!isConnected) return;
     try {
       final list = await client.listSessions();
-      if (list.isNotEmpty) {
-        sessions = list;
-        unawaited(store.saveSessions(list));
-        if (activeSessionId == null && sessions.isNotEmpty) {
-          activeSessionId = sessions.first.sessionId;
-          unawaited(store.saveLastSessionId(activeSessionId));
-          final cached = await store.loadMessages(activeSessionId!);
-          if (cached.isNotEmpty) {
-            _messagesBySession[activeSessionId!] = cached;
-          }
-        }
-        notifyListeners();
-      }
+      await _applySessionList(list);
     } catch (e) {
       _addLog('WARN', '获取会话列表失败: $e');
     }
+  }
+
+  Future<void> _applySessionList(List<SessionSummary> list) async {
+    if (list.isEmpty) return;
+    sessions = list;
+    unawaited(store.saveSessions(list));
+    if (activeSessionId == null && sessions.isNotEmpty) {
+      activeSessionId = sessions.first.sessionId;
+      unawaited(store.saveLastSessionId(activeSessionId));
+      final cached = await store.loadMessages(activeSessionId!);
+      if (cached.isNotEmpty) {
+        _messagesBySession[activeSessionId!] = cached;
+      }
+    }
+    _notifySafe();
   }
 
   Future<void> selectSession(String sessionId) async {
@@ -393,34 +496,70 @@ class AppController extends ChangeNotifier {
     }
 
     final list = _messagesBySession.putIfAbsent(sid, () => []);
-    list.add(ChatMessage(
+    final userMsg = ChatMessage(
       id: 'u-${DateTime.now().millisecondsSinceEpoch}-${_msgSeq++}',
       role: ChatRole.user,
       text: text,
       images: images,
       createdAt: DateTime.now(),
-    ));
+    );
+    list.add(userMsg);
     isSending = true;
     errorMessage = null;
-    notifyListeners();
+    _notifySafe();
     unawaited(store.saveMessages(sid, list));
     unawaited(store.saveDraft(sid, ''));
 
     try {
-      await client.sendPrompt(sessionId: sid, text: text, images: images);
-    } catch (e) {
-      _addLog('ERROR', '发送消息失败: $e');
-      list.add(ChatMessage(
-        id: 'sys-${DateTime.now().millisecondsSinceEpoch}-${_msgSeq++}',
-        role: ChatRole.system,
-        text: '发送失败：$e',
-        createdAt: DateTime.now(),
-      ));
+      var retried = false;
+      while (true) {
+        _reconnectedDuringSend = false;
+        try {
+          await client.sendPrompt(sessionId: sid, text: text, images: images);
+          break;
+        } on AcpRpcException catch (e) {
+          if (e.code != -1) {
+            _appendSendError(list, e);
+            break;
+          }
+          final hasReply = _hasTurnReply(list, userMsg.id);
+          if (hasReply || _reconnectedDuringSend) {
+            _addLog('INFO', '回复中途网络抖动，已自动重连续接');
+            await connectAndSync();
+            if (!_disposed &&
+                isConnected &&
+                !_materializedSessions.contains(sid)) {
+              await _reattachSessionSilently(sid);
+            }
+            break;
+          }
+          if (!retried) {
+            retried = true;
+            _addLog('WARN', '发送瞬间连接中断，正在静默重连并重发');
+            await connectAndSync();
+            if (!_disposed && isConnected) {
+              if (!_materializedSessions.contains(sid)) {
+                final ok = await _reattachSessionSilently(sid);
+                if (!ok) {
+                  _appendSendError(list, '会话恢复失败');
+                  break;
+                }
+              }
+              continue;
+            }
+          }
+          _appendSendError(list, e);
+          break;
+        } catch (e) {
+          _appendSendError(list, e);
+          break;
+        }
+      }
     } finally {
       _finalizeStreamingMessages(sid);
       isSending = false;
       unawaited(store.saveMessages(sid, _messagesBySession[sid] ?? const []));
-      notifyListeners();
+      _notifySafe();
     }
   }
 
@@ -462,8 +601,44 @@ class AppController extends ChangeNotifier {
     } catch (e) {
       _addLog('WARN', '切换模式失败: $e');
       errorMessage = '切换模式失败: $e';
-      notifyListeners();
+      _notifySafe();
     }
+  }
+
+  Future<void> switchThoughtLevel(String levelId) async {
+    final sid = activeSessionId;
+    if (sid == null || !isConnected) return;
+    final configId = _thoughtConfigOptionId ?? 'thought_level';
+    try {
+      await client.setConfigOption(
+        sessionId: sid,
+        configId: configId,
+        value: levelId,
+      );
+      currentThoughtLevel = levelId;
+      _addLog('INFO', '已切换思考深度: $levelId');
+      _notifySafe();
+    } catch (e) {
+      _addLog('WARN', '切换思考深度失败: $e');
+      errorMessage = '切换思考深度失败: $e';
+      _notifySafe();
+    }
+  }
+
+  Future<void> togglePinSession(String sid) async {
+    final next = Set<String>.from(pinnedSessionIds);
+    if (!next.add(sid)) {
+      next.remove(sid);
+    }
+    pinnedSessionIds = Set.unmodifiable(next);
+    _notifySafe();
+    await store.savePinnedSessionIds(next);
+  }
+
+  Future<void> updatePreferences(AppPreferences next) async {
+    preferences = next;
+    _notifySafe();
+    await store.savePreferences(next);
   }
 
   void answerPermission(PermissionRequestItem req, {String? optionId}) {
@@ -530,6 +705,9 @@ class AppController extends ChangeNotifier {
   }
 
   void _applyMetadata(AcpSessionMetadata meta, {required String targetSessionId}) {
+    if (meta.tierName != null) {
+      tierName = meta.tierName;
+    }
     if (activeSessionId != targetSessionId) return;
     if (meta.models.isNotEmpty) {
       availableModels = meta.models;
@@ -545,6 +723,15 @@ class AppController extends ChangeNotifier {
     }
     if (meta.currentModeId != null) {
       currentModeId = meta.currentModeId;
+    }
+    if (meta.thoughtLevels.isNotEmpty) {
+      availableThoughtLevels = meta.thoughtLevels;
+    }
+    if (meta.currentThoughtLevel != null) {
+      currentThoughtLevel = meta.currentThoughtLevel;
+    }
+    if (meta.thoughtConfigOptionId != null) {
+      _thoughtConfigOptionId = meta.thoughtConfigOptionId;
     }
   }
 
@@ -692,29 +879,79 @@ class AppController extends ChangeNotifier {
 
   void _handleBridgeEvent(bool isReconnect, String cid) {
     if (cid.isNotEmpty) clientId = cid;
+    if (isReconnect && isSending) {
+      _reconnectedDuringSend = true;
+    }
   }
 
   void _handleDisconnected(String reason) {
     phase = ConnectionPhase.disconnected;
     _materializedSessions.clear();
-    isSending = false;
-    notifyListeners();
+    _notifySafe();
     if (!_inBackground && config.isConfigured) {
       _scheduleReconnect();
     }
   }
 
+  bool _hasTurnReply(List<ChatMessage> list, String userMsgId) {
+    final idx = list.indexWhere((m) => m.id == userMsgId);
+    if (idx < 0) return false;
+    for (var i = idx + 1; i < list.length; i++) {
+      final m = list[i];
+      if (m.role == ChatRole.assistant &&
+          (m.text.isNotEmpty ||
+              m.thinking.isNotEmpty ||
+              m.toolCalls.isNotEmpty)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  void _appendSendError(List<ChatMessage> list, Object error) {
+    _addLog('ERROR', '发送消息失败: $error');
+    list.add(ChatMessage(
+      id: 'sys-${DateTime.now().millisecondsSinceEpoch}-${_msgSeq++}',
+      role: ChatRole.system,
+      text: '发送失败：$error',
+      createdAt: DateTime.now(),
+    ));
+  }
+
+  String _normalizeCwd(String raw) {
+    var trimmed = raw.trim();
+    if (trimmed.isEmpty) return '/root';
+    while (trimmed.length > 1 && trimmed.endsWith('/')) {
+      trimmed = trimmed.substring(0, trimmed.length - 1);
+    }
+    return trimmed;
+  }
+
+  String _projectNameFromCwd(String cwd) {
+    if (cwd == '/root') return '主目录 (/root)';
+    if (cwd == '/') return '根目录 (/)';
+    final idx = cwd.lastIndexOf('/');
+    if (idx < 0 || idx == cwd.length - 1) return cwd;
+    return cwd.substring(idx + 1);
+  }
+
+  void _notifySafe() {
+    if (!_disposed) {
+      notifyListeners();
+    }
+  }
+
   void _scheduleReconnect() {
-    if (_inBackground || !config.isConfigured) return;
+    if (_disposed || _inBackground || !config.isConfigured) return;
     _reconnectTimer?.cancel();
     _reconnectAttempts++;
     final delaySec = (_reconnectAttempts <= 1)
         ? 2
         : (_reconnectAttempts == 2 ? 4 : 8);
     phase = ConnectionPhase.reconnecting;
-    notifyListeners();
+    _notifySafe();
     _reconnectTimer = Timer(Duration(seconds: delaySec), () {
-      if (!_inBackground) {
+      if (!_disposed && !_inBackground) {
         unawaited(connectAndSync());
       }
     });
@@ -766,6 +1003,7 @@ class AppController extends ChangeNotifier {
 
   @override
   void dispose() {
+    _disposed = true;
     _reconnectTimer?.cancel();
     unawaited(client.disconnect(silent: true));
     super.dispose();

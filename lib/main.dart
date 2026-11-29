@@ -23,22 +23,47 @@ class AgyMobileApp extends StatelessWidget {
 
   const AgyMobileApp({super.key, required this.controller});
 
+  ThemeMode _resolveThemeMode(String mode) {
+    switch (mode) {
+      case 'light':
+        return ThemeMode.light;
+      case 'dark':
+        return ThemeMode.dark;
+      default:
+        return ThemeMode.system;
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
-    return MaterialApp(
-      title: 'Agy',
-      debugShowCheckedModeBanner: false,
-      locale: const Locale('zh', 'CN'),
-      supportedLocales: const [Locale('zh', 'CN'), Locale('en', 'US')],
-      localizationsDelegates: const [
-        GlobalMaterialLocalizations.delegate,
-        GlobalWidgetsLocalizations.delegate,
-        GlobalCupertinoLocalizations.delegate,
-      ],
-      theme: AgyTheme.light(),
-      darkTheme: AgyTheme.dark(),
-      themeMode: ThemeMode.system,
-      home: ChatScreen(controller: controller),
+    return ListenableBuilder(
+      listenable: controller,
+      builder: (context, _) {
+        final prefs = controller.preferences;
+        final scale = prefs.textScale.clamp(0.85, 1.3);
+        return MaterialApp(
+          title: 'Agy',
+          debugShowCheckedModeBanner: false,
+          locale: const Locale('zh', 'CN'),
+          supportedLocales: const [Locale('zh', 'CN'), Locale('en', 'US')],
+          localizationsDelegates: const [
+            GlobalMaterialLocalizations.delegate,
+            GlobalWidgetsLocalizations.delegate,
+            GlobalCupertinoLocalizations.delegate,
+          ],
+          theme: AgyTheme.light(),
+          darkTheme: AgyTheme.dark(),
+          themeMode: _resolveThemeMode(prefs.themeMode),
+          builder: (context, child) {
+            return MediaQuery.withClampedTextScaling(
+              minScaleFactor: scale,
+              maxScaleFactor: scale,
+              child: child ?? const SizedBox.shrink(),
+            );
+          },
+          home: ChatScreen(controller: controller),
+        );
+      },
     );
   }
 }

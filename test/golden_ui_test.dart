@@ -1,22 +1,117 @@
+import 'dart:io';
+
 import 'package:agy_mobile/core/acp_models.dart';
 import 'package:agy_mobile/core/app_controller.dart';
 import 'package:agy_mobile/core/local_store.dart';
 import 'package:agy_mobile/main.dart';
 import 'package:agy_mobile/ui/settings_screen.dart';
 import 'package:agy_mobile/ui/theme.dart';
-import 'package:material_ui/material_ui.dart';
+import 'package:agy_mobile/ui/widgets/composer_bar.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
 
 /// 生成 iPhone 15 (390x844) 与 iPhone SE (375x667) 真中文像素截图，
-/// 严格校验零 RenderFlex overflow、零按钮漂移。
+/// 严格校验零 RenderFlex overflow、零文字裁切、零按钮漂移。
 void main() {
+  setUpAll(() async {
+    final latinFile = File(
+      '/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf',
+    );
+    final monoFile = File(
+      '/usr/share/fonts/truetype/noto/NotoSansMono-Regular.ttf',
+    );
+    final cjkFile = File(
+      '/usr/share/fonts/truetype/droid/DroidSansFallbackFull.ttf',
+    );
+    if (!latinFile.existsSync()) return;
+    final latinData = ByteData.sublistView(await latinFile.readAsBytes());
+    final monoData = monoFile.existsSync()
+        ? ByteData.sublistView(await monoFile.readAsBytes())
+        : latinData;
+    final latinLoader = FontLoader('AgyGoldenLatin')
+      ..addFont(Future.value(latinData));
+    await latinLoader.load();
+
+    final monoLoader = FontLoader('AgyGoldenMono')
+      ..addFont(Future.value(monoData));
+    await monoLoader.load();
+
+    final fallbacks = <String>[];
+    if (cjkFile.existsSync()) {
+      final cjkData = ByteData.sublistView(await cjkFile.readAsBytes());
+      final cjkLoader = FontLoader('AgyGoldenCjk')
+        ..addFont(Future.value(cjkData));
+      await cjkLoader.load();
+      fallbacks.add('AgyGoldenCjk');
+    }
+
+    AgyTheme.testFontFamily = 'AgyGoldenLatin';
+    AgyTheme.testMonoFontFamily = 'AgyGoldenMono';
+    AgyTheme.testFontFallback = fallbacks.isEmpty ? null : fallbacks;
+  });
+
+  tearDownAll(() {
+    AgyTheme.testFontFamily = null;
+    AgyTheme.testMonoFontFamily = null;
+    AgyTheme.testFontFallback = null;
+  });
+
   Future<void> setViewport(WidgetTester tester, Size size) async {
     tester.view.physicalSize = size;
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.reset);
   }
 
-  AppController buildRichController({bool withPermission = false}) {
+  List<SlashCommandOption> build31Commands() {
+    const names = [
+      'plan',
+      'compact',
+      'clear',
+      'grill-me',
+      'review',
+      'simplify',
+      'debug',
+      'test',
+      'tdd',
+      'spike',
+      'audit',
+      'ops-lifecycle',
+      'delivery-gate',
+      'github',
+      'swarm',
+      'goal',
+      'schedule',
+      'learn',
+      'ponytail',
+      'grounded-citations',
+      'codebase-inspection',
+      'systematic-debugging',
+      'requesting-code-review',
+      'simplify-code',
+      'test-driven-development',
+      'blocked-page-recovery',
+      'installing-cli-tools',
+      'git-backed-knowledge-base',
+      'subscription-ops',
+      'python-debugpy',
+      'node-inspect-debugger',
+    ];
+    return [
+      for (var i = 0; i < names.length; i++)
+        SlashCommandOption(
+          name: names[i],
+          description: '内置技能与斜杠命令 #${i + 1}：${names[i]}',
+        ),
+    ];
+  }
+
+  AppController buildRichController({
+    bool withPermission = false,
+    String themeMode = 'light',
+    double textScale = 1.0,
+    bool groupByProject = true,
+  }) {
     final ctrl = AppController(store: MemoryLocalStore());
     ctrl.seedForTest(
       config: const ServerConfig(
@@ -26,12 +121,32 @@ void main() {
         defaultCwd: '/root',
       ),
       phase: ConnectionPhase.connected,
+      tierName: 'Google AI Ultra',
+      thoughtLevels: const [
+        SelectOption(id: 'low', name: '低', description: '快速响应'),
+        SelectOption(id: 'medium', name: '中', description: '均衡推理'),
+        SelectOption(id: 'high', name: '高', description: '深度思考'),
+        SelectOption(id: 'xhigh', name: '极高', description: '复杂攻坚'),
+      ],
+      currentThoughtLevel: 'high',
+      pinnedSessionIds: const {'s1'},
+      preferences: AppPreferences(
+        themeMode: themeMode,
+        textScale: textScale,
+        groupByProject: groupByProject,
+      ),
       sessions: [
         SessionSummary(
           sessionId: 's1',
-          title: 'Agy 手机端原生 Flutter 方案设计',
+          title: 'Agy 手机端 v0.2.0 UI 升级',
           cwd: '/root/workspace/agy-mobile',
-          updatedAt: DateTime(2026, 11, 29, 13, 30),
+          updatedAt: DateTime(2026, 11, 29, 14, 20),
+        ),
+        SessionSummary(
+          sessionId: 's4',
+          title: '断网续流与防并发重连验证',
+          cwd: '/root/workspace/agy-mobile',
+          updatedAt: DateTime(2026, 11, 29, 11, 5),
         ),
         SessionSummary(
           sessionId: 's2',
@@ -71,7 +186,7 @@ void main() {
           ChatMessage(
             id: 'm2',
             role: ChatRole.assistant,
-            thinking: '先核查 ss 监听端口与 systemd 服务状态，再确认客户端回前台走 session/resume 不清空本地缓存。',
+            thinking: '先核查监听端口与服务状态，再确认客户端回前台走 session/resume 不清空本地缓存。',
             toolCalls: const [
               ToolCallItem(
                 toolCallId: 't1',
@@ -139,6 +254,7 @@ void main() {
         ),
       ],
     );
+    ctrl.slashCommands = build31Commands();
     return ctrl;
   }
 
@@ -160,6 +276,8 @@ void main() {
     final ctrl = buildRichController();
     await tester.pumpWidget(AgyMobileApp(controller: ctrl));
     await tester.pumpAndSettle();
+    expect(find.text('深度: 高'), findsOneWidget);
+    expect(find.text('全部命令'), findsOneWidget);
     expect(tester.takeException(), isNull);
     await expectLater(
       find.byType(AgyMobileApp),
@@ -181,13 +299,17 @@ void main() {
     ctrl.dispose();
   });
 
-  testWidgets('04_session_drawer (iPhone 15 390x844 抽屉)', (tester) async {
+  testWidgets('04_session_drawer (iPhone 15 390x844 抽屉分组+置顶+Ultra)',
+      (tester) async {
     await setViewport(tester, const Size(390, 844));
     final ctrl = buildRichController();
     await tester.pumpWidget(AgyMobileApp(controller: ctrl));
     await tester.pumpAndSettle();
     await tester.tap(find.byTooltip('会话列表'));
     await tester.pumpAndSettle();
+    expect(find.text('Google AI Ultra'), findsOneWidget);
+    expect(find.text('置顶会话 (1)'), findsOneWidget);
+    expect(find.text('agy-mobile'), findsOneWidget);
     expect(tester.takeException(), isNull);
     await expectLater(
       find.byType(AgyMobileApp),
@@ -196,9 +318,9 @@ void main() {
     ctrl.dispose();
   });
 
-  testWidgets('05_settings (iPhone 15 390x844 设置页)', (tester) async {
+  testWidgets('05_settings (iPhone 15 390x844 浅色设置页)', (tester) async {
     await setViewport(tester, const Size(390, 844));
-    final ctrl = buildRichController();
+    final ctrl = buildRichController(themeMode: 'light');
     await tester.pumpWidget(
       MaterialApp(
         debugShowCheckedModeBanner: false,
@@ -207,6 +329,10 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
+    expect(
+      find.text('套餐档位：Google AI Ultra（仅读取官方 ACP 协议公开信息）'),
+      findsOneWidget,
+    );
     expect(tester.takeException(), isNull);
     await expectLater(
       find.byType(MaterialApp),
@@ -231,6 +357,108 @@ void main() {
       find.byType(MaterialApp),
       matchesGoldenFile('goldens/06_diag_logs.png'),
     );
+    ctrl.dispose();
+  });
+
+  testWidgets('07_settings_dark (iPhone 15 390x844 深色设置页)', (tester) async {
+    await setViewport(tester, const Size(390, 844));
+    final ctrl = buildRichController(themeMode: 'dark', textScale: 1.15);
+    await tester.pumpWidget(
+      MaterialApp(
+        debugShowCheckedModeBanner: false,
+        theme: AgyTheme.light(),
+        darkTheme: AgyTheme.dark(),
+        themeMode: ThemeMode.dark,
+        home: SettingsScreen(controller: ctrl),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    await expectLater(
+      find.byType(MaterialApp),
+      matchesGoldenFile('goldens/07_settings_dark.png'),
+    );
+    ctrl.dispose();
+  });
+
+  testWidgets('08_commands_sheet (31 个命令搜索弹窗)', (tester) async {
+    await setViewport(tester, const Size(390, 844));
+    final ctrl = buildRichController();
+    await tester.pumpWidget(AgyMobileApp(controller: ctrl));
+    await tester.pumpAndSettle();
+    final barScroll = find.descendant(
+      of: find.byType(ComposerBar),
+      matching: find.byWidgetPredicate(
+        (w) => w is Scrollable && w.axisDirection == AxisDirection.right,
+      ),
+    );
+    await tester.scrollUntilVisible(
+      find.text('全部命令'),
+      120,
+      scrollable: barScroll,
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('全部命令'));
+    await tester.pumpAndSettle();
+    expect(find.text('全部命令 (31)'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    await expectLater(
+      find.byType(AgyMobileApp),
+      matchesGoldenFile('goldens/08_commands_sheet.png'),
+    );
+    ctrl.dispose();
+  });
+
+  testWidgets('09_quick_prompts_sheet (常用语管理与填入弹窗)', (tester) async {
+    await setViewport(tester, const Size(390, 844));
+    final ctrl = buildRichController();
+    await tester.pumpWidget(AgyMobileApp(controller: ctrl));
+    await tester.pumpAndSettle();
+    final barScroll = find.descendant(
+      of: find.byType(ComposerBar),
+      matching: find.byWidgetPredicate(
+        (w) => w is Scrollable && w.axisDirection == AxisDirection.right,
+      ),
+    );
+    await tester.scrollUntilVisible(
+      find.text('常用语'),
+      120,
+      scrollable: barScroll,
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('常用语'));
+    await tester.pumpAndSettle();
+    expect(find.text('常用语 (3)'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    await expectLater(
+      find.byType(AgyMobileApp),
+      matchesGoldenFile('goldens/09_quick_prompts_sheet.png'),
+    );
+    ctrl.dispose();
+  });
+
+  testWidgets('themeMode & textScale & drawer pin & prompt crud interactions',
+      (tester) async {
+    await setViewport(tester, const Size(390, 844));
+    final ctrl = buildRichController(themeMode: 'system', textScale: 1.0);
+    await tester.pumpWidget(AgyMobileApp(controller: ctrl));
+    await tester.pumpAndSettle();
+
+    await ctrl.updatePreferences(
+      ctrl.preferences.copyWith(themeMode: 'dark', textScale: 1.15),
+    );
+    await tester.pumpAndSettle();
+    final app = tester.widget<MaterialApp>(find.byType(MaterialApp));
+    expect(app.themeMode, ThemeMode.dark);
+    final innerCtx = tester.element(find.byType(Scaffold).first);
+    expect(MediaQuery.textScalerOf(innerCtx).scale(10), closeTo(11.5, 0.01));
+
+    await tester.tap(find.byTooltip('会话列表'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('取消置顶').first);
+    await tester.pumpAndSettle();
+    expect(ctrl.isPinned('s1'), isFalse);
+
     ctrl.dispose();
   });
 }

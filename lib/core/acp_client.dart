@@ -40,6 +40,10 @@ class AcpSessionMetadata {
   final List<SelectOption> modes;
   final String? currentModeId;
   final String? modeConfigOptionId;
+  final String? tierName;
+  final List<SelectOption> thoughtLevels;
+  final String? currentThoughtLevel;
+  final String? thoughtConfigOptionId;
 
   const AcpSessionMetadata({
     required this.sessionId,
@@ -49,6 +53,10 @@ class AcpSessionMetadata {
     this.modes = const [],
     this.currentModeId,
     this.modeConfigOptionId,
+    this.tierName,
+    this.thoughtLevels = const [],
+    this.currentThoughtLevel,
+    this.thoughtConfigOptionId,
   });
 }
 
@@ -128,8 +136,14 @@ class AcpClient {
     return parseInitializeResult(res);
   }
 
-  Future<List<SessionSummary>> listSessions() async {
-    final res = await sendRequest('session/list', <String, dynamic>{});
+  Future<List<SessionSummary>> listSessions({
+    Duration timeout = const Duration(seconds: 25),
+  }) async {
+    final res = await sendRequest(
+      'session/list',
+      <String, dynamic>{},
+      timeout: timeout,
+    );
     return parseSessionList(res);
   }
 
@@ -458,7 +472,10 @@ class AcpClient {
       }
     }
 
-    // 3) 解析 configOptions（优先获取 model configId 以便通过 session/set_config_option 切换）
+    // 3) 解析 configOptions（优先获取 model / thought_level configId 以便通过 session/set_config_option 切换）
+    final thoughtLevels = <SelectOption>[];
+    String? currentThoughtLevel;
+    String? thoughtConfigOptionId;
     final rawConfigs = res['configOptions'];
     if (rawConfigs is List) {
       for (final c in rawConfigs) {
@@ -488,6 +505,42 @@ class AcpClient {
           }
         } else if (cat == 'mode' || cid == 'mode') {
           modeConfigId = cid.isNotEmpty ? cid : 'mode';
+        } else if (cat == 'thought_level' || cid == 'thought_level') {
+          thoughtConfigOptionId = cid.isNotEmpty ? cid : 'thought_level';
+          final cur = c['currentValue'] as String?;
+          if (cur != null && cur.isNotEmpty) {
+            currentThoughtLevel = cur;
+          }
+          final opts = c['options'];
+          if (opts is List) {
+            for (final o in opts) {
+              if (o is! Map<String, dynamic>) continue;
+              final val =
+                  (o['value'] as String?) ?? (o['id'] as String?) ?? '';
+              if (val.isEmpty) continue;
+              thoughtLevels.add(SelectOption(
+                id: val,
+                name: (o['name'] as String?) ?? val,
+                description: (o['description'] as String?) ?? '',
+              ));
+            }
+          }
+        }
+      }
+    }
+
+    // 4) 解析官方原生扩展字段 _meta.antigravity.tier.name
+    String? tierName;
+    final meta = res['_meta'];
+    if (meta is Map<String, dynamic>) {
+      final agy = meta['antigravity'];
+      if (agy is Map<String, dynamic>) {
+        final tier = agy['tier'];
+        if (tier is Map<String, dynamic>) {
+          final rawName = (tier['name'] as String?)?.trim();
+          if (rawName != null && rawName.isNotEmpty) {
+            tierName = rawName;
+          }
         }
       }
     }
@@ -500,6 +553,10 @@ class AcpClient {
       modes: modes,
       currentModeId: currentModeId,
       modeConfigOptionId: modeConfigId,
+      tierName: tierName,
+      thoughtLevels: thoughtLevels,
+      currentThoughtLevel: currentThoughtLevel,
+      thoughtConfigOptionId: thoughtConfigOptionId,
     );
   }
 

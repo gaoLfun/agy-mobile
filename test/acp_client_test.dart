@@ -96,12 +96,130 @@ void main() {
               {'value': 'gemini-4-hydrogen', 'name': 'Gemini 4 Hydrogen'},
             ],
           },
+          {
+            'id': 'thought_level',
+            'category': 'thought_level',
+            'currentValue': 'high',
+            'options': [
+              {'value': 'low', 'name': 'Low'},
+              {'value': 'medium', 'name': 'Medium'},
+              {'value': 'high', 'name': 'High'},
+              {'value': 'xhigh', 'name': 'XHigh'},
+              {'value': 'max', 'name': 'Max'},
+            ],
+          },
         ],
+        '_meta': {
+          'antigravity': {
+            'tier': {'id': 'ultra', 'name': 'Google AI Ultra'},
+          },
+        },
       });
       expect(meta.modelConfigOptionId, 'model');
       expect(meta.currentModelId, 'gemini-4-neon');
       expect(meta.models.length, 2);
       expect(meta.modes.length, 2);
+      expect(meta.tierName, 'Google AI Ultra');
+      expect(meta.thoughtConfigOptionId, 'thought_level');
+      expect(meta.currentThoughtLevel, 'high');
+      expect(meta.thoughtLevels.length, 5);
+    });
+
+    test('switchThoughtLevel 发送标准 session/set_config_option 请求', () async {
+      final sentMethods = <Map<String, dynamic>>[];
+      final store = MemoryLocalStore(
+        config: const ServerConfig(host: '127.0.0.1:9999'),
+        lastSessionId: 'sess-1',
+        sessions: [
+          SessionSummary(
+            sessionId: 'sess-1',
+            title: '思考深度',
+            cwd: '/root',
+            updatedAt: DateTime(2026, 11, 29),
+          ),
+        ],
+      );
+      final ctrl = AppController(
+        store: store,
+        connector: (uri, {required headers}) async {
+          return _FakeWebSocket(
+            onSend: (msg, ws) {
+              sentMethods.add(msg);
+              final method = msg['method'] as String?;
+              final id = msg['id'];
+              if (method == 'initialize') {
+                ws.emit({
+                  'jsonrpc': '2.0',
+                  'id': id,
+                  'result': {
+                    'protocolVersion': 1,
+                    'agentInfo': {'name': 'Agy', 'version': '1.5.20'},
+                    'agentCapabilities': {},
+                  },
+                });
+              } else if (method == 'session/list') {
+                ws.emit({
+                  'jsonrpc': '2.0',
+                  'id': id,
+                  'result': {
+                    'sessions': [
+                      {'sessionId': 'sess-1', 'title': '思考深度', 'cwd': '/root'},
+                    ],
+                  },
+                });
+              } else if (method == 'session/load') {
+                ws.emit({
+                  'jsonrpc': '2.0',
+                  'id': id,
+                  'result': {
+                    'sessionId': 'sess-1',
+                    '_meta': {
+                      'antigravity': {
+                        'tier': {'name': 'Google AI Ultra'},
+                      },
+                    },
+                    'configOptions': [
+                      {
+                        'id': 'thought_level',
+                        'category': 'thought_level',
+                        'currentValue': 'medium',
+                        'options': [
+                          {'value': 'low', 'name': 'Low'},
+                          {'value': 'medium', 'name': 'Medium'},
+                          {'value': 'max', 'name': 'Max'},
+                        ],
+                      },
+                    ],
+                  },
+                });
+              } else if (method == 'session/set_config_option') {
+                ws.emit({'jsonrpc': '2.0', 'id': id, 'result': {}});
+              }
+            },
+          );
+        },
+      );
+
+      await ctrl.bootstrap();
+      await Future<void>.delayed(const Duration(milliseconds: 40));
+
+      expect(ctrl.tierName, 'Google AI Ultra');
+      expect(ctrl.currentThoughtLevel, 'medium');
+      expect(ctrl.currentThoughtLabel, '中');
+
+      await ctrl.switchThoughtLevel('max');
+      expect(ctrl.currentThoughtLevel, 'max');
+      expect(ctrl.currentThoughtLabel, '最高');
+      expect(
+        sentMethods.last['method'],
+        'session/set_config_option',
+      );
+      expect(sentMethods.last['params'], {
+        'sessionId': 'sess-1',
+        'configId': 'thought_level',
+        'value': 'max',
+      });
+      ctrl.dispose();
     });
   });
 
@@ -275,6 +393,442 @@ void main() {
           },
         }),
       );
+      ctrl.dispose();
+    });
+
+    test('并发调用 connectAndSync 只会发送一次 initialize', () async {
+      var initCount = 0;
+      var connectCount = 0;
+      final store = MemoryLocalStore();
+      final ctrl = AppController(
+        store: store,
+        connector: (uri, {required headers}) async {
+          connectCount++;
+          await Future<void>.delayed(const Duration(milliseconds: 20));
+          return _FakeWebSocket(
+            onSend: (msg, ws) {
+              final method = msg['method'] as String?;
+              if (method == 'initialize') {
+                initCount++;
+                ws.emit({
+                  'jsonrpc': '2.0',
+                  'id': msg['id'],
+                  'result': {
+                    'protocolVersion': 1,
+                    'agentInfo': {'name': 'Agy', 'version': '1.5.20'},
+                    'agentCapabilities': {},
+                  },
+                });
+              } else if (method == 'session/list') {
+                ws.emit({
+                  'jsonrpc': '2.0',
+                  'id': msg['id'],
+                  'result': {'sessions': []},
+                });
+              }
+            },
+          );
+        },
+      );
+      ctrl.seedForTest(
+        config: const ServerConfig(host: '127.0.0.1:9999'),
+      );
+
+      await Future.wait([
+        ctrl.connectAndSync(),
+        ctrl.connectAndSync(),
+        ctrl.connectAndSync(),
+      ]);
+
+      expect(connectCount, 1);
+      expect(initCount, 1);
+      expect(ctrl.isConnected, isTrue);
+      ctrl.dispose();
+    });
+
+    test('回前台时先做 2.5s 探活，超时失败则立即静默重连并 session/resume', () async {
+      var connSeq = 0;
+      var resumedOnSecondConn = false;
+      final store = MemoryLocalStore(
+        config: const ServerConfig(host: '127.0.0.1:9999'),
+        lastSessionId: 'sess-1',
+        sessions: [
+          SessionSummary(
+            sessionId: 'sess-1',
+            title: '探活会话',
+            cwd: '/root',
+            updatedAt: DateTime(2026, 11, 29),
+          ),
+        ],
+        messages: {
+          'sess-1': [
+            ChatMessage(
+              id: 'm1',
+              role: ChatRole.user,
+              text: 'hi',
+              createdAt: DateTime(2026, 11, 29),
+            ),
+          ],
+        },
+      );
+
+      final ctrl = AppController(
+        store: store,
+        connector: (uri, {required headers}) async {
+          connSeq++;
+          final cur = connSeq;
+          var listCalls = 0;
+          return _FakeWebSocket(
+            onSend: (msg, ws) {
+              final method = msg['method'] as String?;
+              final id = msg['id'];
+              if (method == 'initialize') {
+                ws.emit({
+                  'jsonrpc': '2.0',
+                  'id': id,
+                  'result': {
+                    'protocolVersion': 1,
+                    'agentInfo': {'name': 'Agy', 'version': '1.5.20'},
+                    'agentCapabilities': {
+                      'sessionCapabilities': {'resume': {}, 'list': {}},
+                    },
+                  },
+                });
+              } else if (method == 'session/list') {
+                listCalls++;
+                // 首次连接正常回包，第二次（回前台探活）故意不回包触发 2.5s 超时
+                if (cur == 1 && listCalls > 1) return;
+                ws.emit({
+                  'jsonrpc': '2.0',
+                  'id': id,
+                  'result': {
+                    'sessions': [
+                      {'sessionId': 'sess-1', 'title': '探活会话', 'cwd': '/root'},
+                    ],
+                  },
+                });
+              } else if (method == 'session/resume') {
+                if (cur == 2) resumedOnSecondConn = true;
+                ws.emit({
+                  'jsonrpc': '2.0',
+                  'id': id,
+                  'result': {'sessionId': 'sess-1'},
+                });
+              }
+            },
+          );
+        },
+      );
+
+      await ctrl.bootstrap();
+      await Future<void>.delayed(const Duration(milliseconds: 40));
+      expect(ctrl.isConnected, isTrue);
+
+      await ctrl.handleLifecycleChanged(false);
+      await ctrl.handleLifecycleChanged(true);
+
+      expect(connSeq, 2);
+      expect(resumedOnSecondConn, isTrue);
+      expect(ctrl.isConnected, isTrue);
+      ctrl.dispose();
+    });
+
+    test('置顶排序、groupedSessions 项目分组与偏好设置持久化', () async {
+      final store = MemoryLocalStore(
+        pinnedSessionIds: {'s-old-pin'},
+        preferences: const AppPreferences(themeMode: 'dark', textScale: 1.15),
+      );
+      final ctrl = AppController(store: store);
+      await ctrl.bootstrap();
+
+      expect(ctrl.preferences.themeMode, 'dark');
+      expect(ctrl.preferences.textScale, 1.15);
+      expect(ctrl.isPinned('s-old-pin'), isTrue);
+
+      ctrl.seedForTest(
+        sessions: [
+          SessionSummary(
+            sessionId: 's-new',
+            title: '新会话',
+            cwd: '/root/workspace/agy-mobile/',
+            updatedAt: DateTime(2026, 11, 29, 12, 0),
+          ),
+          SessionSummary(
+            sessionId: 's-old-pin',
+            title: '置顶旧会话',
+            cwd: '/root/workspace/agy-mobile',
+            updatedAt: DateTime(2026, 11, 28, 8, 0),
+          ),
+          SessionSummary(
+            sessionId: 's-root',
+            title: '主目录会话',
+            cwd: '/root',
+            updatedAt: DateTime(2026, 11, 29, 10, 0),
+          ),
+        ],
+        tierName: 'Google AI Ultra',
+        thoughtLevels: const [
+          SelectOption(id: 'low', name: 'Low'),
+          SelectOption(id: 'xhigh', name: 'XHigh'),
+        ],
+        currentThoughtLevel: 'xhigh',
+      );
+
+      expect(ctrl.tierName, 'Google AI Ultra');
+      expect(ctrl.currentThoughtLabel, '极高');
+
+      final groups = ctrl.groupedSessions;
+      expect(groups.length, 2);
+      expect(groups[0].projectName, 'agy-mobile');
+      expect(groups[0].cwd, '/root/workspace/agy-mobile');
+      expect(
+        groups[0].sessions.map((s) => s.sessionId).toList(),
+        ['s-old-pin', 's-new'],
+      );
+      expect(groups[1].projectName, '主目录 (/root)');
+
+      await ctrl.togglePinSession('s-new');
+      expect(ctrl.isPinned('s-new'), isTrue);
+      expect((await store.loadPinnedSessionIds()), {'s-old-pin', 's-new'});
+
+      await ctrl.togglePinSession('s-old-pin');
+      expect(
+        ctrl.groupedSessions[0].sessions.map((s) => s.sessionId).toList(),
+        ['s-new', 's-old-pin'],
+      );
+
+      await ctrl.updatePreferences(
+        ctrl.preferences.copyWith(groupByProject: false),
+      );
+      expect(ctrl.preferences.groupByProject, isFalse);
+      expect((await store.loadPreferences()).groupByProject, isFalse);
+      ctrl.dispose();
+    });
+
+    test('回复中途断线不插入发送失败消息并自动用同 clientId 重连续接', () async {
+      var connectionSeq = 0;
+      final seenClientIds = <String>[];
+      final resumeCalled = <String>[];
+
+      final store = MemoryLocalStore(
+        config: const ServerConfig(host: '127.0.0.1:9999'),
+        clientId: 'fixed-client-id-1',
+        lastSessionId: 'sess-1',
+        sessions: [
+          SessionSummary(
+            sessionId: 'sess-1',
+            title: '续流测试',
+            cwd: '/root',
+            updatedAt: DateTime(2026, 11, 29),
+          ),
+        ],
+        messages: {
+          'sess-1': [
+            ChatMessage(
+              id: 'm0',
+              role: ChatRole.user,
+              text: '历史问题',
+              createdAt: DateTime(2026, 11, 29),
+            ),
+          ],
+        },
+      );
+
+      final ctrl = AppController(
+        store: store,
+        connector: (uri, {required headers}) async {
+          connectionSeq++;
+          seenClientIds.add(headers['X-Client-Id'] ?? '');
+          final currentConn = connectionSeq;
+
+          late _FakeWebSocket ws;
+          ws = _FakeWebSocket(
+            onSend: (msg, sock) {
+              final method = msg['method'] as String?;
+              final id = msg['id'];
+              if (method == 'initialize') {
+                sock.emit({
+                  'jsonrpc': '2.0',
+                  'id': id,
+                  'result': {
+                    'protocolVersion': 1,
+                    'agentInfo': {'name': 'Agy', 'version': '1.5.20'},
+                    'agentCapabilities': {
+                      'sessionCapabilities': {'resume': {}, 'list': {}},
+                    },
+                  },
+                });
+              } else if (method == 'session/list') {
+                sock.emit({
+                  'jsonrpc': '2.0',
+                  'id': id,
+                  'result': {
+                    'sessions': [
+                      {'sessionId': 'sess-1', 'title': '续流测试', 'cwd': '/root'},
+                    ],
+                  },
+                });
+              } else if (method == 'session/resume') {
+                resumeCalled.add('conn-$currentConn');
+                if (currentConn == 2) {
+                  // 模拟桥接重连后回放缓冲的后续流式片段
+                  sock.emit({
+                    'jsonrpc': '2.0',
+                    'method': 'session/update',
+                    'params': {
+                      'sessionId': 'sess-1',
+                      'update': {
+                        'sessionUpdate': 'agent_message_chunk',
+                        'content': {'type': 'text', 'text': '后半段'},
+                      },
+                    },
+                  });
+                }
+                sock.emit({
+                  'jsonrpc': '2.0',
+                  'id': id,
+                  'result': {'sessionId': 'sess-1'},
+                });
+              } else if (method == 'session/prompt') {
+                sock.emit({
+                  'jsonrpc': '2.0',
+                  'method': 'session/update',
+                  'params': {
+                    'sessionId': 'sess-1',
+                    'update': {
+                      'sessionUpdate': 'agent_message_chunk',
+                      'content': {'type': 'text', 'text': '前半段'},
+                    },
+                  },
+                });
+                // 回复中途模拟传输断开
+                Future<void>.delayed(
+                  const Duration(milliseconds: 15),
+                  () => ws.close(),
+                );
+              }
+            },
+          );
+          return ws;
+        },
+      );
+
+      await ctrl.bootstrap();
+      await Future<void>.delayed(const Duration(milliseconds: 40));
+      expect(ctrl.isConnected, isTrue);
+
+      await ctrl.sendMessage('继续分析');
+
+      expect(ctrl.isConnected, isTrue);
+      expect(ctrl.isSending, isFalse);
+      expect(seenClientIds, ['fixed-client-id-1', 'fixed-client-id-1']);
+      expect(resumeCalled, contains('conn-2'));
+      expect(
+        ctrl.activeMessages.where((m) => m.role == ChatRole.system),
+        isEmpty,
+      );
+      expect(ctrl.activeMessages.last.role, ChatRole.assistant);
+      expect(ctrl.activeMessages.last.text, '前半段后半段');
+      expect(
+        ctrl.logs.any((l) => l.message.contains('回复中途网络抖动，已自动重连续接')),
+        isTrue,
+      );
+      ctrl.dispose();
+    });
+
+    test('发送瞬间断线未收到回复时自动重连并静默重发一次 prompt', () async {
+      var promptAttempts = 0;
+      final store = MemoryLocalStore(
+        config: const ServerConfig(host: '127.0.0.1:9999'),
+        clientId: 'fixed-client-id-2',
+        lastSessionId: 'sess-1',
+        sessions: [
+          SessionSummary(
+            sessionId: 'sess-1',
+            title: '重发测试',
+            cwd: '/root',
+            updatedAt: DateTime(2026, 11, 29),
+          ),
+        ],
+      );
+
+      final ctrl = AppController(
+        store: store,
+        connector: (uri, {required headers}) async {
+          late _FakeWebSocket ws;
+          ws = _FakeWebSocket(
+            onSend: (msg, sock) {
+              final method = msg['method'] as String?;
+              final id = msg['id'];
+              if (method == 'initialize') {
+                sock.emit({
+                  'jsonrpc': '2.0',
+                  'id': id,
+                  'result': {
+                    'protocolVersion': 1,
+                    'agentInfo': {'name': 'Agy', 'version': '1.5.20'},
+                    'agentCapabilities': {
+                      'sessionCapabilities': {'resume': {}, 'list': {}},
+                    },
+                  },
+                });
+              } else if (method == 'session/list') {
+                sock.emit({
+                  'jsonrpc': '2.0',
+                  'id': id,
+                  'result': {
+                    'sessions': [
+                      {'sessionId': 'sess-1', 'title': '重发测试', 'cwd': '/root'},
+                    ],
+                  },
+                });
+              } else if (method == 'session/resume' ||
+                  method == 'session/load') {
+                sock.emit({
+                  'jsonrpc': '2.0',
+                  'id': id,
+                  'result': {'sessionId': 'sess-1'},
+                });
+              } else if (method == 'session/prompt') {
+                promptAttempts++;
+                if (promptAttempts == 1) {
+                  Future<void>.microtask(() => ws.close());
+                } else {
+                  sock.emit({
+                    'jsonrpc': '2.0',
+                    'method': 'session/update',
+                    'params': {
+                      'sessionId': 'sess-1',
+                      'update': {
+                        'sessionUpdate': 'agent_message_chunk',
+                        'content': {'type': 'text', 'text': '重发成功'},
+                      },
+                    },
+                  });
+                  sock.emit({
+                    'jsonrpc': '2.0',
+                    'id': id,
+                    'result': {'stopReason': 'end_turn'},
+                  });
+                }
+              }
+            },
+          );
+          return ws;
+        },
+      );
+
+      await ctrl.bootstrap();
+      await Future<void>.delayed(const Duration(milliseconds: 40));
+
+      await ctrl.sendMessage('你好');
+
+      expect(promptAttempts, 2);
+      expect(
+        ctrl.activeMessages.where((m) => m.role == ChatRole.system),
+        isEmpty,
+      );
+      expect(ctrl.activeMessages.last.text, '重发成功');
       ctrl.dispose();
     });
   });

@@ -25,6 +25,10 @@ abstract class LocalStore {
   Future<void> saveMessages(String sessionId, List<ChatMessage> messages);
   Future<String> loadDraft(String sessionId);
   Future<void> saveDraft(String sessionId, String draft);
+  Future<Set<String>> loadPinnedSessionIds();
+  Future<void> savePinnedSessionIds(Set<String> ids);
+  Future<AppPreferences> loadPreferences();
+  Future<void> savePreferences(AppPreferences prefs);
 }
 
 class DeviceLocalStore implements LocalStore {
@@ -33,6 +37,8 @@ class DeviceLocalStore implements LocalStore {
   static const _kLastSession = 'agy_last_session_v1';
   static const _kDraftPrefix = 'agy_draft_';
   static const _kTokenKey = 'agy_acp_bearer_token_v1';
+  static const _kPinnedSessions = 'agy_pinned_sessions_v1';
+  static const _kPreferences = 'agy_preferences_v1';
 
   final FlutterSecureStorage _secureStorage = const FlutterSecureStorage(
     iOptions: IOSOptions(accessibility: KeychainAccessibility.first_unlock),
@@ -233,6 +239,39 @@ class DeviceLocalStore implements LocalStore {
       await _prefs?.setString('$_kDraftPrefix$sessionId', draft);
     }
   }
+
+  @override
+  Future<Set<String>> loadPinnedSessionIds() async {
+    final list = _prefs?.getStringList(_kPinnedSessions);
+    if (list == null) return <String>{};
+    return list.where((e) => e.isNotEmpty).toSet();
+  }
+
+  @override
+  Future<void> savePinnedSessionIds(Set<String> ids) async {
+    await _prefs?.setStringList(
+      _kPinnedSessions,
+      ids.where((e) => e.isNotEmpty).toList(),
+    );
+  }
+
+  @override
+  Future<AppPreferences> loadPreferences() async {
+    final raw = _prefs?.getString(_kPreferences);
+    if (raw == null || raw.isEmpty) return const AppPreferences();
+    try {
+      final map = jsonDecode(raw);
+      if (map is Map<String, dynamic>) {
+        return AppPreferences.fromJson(map);
+      }
+    } catch (_) {}
+    return const AppPreferences();
+  }
+
+  @override
+  Future<void> savePreferences(AppPreferences prefs) async {
+    await _prefs?.setString(_kPreferences, jsonEncode(prefs.toJson()));
+  }
 }
 
 /// 纯内存存储实现（供单元测试与 Golden 金图测试使用）。
@@ -244,6 +283,8 @@ class MemoryLocalStore implements LocalStore {
   List<SessionSummary> sessions;
   final Map<String, List<ChatMessage>> messages;
   final Map<String, String> drafts = {};
+  Set<String> pinnedSessionIds;
+  AppPreferences preferences;
 
   MemoryLocalStore({
     this.config = const ServerConfig(),
@@ -252,8 +293,12 @@ class MemoryLocalStore implements LocalStore {
     this.lastSessionId,
     List<SessionSummary>? sessions,
     Map<String, List<ChatMessage>>? messages,
+    Set<String>? pinnedSessionIds,
+    AppPreferences? preferences,
   })  : sessions = sessions ?? [],
-        messages = messages ?? {};
+        messages = messages ?? {},
+        pinnedSessionIds = pinnedSessionIds ?? <String>{},
+        preferences = preferences ?? const AppPreferences();
 
   @override
   Future<void> init() async {}
@@ -300,4 +345,19 @@ class MemoryLocalStore implements LocalStore {
 
   @override
   Future<void> saveDraft(String sid, String d) async => drafts[sid] = d;
+
+  @override
+  Future<Set<String>> loadPinnedSessionIds() async =>
+      Set<String>.from(pinnedSessionIds);
+
+  @override
+  Future<void> savePinnedSessionIds(Set<String> ids) async =>
+      pinnedSessionIds = Set<String>.from(ids);
+
+  @override
+  Future<AppPreferences> loadPreferences() async => preferences;
+
+  @override
+  Future<void> savePreferences(AppPreferences prefs) async =>
+      preferences = prefs;
 }
