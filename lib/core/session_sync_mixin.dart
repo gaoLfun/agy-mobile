@@ -247,12 +247,19 @@ mixin _SessionSyncMixin on _AppControllerState {
         title: '新对话',
         cwd: targetCwd,
         updatedAt: now,
+        runStatus: SessionRunStatus.idle,
       );
+      _sendingSessionIds.remove(meta.sessionId);
+      _cancelledSessions.remove(meta.sessionId);
+      _permissionQueue.removeWhere((p) => p.sessionId == meta.sessionId);
       sessions = [
         summary,
         ...sessions.where((s) => s.sessionId != meta.sessionId),
       ];
       activeSessionId = meta.sessionId;
+      if (_drawerExpandInitialized) {
+        _expandedProjectCwds.add(normalizeCwdPath(targetCwd));
+      }
       activeContextTokens = 0;
       activeContextLimit = 1000000;
       _messagesBySession[meta.sessionId] = [];
@@ -555,6 +562,33 @@ mixin _SessionSyncMixin on _AppControllerState {
     _receivedBridgeStatusSnapshot = true;
     remoteRunningSessionIds = Set.unmodifiable(runningIds);
     remoteWaitingApprovalSessionIds = Set.unmodifiable(waitingApprovalIds);
+    final activeRemote = {...runningIds, ...waitingApprovalIds};
+    // 双向对账：清理服务端已结束且本地无发信中的残留 sending 态，防止状态卡死/串台
+    final staleSending = _sendingSessionIds
+        .where(
+          (sid) =>
+              !activeRemote.contains(sid) && !_localPromptInFlight.contains(sid),
+        )
+        .toList();
+    for (final sid in staleSending) {
+      _sendingSessionIds.remove(sid);
+      _finalizeMessageList(_messagesBySession[sid]);
+    }
+    var clearedStaleRun = false;
+    final reconciledSessions = sessions.map((s) {
+      final isStaleActive = s.runStatus == SessionRunStatus.running ||
+          s.runStatus == SessionRunStatus.waitingApproval;
+      if (isStaleActive &&
+          !activeRemote.contains(s.sessionId) &&
+          !_localPromptInFlight.contains(s.sessionId)) {
+        clearedStaleRun = true;
+        return s.copyWith(runStatus: SessionRunStatus.idle);
+      }
+      return s;
+    }).toList();
+    if (clearedStaleRun) {
+      sessions = reconciledSessions;
+    }
     for (final sid in runningIds) {
       if (!_sendingSessionIds.contains(sid)) {
         _turnNotifiedSessions.remove(sid);

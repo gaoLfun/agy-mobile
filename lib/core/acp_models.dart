@@ -315,6 +315,52 @@ class ChatImageAttachment {
       );
 }
 
+/// 聊天上传的文件附件（按 ACP 标准 embeddedContext resource 块发送，支持文本与二进制）。
+class ChatFileAttachment {
+  final String name;
+  final String mimeType;
+  final int sizeBytes;
+  final String? textContent;
+  final String? base64Data;
+
+  const ChatFileAttachment({
+    required this.name,
+    required this.mimeType,
+    required this.sizeBytes,
+    this.textContent,
+    this.base64Data,
+  });
+
+  bool get isText => textContent != null;
+
+  String get sizeLabel {
+    if (sizeBytes >= 1024 * 1024) {
+      return '${(sizeBytes / (1024 * 1024)).toStringAsFixed(1)} MB';
+    }
+    if (sizeBytes >= 1024) {
+      return '${(sizeBytes / 1024).toStringAsFixed(1)} KB';
+    }
+    return '$sizeBytes B';
+  }
+
+  Map<String, dynamic> toJson() => {
+        'name': name,
+        'mimeType': mimeType,
+        'sizeBytes': sizeBytes,
+        if (textContent != null) 'textContent': textContent,
+        if (base64Data != null) 'base64Data': base64Data,
+      };
+
+  factory ChatFileAttachment.fromJson(Map<String, dynamic> j) =>
+      ChatFileAttachment(
+        name: (j['name'] as String?) ?? 'file',
+        mimeType: (j['mimeType'] as String?) ?? 'application/octet-stream',
+        sizeBytes: (j['sizeBytes'] as num?)?.toInt() ?? 0,
+        textContent: j['textContent'] as String?,
+        base64Data: j['base64Data'] as String?,
+      );
+}
+
 class ChatMessage {
   final String id;
   final ChatRole role;
@@ -322,6 +368,7 @@ class ChatMessage {
   final String thinking;
   final List<ToolCallItem> toolCalls;
   final List<ChatImageAttachment> images;
+  final List<ChatFileAttachment> files;
   final DateTime createdAt;
   final bool isStreaming;
 
@@ -332,6 +379,7 @@ class ChatMessage {
     this.thinking = '',
     this.toolCalls = const [],
     this.images = const [],
+    this.files = const [],
     required this.createdAt,
     this.isStreaming = false,
   });
@@ -341,6 +389,7 @@ class ChatMessage {
     String? thinking,
     List<ToolCallItem>? toolCalls,
     List<ChatImageAttachment>? images,
+    List<ChatFileAttachment>? files,
     bool? isStreaming,
   }) {
     return ChatMessage(
@@ -350,6 +399,7 @@ class ChatMessage {
       thinking: thinking ?? this.thinking,
       toolCalls: toolCalls ?? this.toolCalls,
       images: images ?? this.images,
+      files: files ?? this.files,
       createdAt: createdAt,
       isStreaming: isStreaming ?? this.isStreaming,
     );
@@ -359,19 +409,31 @@ class ChatMessage {
     String sessionId,
     int seq, {
     String serverId = 'default',
-  }) =>
-      {
-        'server_id': serverId,
-        'id': id,
-        'session_id': sessionId,
-        'seq': seq,
-        'role': role.name,
-        'text': text,
-        'thinking': thinking,
-        'tool_calls_json': jsonEncode(toolCalls.map((e) => e.toJson()).toList()),
-        'images_json': jsonEncode(images.map((e) => e.toJson()).toList()),
-        'created_at': createdAt.millisecondsSinceEpoch,
-      };
+  }) {
+    // 复用 images_json 存放图片与文件元信息（0 表结构迁移，且不将大文件内容写入 SQLite 防膨胀）
+    final attachments = <Map<String, dynamic>>[
+      ...images.map((e) => e.toJson()),
+      for (final f in files)
+        {
+          'kind': 'file',
+          'name': f.name,
+          'mimeType': f.mimeType,
+          'sizeBytes': f.sizeBytes,
+        },
+    ];
+    return {
+      'server_id': serverId,
+      'id': id,
+      'session_id': sessionId,
+      'seq': seq,
+      'role': role.name,
+      'text': text,
+      'thinking': thinking,
+      'tool_calls_json': jsonEncode(toolCalls.map((e) => e.toJson()).toList()),
+      'images_json': jsonEncode(attachments),
+      'created_at': createdAt.millisecondsSinceEpoch,
+    };
+  }
 
   factory ChatMessage.fromDbMap(Map<String, dynamic> m) {
     final roleStr = (m['role'] as String?) ?? 'assistant';
@@ -390,15 +452,19 @@ class ChatMessage {
             .toList();
       }
     }
-    List<ChatImageAttachment> imgs = const [];
+    final imgs = <ChatImageAttachment>[];
+    final files = <ChatFileAttachment>[];
     final rawImgs = m['images_json'] as String?;
     if (rawImgs != null && rawImgs.isNotEmpty) {
       final decoded = jsonDecode(rawImgs);
       if (decoded is List) {
-        imgs = decoded
-            .whereType<Map<String, dynamic>>()
-            .map(ChatImageAttachment.fromJson)
-            .toList();
+        for (final item in decoded.whereType<Map<String, dynamic>>()) {
+          if (item['kind'] == 'file') {
+            files.add(ChatFileAttachment.fromJson(item));
+          } else {
+            imgs.add(ChatImageAttachment.fromJson(item));
+          }
+        }
       }
     }
     return ChatMessage(
@@ -408,6 +474,7 @@ class ChatMessage {
       thinking: (m['thinking'] as String?) ?? '',
       toolCalls: tools,
       images: imgs,
+      files: files,
       createdAt: DateTime.fromMillisecondsSinceEpoch(
         (m['created_at'] as int?) ?? 0,
       ),

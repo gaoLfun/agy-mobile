@@ -7,6 +7,7 @@ import '../core/app_controller.dart';
 import 'bookmarks_screen.dart';
 import 'usage_stats_screen.dart';
 import 'widgets/drawer_tiles.dart';
+import 'widgets/new_session_sheet.dart';
 import 'widgets/server_profiles_sheet.dart';
 
 class SessionDrawer extends StatefulWidget {
@@ -200,9 +201,14 @@ class _SessionDrawerState extends State<SessionDrawer> {
                   Expanded(
                     child: FilledButton.icon(
                       onPressed: ctrl.isConnected
-                          ? () {
+                          ? () async {
+                              final chosenCwd = await showNewSessionSheet(
+                                context: context,
+                                controller: ctrl,
+                              );
+                              if (chosenCwd == null || !context.mounted) return;
                               Navigator.of(context).pop();
-                              ctrl.createNewSession();
+                              unawaited(ctrl.createNewSession(cwd: chosenCwd));
                             }
                           : null,
                       icon: const Icon(Icons.add_rounded, size: 18),

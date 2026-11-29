@@ -1,11 +1,14 @@
 import Flutter
 import UIKit
+import UniformTypeIdentifiers
 import UserNotifications
 
 @main
-@objc class AppDelegate: FlutterAppDelegate, FlutterImplicitEngineDelegate {
+@objc class AppDelegate: FlutterAppDelegate, FlutterImplicitEngineDelegate, UIDocumentPickerDelegate {
   private var backgroundTaskID: UIBackgroundTaskIdentifier = .invalid
   private var lifecycleObservers: [NSObjectProtocol] = []
+  private var pendingFilePickResult: FlutterResult?
+  private let maxUploadBytes = 10 * 1024 * 1024
 
   private func endBackgroundTaskIfNeeded(_ application: UIApplication) {
     if backgroundTaskID != .invalid {
@@ -67,7 +70,7 @@ import UserNotifications
         name: "com.gaolfun.agymobile/native",
         binaryMessenger: registrar.messenger()
       )
-      channel.setMethodCallHandler { call, result in
+      channel.setMethodCallHandler { [weak self] call, result in
         if call.method == "openUrl",
            let args = call.arguments as? [String: Any],
            let urlStr = args["url"] as? String,
@@ -79,10 +82,84 @@ import UserNotifications
               result(ok)
             }
           }
+        } else if call.method == "pickFile" {
+          DispatchQueue.main.async {
+            self?.presentDocumentPicker(result: result)
+          }
         } else {
           result(false)
         }
       }
+    }
+  }
+
+  private func topViewController() -> UIViewController? {
+    let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+    let keyWindow = scenes.flatMap { $0.windows }.first(where: { $0.isKeyWindow })
+      ?? scenes.flatMap { $0.windows }.first
+    var top = keyWindow?.rootViewController
+    while let presented = top?.presentedViewController {
+      top = presented
+    }
+    return top
+  }
+
+  private func presentDocumentPicker(result: @escaping FlutterResult) {
+    if let prev = pendingFilePickResult {
+      prev(nil)
+      pendingFilePickResult = nil
+    }
+    guard let presenter = topViewController() else {
+      result(FlutterError(code: "NO_VIEW_CONTROLLER", message: "无法打开文件选择器", details: nil))
+      return
+    }
+    pendingFilePickResult = result
+    let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.item], asCopy: true)
+    picker.allowsMultipleSelection = false
+    picker.delegate = self
+    presenter.present(picker, animated: true)
+  }
+
+  func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
+    pendingFilePickResult?(nil)
+    pendingFilePickResult = nil
+  }
+
+  func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+    guard let callback = pendingFilePickResult else { return }
+    pendingFilePickResult = nil
+    guard let url = urls.first else {
+      callback(nil)
+      return
+    }
+    do {
+      let data = try Data(contentsOf: url)
+      if data.count > maxUploadBytes {
+        callback(
+          FlutterError(
+            code: "FILE_TOO_LARGE",
+            message: "文件超过 10MB 限制，请压缩或拆分后再上传",
+            details: nil
+          )
+        )
+        return
+      }
+      let mime = UTType(filenameExtension: url.pathExtension)?.preferredMIMEType
+        ?? "application/octet-stream"
+      callback([
+        "name": url.lastPathComponent,
+        "mimeType": mime,
+        "size": data.count,
+        "base64": data.base64EncodedString(),
+      ])
+    } catch {
+      callback(
+        FlutterError(
+          code: "READ_FAILED",
+          message: "读取文件失败：\(error.localizedDescription)",
+          details: nil
+        )
+      )
     }
   }
 }

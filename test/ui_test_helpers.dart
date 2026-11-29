@@ -45,6 +45,16 @@ class RetryFakeWebSocket implements AcpWebSocket {
     } else if (method == 'session/prompt') {
       sentPrompts.add(params);
       _reply(id, {'stopReason': 'end_turn'});
+    } else if (method == 'bridge/list_dirs') {
+      _reply(id, {
+        'path': '/root/workspace',
+        'parent': '/root',
+        'exists': true,
+        'dirs': [
+          {'name': 'agy-mobile', 'path': '/root/workspace/agy-mobile'},
+          {'name': 'demo-service', 'path': '/root/workspace/demo-service'},
+        ],
+      });
     } else {
       _reply(id, const {});
     }

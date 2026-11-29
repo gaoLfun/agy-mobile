@@ -141,7 +141,7 @@ class AcpClient {
     final res = await sendRequest('initialize', {
       'protocolVersion': 1,
       'clientCapabilities': <String, dynamic>{},
-      'clientInfo': {'name': 'agy-mobile', 'version': '0.8.4'},
+      'clientInfo': {'name': 'agy-mobile', 'version': '0.8.5'},
     });
     return parseInitializeResult(res);
   }
@@ -250,10 +250,20 @@ class AcpClient {
     return BridgeNotifyConfig.fromJson(res);
   }
 
+  Future<ServerDirListing> fetchServerDirs({String? path}) async {
+    final res = await sendRequest(
+      'bridge/list_dirs',
+      {if (path != null && path.trim().isNotEmpty) 'path': path.trim()},
+      timeout: const Duration(seconds: 10),
+    );
+    return ServerDirListing.fromJson(res);
+  }
+
   Future<Map<String, dynamic>> sendPrompt({
     required String sessionId,
     required String text,
     List<ChatImageAttachment> images = const [],
+    List<ChatFileAttachment> files = const [],
   }) async {
     final blocks = <Map<String, dynamic>>[];
     if (text.isNotEmpty) {
@@ -265,6 +275,18 @@ class AcpClient {
         'data': img.base64Data,
         'mimeType': img.mimeType,
       });
+    }
+    for (final file in files) {
+      final safeName = Uri.encodeComponent(file.name);
+      final resource = <String, dynamic>{
+        'uri': 'file:///uploaded/$safeName',
+        'mimeType': file.mimeType,
+        if (file.textContent != null)
+          'text': file.textContent
+        else if (file.base64Data != null)
+          'blob': file.base64Data,
+      };
+      blocks.add({'type': 'resource', 'resource': resource});
     }
     return sendRequest(
       'session/prompt',

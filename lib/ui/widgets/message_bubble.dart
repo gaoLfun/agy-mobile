@@ -157,7 +157,8 @@ class MessageBubble extends StatelessWidget {
         message.text.trim().isEmpty &&
         !hasVisibleThinking &&
         !hasVisibleTools &&
-        message.images.isEmpty) {
+        message.images.isEmpty &&
+        message.files.isEmpty) {
       return const SizedBox.shrink();
     }
     final theme = Theme.of(context);
@@ -293,6 +294,48 @@ class _UserBubble extends StatelessWidget {
                             height: 96,
                             fit: BoxFit.cover,
                           ),
+                        ),
+                      );
+                    }).toList(),
+                  ),
+                  if (message.text.isNotEmpty || message.files.isNotEmpty)
+                    const SizedBox(height: 8),
+                ],
+                if (message.files.isNotEmpty) ...[
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    children: message.files.map((f) {
+                      return Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 5,
+                        ),
+                        decoration: BoxDecoration(
+                          color: Colors.white.withValues(alpha: 0.16),
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              Icons.insert_drive_file_outlined,
+                              size: 14,
+                              color: theme.colorScheme.onPrimary,
+                            ),
+                            const SizedBox(width: 4),
+                            ConstrainedBox(
+                              constraints: const BoxConstraints(maxWidth: 190),
+                              child: Text(
+                                '${f.name} · ${f.sizeLabel}',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: theme.textTheme.labelSmall?.copyWith(
+                                  color: theme.colorScheme.onPrimary,
+                                ),
+                              ),
+                            ),
+                          ],
                         ),
                       );
                     }).toList(),

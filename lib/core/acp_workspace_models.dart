@@ -117,12 +117,14 @@ class QueuedPromptItem {
   final String id;
   final String text;
   final List<ChatImageAttachment> images;
+  final List<ChatFileAttachment> files;
   final DateTime? createdAt;
 
   const QueuedPromptItem({
     required this.id,
     required this.text,
     this.images = const [],
+    this.files = const [],
     this.createdAt,
   });
 }
@@ -315,4 +317,44 @@ class BridgeNotifyConfig {
             ? j['onlyWhenDisconnected'] as bool
             : true,
       );
+}
+
+class ServerDirEntry {
+  final String name;
+  final String path;
+
+  const ServerDirEntry({required this.name, required this.path});
+
+  factory ServerDirEntry.fromJson(Map<String, dynamic> j) => ServerDirEntry(
+        name: (j['name'] as String?) ?? '',
+        path: (j['path'] as String?) ?? '',
+      );
+}
+
+class ServerDirListing {
+  final String path;
+  final String? parent;
+  final bool exists;
+  final List<ServerDirEntry> dirs;
+
+  const ServerDirListing({
+    required this.path,
+    this.parent,
+    this.exists = true,
+    this.dirs = const [],
+  });
+
+  factory ServerDirListing.fromJson(Map<String, dynamic> j) {
+    final raw = (j['dirs'] as List<dynamic>?) ?? const [];
+    final dirs = <ServerDirEntry>[
+      for (final item in raw)
+        if (item is Map<String, dynamic>) ServerDirEntry.fromJson(item),
+    ];
+    return ServerDirListing(
+      path: (j['path'] as String?) ?? '',
+      parent: j['parent'] as String?,
+      exists: j['exists'] is bool ? j['exists'] as bool : true,
+      dirs: List.unmodifiable(dirs),
+    );
+  }
 }

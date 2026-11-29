@@ -75,8 +75,8 @@ mixin _WorkspaceExtrasMixin on _AppControllerState {
 
   bool isPinned(String sid) => pinnedSessionIds.contains(sid);
 
-  /// 左侧抽屉默认仅展开当前活跃会话所属项目（以及存在进行中/待审批会话的项目），
-  /// 避免默认把所有历史项目全部摊开。
+  /// 左侧抽屉默认首次仅展开当前活跃会话所属项目；
+  /// 一旦初始化完成，完全尊重用户手动折叠/展开，不再因存在活跃任务而强行锁死展开。
   bool isProjectGroupExpanded(SessionProjectGroup group) {
     if (!_drawerExpandInitialized && groupedSessions.isNotEmpty) {
       _drawerExpandInitialized = true;
@@ -87,8 +87,7 @@ mixin _WorkspaceExtrasMixin on _AppControllerState {
         _expandedProjectCwds.add(groupedSessions.first.cwd);
       }
     }
-    if (_expandedProjectCwds.contains(group.cwd)) return true;
-    return group.sessions.any((s) => isSessionActiveOrRunning(s.sessionId));
+    return _expandedProjectCwds.contains(group.cwd);
   }
 
   void toggleProjectGroupExpanded(String cwd) {
@@ -268,6 +267,16 @@ mixin _WorkspaceExtrasMixin on _AppControllerState {
     } catch (e) {
       if (_disposed) return;
       _addLog('WARN', '获取服务端提醒配置失败: $e');
+    }
+  }
+
+  Future<ServerDirListing?> listServerDirs({String? path}) async {
+    if (!isConnected) return null;
+    try {
+      return await client.fetchServerDirs(path: path);
+    } catch (e) {
+      _addLog('WARN', '获取服务端目录失败: $e');
+      return null;
     }
   }
 

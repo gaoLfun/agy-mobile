@@ -236,7 +236,15 @@ abstract class _AppControllerState extends ChangeNotifier {
       return SessionRunStatus.running;
     }
     for (final s in sessions) {
-      if (s.sessionId == sid) return s.runStatus;
+      if (s.sessionId == sid) {
+        // 已拿到桥接实时运行快照时，不轻信旧缓存里的 running/waitingApproval，防止状态串台
+        if (_receivedBridgeStatusSnapshot &&
+            (s.runStatus == SessionRunStatus.running ||
+                s.runStatus == SessionRunStatus.waitingApproval)) {
+          return SessionRunStatus.idle;
+        }
+        return s.runStatus;
+      }
     }
     return SessionRunStatus.idle;
   }
@@ -454,9 +462,10 @@ class AppController extends _AppControllerState
   Future<void> sendMessage(
     String rawText, {
     List<ChatImageAttachment> images = const [],
+    List<ChatFileAttachment> files = const [],
   }) async {
     final text = rawText.trim();
-    if (text.isEmpty && images.isEmpty) return;
+    if (text.isEmpty && images.isEmpty && files.isEmpty) return;
 
     if (activeSessionId == null) {
       if (!isConnected) {
@@ -475,6 +484,7 @@ class AppController extends _AppControllerState
           id: 'q-${DateTime.now().millisecondsSinceEpoch}-${_msgSeq++}',
           text: text,
           images: List.unmodifiable(images),
+          files: List.unmodifiable(files),
           createdAt: DateTime.now(),
         ),
       );
@@ -490,7 +500,7 @@ class AppController extends _AppControllerState
     }
 
     _cancelledSessions.remove(sid);
-    await _sendSingleTurn(sid, text, images: images);
+    await _sendSingleTurn(sid, text, images: images, files: files);
     if (!_cancelledSessions.remove(sid)) {
       await _drainSessionQueue(sid);
     }
@@ -504,7 +514,12 @@ class AppController extends _AppControllerState
         (_queuedPromptsBySession[sid]?.isNotEmpty ?? false)) {
       final next = _queuedPromptsBySession[sid]!.removeAt(0);
       _notifySafe();
-      await _sendSingleTurn(sid, next.text, images: next.images);
+      await _sendSingleTurn(
+        sid,
+        next.text,
+        images: next.images,
+        files: next.files,
+      );
     }
   }
 
@@ -512,6 +527,7 @@ class AppController extends _AppControllerState
     String sid,
     String text, {
     List<ChatImageAttachment> images = const [],
+    List<ChatFileAttachment> files = const [],
   }) async {
     final inflight = _resumingCompleters[sid];
     if (inflight != null && !inflight.isCompleted) {
@@ -536,6 +552,7 @@ class AppController extends _AppControllerState
       role: ChatRole.user,
       text: text,
       images: images,
+      files: files,
       createdAt: DateTime.now(),
     );
     list.add(userMsg);
@@ -554,7 +571,12 @@ class AppController extends _AppControllerState
       while (true) {
         _reconnectedDuringSend = false;
         try {
-          await client.sendPrompt(sessionId: sid, text: text, images: images);
+          await client.sendPrompt(
+            sessionId: sid,
+            text: text,
+            images: images,
+            files: files,
+          );
           _recordSyncedUpdatedAt(
             sid,
             overrideMs: DateTime.now().millisecondsSinceEpoch,

@@ -973,4 +973,85 @@ void main() {
     expect(tester.takeException(), isNull);
     ctrl.dispose();
   });
+
+  testWidgets('v0.8.5 新建会话工作空间选择器与原生文件上传胶囊交互回归', (tester) async {
+    await setTestViewport(tester, const Size(390, 844));
+    final fakeWs = RetryFakeWebSocket();
+    final ctrl = AppController(
+      store: MemoryLocalStore(),
+      notifier: NoopLocalNotifier(),
+      connector: (_, {required headers}) async => fakeWs,
+    );
+    ctrl.seedForTest(
+      config: const ServerConfig(
+        name: '主控服务器',
+        scheme: 'ws',
+        host: '100.64.0.1:8795',
+        defaultCwd: '/root/workspace',
+      ),
+      sessions: [
+        SessionSummary(
+          sessionId: 's1',
+          title: '现有项目会话',
+          cwd: '/root/workspace/agy-mobile',
+          updatedAt: DateTime(2026, 11, 29, 15, 0),
+        ),
+      ],
+      activeSessionId: 's1',
+    );
+    await ctrl.connectAndSync();
+    await tester.pumpWidget(AgyMobileApp(controller: ctrl));
+    await tester.pumpAndSettle();
+
+    // 1) 点左抽屉「新建会话」弹出工作空间选择器
+    await tester.tap(find.byTooltip('会话列表'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('新建会话'));
+    await tester.pumpAndSettle();
+    expect(find.text('选择项目 / 工作空间'), findsOneWidget);
+    expect(find.text('agy-mobile (当前)'), findsOneWidget);
+    Navigator.of(tester.element(find.text('选择项目 / 工作空间'))).pop();
+    await tester.pumpAndSettle();
+    // 关闭左抽屉
+    await tester.tapAt(const Offset(360, 400));
+    await tester.pumpAndSettle();
+
+    // 2) 点击附件按钮弹出 3 项选择（相册 / 拍照 / 上传文件），选文件后展示文件胶囊并激活发送按钮
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      const MethodChannel('com.gaolfun.agymobile/native'),
+      (call) async {
+        if (call.method == 'pickFile') {
+          return <String, dynamic>{
+            'name': 'deploy.log',
+            'mimeType': 'text/plain',
+            'size': 15,
+            'base64': 'b2sgZGVwbG95IGxvZw==',
+          };
+        }
+        return null;
+      },
+    );
+    addTearDown(() {
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        const MethodChannel('com.gaolfun.agymobile/native'),
+        null,
+      );
+    });
+
+    await tester.tap(find.byTooltip('附加图片'));
+    await tester.pumpAndSettle();
+    expect(find.text('从相册选取'), findsOneWidget);
+    expect(find.text('拍照上传'), findsOneWidget);
+    expect(find.text('上传文件'), findsOneWidget);
+    await tester.tap(find.text('上传文件'));
+    await tester.pumpAndSettle();
+
+    expect(find.textContaining('deploy.log'), findsOneWidget);
+    final sendBtn = tester.widget<IconButton>(
+      find.widgetWithIcon(IconButton, Icons.arrow_upward_rounded),
+    );
+    expect(sendBtn.onPressed, isNotNull);
+    expect(tester.takeException(), isNull);
+    ctrl.dispose();
+  });
 }

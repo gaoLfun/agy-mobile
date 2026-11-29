@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/services.dart';
+import 'package:image_picker/image_picker.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../core/acp_models.dart';
@@ -34,6 +35,8 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   final ScrollController _scrollCtrl = ScrollController();
   final List<ChatImageAttachment> _pendingImages = [];
   final Map<String, List<ChatImageAttachment>> _pendingImagesBySession = {};
+  final List<ChatFileAttachment> _pendingFiles = [];
+  final Map<String, List<ChatFileAttachment>> _pendingFilesBySession = {};
   final Map<String, GlobalKey> _messageKeys = {};
   String? _loadedDraftSessionId;
   bool _showScrollToBottom = false;
@@ -150,10 +153,18 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       } else {
         _pendingImagesBySession.remove(prevKey);
       }
+      if (_pendingFiles.isNotEmpty) {
+        _pendingFilesBySession[prevKey] =
+            List<ChatFileAttachment>.from(_pendingFiles);
+      } else {
+        _pendingFilesBySession.remove(prevKey);
+      }
     }
     _loadedDraftSessionId = key;
     final restoredImages =
         _pendingImagesBySession[key] ?? const <ChatImageAttachment>[];
+    final restoredFiles =
+        _pendingFilesBySession[key] ?? const <ChatFileAttachment>[];
     final hadSearch = _isSearching || _searchQuery.isNotEmpty;
     if (hadSearch) {
       _searchCtrl.clear();
@@ -164,6 +175,9 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
         _pendingImages
           ..clear()
           ..addAll(restoredImages);
+        _pendingFiles
+          ..clear()
+          ..addAll(restoredFiles);
         _showScrollToBottom = false;
         _isSearching = false;
         _searchQuery = '';
@@ -176,6 +190,9 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       _pendingImages
         ..clear()
         ..addAll(restoredImages);
+      _pendingFiles
+        ..clear()
+        ..addAll(restoredFiles);
       _showScrollToBottom = false;
       _isSearching = false;
       _searchQuery = '';
@@ -227,9 +244,30 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     _scrollToMessage(messages, idx);
   }
 
-  Future<void> _pickImage() async {
-    final source = await showImageSourcePickerSheet(context);
-    if (source == null || !mounted) return;
+  Future<void> _pickAttachment() async {
+    final action = await showAttachmentPickerSheet(context);
+    if (action == null || !mounted) return;
+    if (action == ChatAttachmentAction.file) {
+      try {
+        final file = await pickChatFileAttachment();
+        if (file == null || !mounted) return;
+        setState(() => _pendingFiles.add(file));
+      } on PlatformException catch (e) {
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(e.message ?? '选择文件失败：${e.code}')),
+        );
+      } catch (e) {
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('选择文件失败：$e')),
+        );
+      }
+      return;
+    }
+    final source = action == ChatAttachmentAction.camera
+        ? ImageSource.camera
+        : ImageSource.gallery;
     try {
       final attachment = await pickChatImageAttachment(source: source);
       if (attachment == null || !mounted) return;
@@ -244,16 +282,22 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
 
   Future<void> _send() async {
     final text = _inputCtrl.text.trim();
-    if (text.isEmpty && _pendingImages.isEmpty) return;
+    if (text.isEmpty && _pendingImages.isEmpty && _pendingFiles.isEmpty) return;
     if (widget.controller.preferences.hapticEnabled) {
       HapticFeedback.lightImpact();
     }
     final imgs = List<ChatImageAttachment>.from(_pendingImages);
+    final files = List<ChatFileAttachment>.from(_pendingFiles);
     _inputCtrl.clear();
-    _pendingImagesBySession.remove(_currentSessionKey());
-    setState(() => _pendingImages.clear());
+    final key = _currentSessionKey();
+    _pendingImagesBySession.remove(key);
+    _pendingFilesBySession.remove(key);
+    setState(() {
+      _pendingImages.clear();
+      _pendingFiles.clear();
+    });
     _scrollToLatest();
-    await widget.controller.sendMessage(text, images: imgs);
+    await widget.controller.sendMessage(text, images: imgs, files: files);
   }
 
   void _openSettings() => Navigator.of(context).push(
@@ -648,13 +692,16 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                 inputController: _inputCtrl,
                 inputFocusNode: _inputFocusNode,
                 pendingImages: _pendingImages,
+                pendingFiles: _pendingFiles,
                 onRemoveImage: (i) => setState(() => _pendingImages.removeAt(i)),
-                onPickImage: _pickImage,
+                onRemoveFile: (i) => setState(() => _pendingFiles.removeAt(i)),
+                onPickImage: _pickAttachment,
                 onExpandInput: () => showExpandedComposerSheet(
                   context: context,
                   controller: ctrl,
                   inputController: _inputCtrl,
-                  pendingImageCount: _pendingImages.length,
+                  pendingImageCount:
+                      _pendingImages.length + _pendingFiles.length,
                   onDraftChanged: (v) =>
                       unawaited(ctrl.saveDraftForActive(v)),
                   onSend: _send,

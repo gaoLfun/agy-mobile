@@ -71,6 +71,42 @@ Future<void> handleMarkdownLinkTap(
   }
 }
 
+enum ChatAttachmentAction { gallery, camera, file }
+
+/// 弹出附件选择面板：从相册选取 / 拍照上传 / 上传文件。
+Future<ChatAttachmentAction?> showAttachmentPickerSheet(BuildContext context) {
+  return showModalBottomSheet<ChatAttachmentAction>(
+    context: context,
+    showDragHandle: true,
+    builder: (ctx) => SafeArea(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          ListTile(
+            leading: const Icon(Icons.photo_library_outlined),
+            title: const Text('从相册选取'),
+            subtitle: const Text('选择截图或已有图片附加到对话'),
+            onTap: () => Navigator.of(ctx).pop(ChatAttachmentAction.gallery),
+          ),
+          ListTile(
+            leading: const Icon(Icons.photo_camera_outlined),
+            title: const Text('拍照上传'),
+            subtitle: const Text('使用相机直接拍摄屏幕或文档'),
+            onTap: () => Navigator.of(ctx).pop(ChatAttachmentAction.camera),
+          ),
+          ListTile(
+            leading: const Icon(Icons.upload_file_outlined),
+            title: const Text('上传文件'),
+            subtitle: const Text('从「文件」选择代码、日志、PDF 或文档（≤10MB）'),
+            onTap: () => Navigator.of(ctx).pop(ChatAttachmentAction.file),
+          ),
+          const SizedBox(height: 6),
+        ],
+      ),
+    ),
+  );
+}
+
 /// 弹出图片来源选择面板（相册选取 / 拍照上传）。
 Future<ImageSource?> showImageSourcePickerSheet(BuildContext context) {
   return showModalBottomSheet<ImageSource>(
@@ -96,6 +132,52 @@ Future<ImageSource?> showImageSourcePickerSheet(BuildContext context) {
         ],
       ),
     ),
+  );
+}
+
+const Set<String> _textFileExts = {
+  'txt', 'md', 'markdown', 'json', 'yaml', 'yml', 'toml', 'xml', 'csv', 'tsv',
+  'html', 'htm', 'css', 'scss', 'js', 'mjs', 'cjs', 'ts', 'tsx', 'jsx',
+  'dart', 'py', 'rb', 'go', 'rs', 'java', 'kt', 'swift', 'c', 'h', 'cpp', 'hpp',
+  'sh', 'bash', 'zsh', 'sql', 'ini', 'conf', 'cfg', 'env', 'log', 'diff',
+  'patch', 'dockerfile', 'gitignore', 'gradle', 'properties',
+};
+
+/// 调起原生系统文件选择器并构造 ACP 标准文件附件（文本走 text，二进制走 base64 blob）。
+Future<ChatFileAttachment?> pickChatFileAttachment({
+  Future<Map<dynamic, dynamic>?> Function()? nativePicker,
+}) async {
+  final raw = nativePicker != null
+      ? await nativePicker()
+      : await _nativeChannel.invokeMethod<Map<dynamic, dynamic>>('pickFile');
+  if (raw == null) return null;
+  final name = (raw['name'] as String?)?.trim() ?? 'file';
+  final mimeType =
+      (raw['mimeType'] as String?)?.trim() ?? 'application/octet-stream';
+  final b64 = (raw['base64'] as String?) ?? '';
+  if (b64.isEmpty) return null;
+  final bytes = base64Decode(b64);
+  final sizeBytes = (raw['size'] as num?)?.toInt() ?? bytes.length;
+  final ext = name.contains('.') ? name.split('.').last.toLowerCase() : '';
+  final looksText = mimeType.startsWith('text/') ||
+      mimeType == 'application/json' ||
+      mimeType == 'application/xml' ||
+      _textFileExts.contains(ext);
+
+  String? decodedText;
+  if (looksText && bytes.length <= 2 * 1024 * 1024 && !bytes.contains(0)) {
+    try {
+      decodedText = utf8.decode(bytes);
+    } catch (_) {
+      decodedText = null;
+    }
+  }
+  return ChatFileAttachment(
+    name: name,
+    mimeType: mimeType,
+    sizeBytes: sizeBytes,
+    textContent: decodedText,
+    base64Data: decodedText == null ? b64 : null,
   );
 }
 

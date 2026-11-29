@@ -309,7 +309,9 @@ class QueuedPromptsStrip extends StatelessWidget {
                 final item = items[idx];
                 final label = item.text.trim().isNotEmpty
                     ? item.text.trim()
-                    : '[图片附件 x${item.images.length}]';
+                    : (item.files.isNotEmpty
+                        ? '[文件附件 x${item.files.length}]'
+                        : '[图片附件 x${item.images.length}]');
                 return Row(
                   children: [
                     Text(

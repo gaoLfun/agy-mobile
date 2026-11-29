@@ -4077,4 +4077,210 @@ void main() {
       ctrl.dispose();
     });
   });
+
+  group('v0.8.5 抽屉自由折叠、权威运行态对账与文件上传协议回归', () {
+    test('Item 1 & 3: 有活跃任务的项目允许手动折叠，且桥接快照会清理残留进行中状态', () async {
+      late _FakeWebSocket wsRef;
+      final store = MemoryLocalStore(
+        config: const ServerConfig(host: '127.0.0.1:8795'),
+        lastSessionId: 's-old',
+        sessions: [
+          SessionSummary(
+            sessionId: 's-old',
+            title: '旧会话',
+            cwd: '/root/workspace/demo',
+            updatedAt: DateTime(2026, 11, 29),
+            runStatus: SessionRunStatus.running,
+          ),
+        ],
+      );
+      final ctrl = AppController(
+        store: store,
+        notifier: _FakeLocalNotifier(),
+        connector: (uri, {required headers}) async {
+          wsRef = _FakeWebSocket(
+            onSend: (msg, sock) {
+              final id = msg['id'];
+              final method = msg['method'] as String?;
+              if (method == 'initialize') {
+                sock.emit({
+                  'jsonrpc': '2.0',
+                  'id': id,
+                  'result': {
+                    'agentInfo': {'name': 'Agy', 'version': '1.5.20'},
+                    'agentCapabilities': {
+                      'sessionCapabilities': {'list': {}, 'resume': {}},
+                    },
+                  },
+                });
+              } else if (method == 'session/list') {
+                sock.emit({
+                  'jsonrpc': '2.0',
+                  'id': id,
+                  'result': {
+                    'sessions': [
+                      {
+                        'sessionId': 's-old',
+                        'title': '旧会话',
+                        'cwd': '/root/workspace/demo',
+                        'runStatus': 'running',
+                      },
+                    ],
+                  },
+                });
+              } else if (method == 'session/new') {
+                sock.emit({
+                  'jsonrpc': '2.0',
+                  'id': id,
+                  'result': {'sessionId': 's-brand-new'},
+                });
+              } else if (method == 'bridge/notify_config' ||
+                  method == 'session/resume' ||
+                  method == 'session/load') {
+                sock.emit({'jsonrpc': '2.0', 'id': id, 'result': {}});
+              }
+            },
+          );
+          Future<void>.microtask(() {
+            wsRef.emit({
+              'type': 'connected',
+              'clientId': 'c-status-sync',
+              'runningSessionIds': ['s-old'],
+              'pendingPermissionSessionIds': <String>[],
+            });
+          });
+          return wsRef;
+        },
+      );
+
+      await ctrl.bootstrap();
+      await Future<void>.delayed(const Duration(milliseconds: 40));
+
+      // 1) s-old 正在运行且默认展开，但手动点击折叠必须生效（不再锁死展开）
+      final grp = ctrl.groupedSessions.single;
+      expect(ctrl.sessionStatusOf('s-old'), SessionRunStatus.running);
+      expect(ctrl.isProjectGroupExpanded(grp), isTrue);
+      ctrl.toggleProjectGroupExpanded(grp.cwd);
+      expect(ctrl.isProjectGroupExpanded(grp), isFalse);
+
+      // 2) 服务端发来权威空快照：残留 _sendingSessionIds 与 sessions.runStatus 立即归零
+      wsRef.emit({
+        'type': 'bridge_session_status',
+        'runningSessionIds': <String>[],
+        'pendingPermissionSessionIds': <String>[],
+      });
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(ctrl.sessionStatusOf('s-old'), SessionRunStatus.idle);
+      expect(ctrl.isSessionSending('s-old'), isFalse);
+
+      // 3) 新建会话在指定工作空间创建且状态严格为 idle
+      await ctrl.createNewSession(cwd: '/root/workspace/custom-proj');
+      expect(ctrl.activeSessionId, 's-brand-new');
+      expect(ctrl.activeSession?.cwd, '/root/workspace/custom-proj');
+      expect(ctrl.sessionStatusOf('s-brand-new'), SessionRunStatus.idle);
+      ctrl.dispose();
+    });
+
+    test('Item 4: 文件附件按 ACP resource 块（text/blob）发送并兼容 SQLite 序列化', () async {
+      final sentPrompts = <Map<String, dynamic>>[];
+      final store = MemoryLocalStore(
+        config: const ServerConfig(host: '127.0.0.1:8795'),
+        lastSessionId: 's-file',
+        sessions: [
+          SessionSummary(
+            sessionId: 's-file',
+            title: '文件上传会话',
+            cwd: '/root',
+            updatedAt: DateTime(2026, 11, 29),
+          ),
+        ],
+      );
+      final ctrl = AppController(
+        store: store,
+        notifier: _FakeLocalNotifier(),
+        connector: (uri, {required headers}) async {
+          return _FakeWebSocket(
+            onSend: (msg, sock) {
+              final id = msg['id'];
+              final method = msg['method'] as String?;
+              if (method == 'initialize') {
+                sock.emit({
+                  'jsonrpc': '2.0',
+                  'id': id,
+                  'result': {
+                    'agentInfo': {'name': 'Agy', 'version': '1.5.20'},
+                    'agentCapabilities': {'sessionCapabilities': {'list': {}, 'resume': {}}},
+                  },
+                });
+              } else if (method == 'session/list') {
+                sock.emit({
+                  'jsonrpc': '2.0',
+                  'id': id,
+                  'result': {
+                    'sessions': [
+                      {'sessionId': 's-file', 'title': '文件上传会话', 'cwd': '/root'},
+                    ],
+                  },
+                });
+              } else if (method == 'session/prompt') {
+                sentPrompts.add(msg['params'] as Map<String, dynamic>);
+                sock.emit({
+                  'jsonrpc': '2.0',
+                  'id': id,
+                  'result': {'stopReason': 'end_turn'},
+                });
+              } else if (method == 'bridge/notify_config' ||
+                  method == 'session/resume' ||
+                  method == 'session/load') {
+                sock.emit({'jsonrpc': '2.0', 'id': id, 'result': {}});
+              }
+            },
+          );
+        },
+      );
+
+      await ctrl.bootstrap();
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+
+      const textFile = ChatFileAttachment(
+        name: 'notes.md',
+        mimeType: 'text/markdown',
+        sizeBytes: 12,
+        textContent: '# Hello ACP\n',
+      );
+      const binFile = ChatFileAttachment(
+        name: 'report.pdf',
+        mimeType: 'application/pdf',
+        sizeBytes: 4,
+        base64Data: 'JVBERi0=',
+      );
+
+      await ctrl.sendMessage(
+        '请分析这两个附件',
+        files: const [textFile, binFile],
+      );
+
+      expect(sentPrompts.length, 1);
+      final blocks = sentPrompts.single['prompt'] as List<dynamic>;
+      expect(blocks.length, 3);
+      expect((blocks[0] as Map)['type'], 'text');
+      final resText = (blocks[1] as Map)['resource'] as Map;
+      expect((blocks[1] as Map)['type'], 'resource');
+      expect(resText['text'], '# Hello ACP\n');
+      expect(resText['mimeType'], 'text/markdown');
+      final resBin = (blocks[2] as Map)['resource'] as Map;
+      expect((blocks[2] as Map)['type'], 'resource');
+      expect(resBin['blob'], 'JVBERi0=');
+      expect(resBin['mimeType'], 'application/pdf');
+
+      // DB 往返保留文件元信息且不膨胀存储大正文
+      final userMsg = ctrl.activeMessages.last;
+      final restored = ChatMessage.fromDbMap(userMsg.toDbMap('s-file', 0));
+      expect(restored.files.length, 2);
+      expect(restored.files[0].name, 'notes.md');
+      expect(restored.files[1].name, 'report.pdf');
+      expect(restored.files[1].base64Data, isNull);
+      ctrl.dispose();
+    });
+  });
 }

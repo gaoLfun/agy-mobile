@@ -11,7 +11,9 @@ class ComposerBar extends StatelessWidget {
   final TextEditingController inputController;
   final FocusNode? inputFocusNode;
   final List<ChatImageAttachment> pendingImages;
+  final List<ChatFileAttachment> pendingFiles;
   final ValueChanged<int> onRemoveImage;
+  final ValueChanged<int>? onRemoveFile;
   final VoidCallback onPickImage;
   final VoidCallback? onExpandInput;
   final VoidCallback? onApplyCompact;
@@ -31,7 +33,9 @@ class ComposerBar extends StatelessWidget {
     required this.inputController,
     this.inputFocusNode,
     required this.pendingImages,
+    this.pendingFiles = const [],
     required this.onRemoveImage,
+    this.onRemoveFile,
     required this.onPickImage,
     this.onExpandInput,
     this.onApplyCompact,
@@ -262,6 +266,65 @@ class ComposerBar extends StatelessWidget {
                   ),
                 ),
               ],
+              if (pendingFiles.isNotEmpty) ...[
+                const SizedBox(height: 6),
+                SizedBox(
+                  height: 36,
+                  child: ListView.separated(
+                    scrollDirection: Axis.horizontal,
+                    itemCount: pendingFiles.length,
+                    separatorBuilder: (_, _) => const SizedBox(width: 6),
+                    itemBuilder: (_, idx) {
+                      final f = pendingFiles[idx];
+                      return Container(
+                        padding: const EdgeInsets.fromLTRB(8, 0, 4, 0),
+                        decoration: BoxDecoration(
+                          color: theme.colorScheme.primaryContainer
+                              .withValues(alpha: 0.45),
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(
+                            color: theme.colorScheme.primary
+                                .withValues(alpha: 0.3),
+                            width: 0.7,
+                          ),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              Icons.insert_drive_file_outlined,
+                              size: 15,
+                              color: theme.colorScheme.primary,
+                            ),
+                            const SizedBox(width: 5),
+                            ConstrainedBox(
+                              constraints: const BoxConstraints(maxWidth: 160),
+                              child: Text(
+                                '${f.name} (${f.sizeLabel})',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: theme.textTheme.labelSmall?.copyWith(
+                                  fontWeight: FontWeight.w500,
+                                ),
+                              ),
+                            ),
+                            if (onRemoveFile != null) ...[
+                              const SizedBox(width: 2),
+                              GestureDetector(
+                                onTap: () => onRemoveFile!(idx),
+                                child: const Padding(
+                                  padding: EdgeInsets.all(4),
+                                  child: Icon(Icons.close_rounded, size: 15),
+                                ),
+                              ),
+                            ],
+                          ],
+                        ),
+                      );
+                    },
+                  ),
+                ),
+              ],
               const SizedBox(height: 6),
               Row(
                 crossAxisAlignment: CrossAxisAlignment.end,
@@ -272,7 +335,7 @@ class ComposerBar extends StatelessWidget {
                     child: IconButton(
                       padding: EdgeInsets.zero,
                       tooltip: '附加图片',
-                      icon: const Icon(Icons.image_outlined, size: 21),
+                      icon: const Icon(Icons.attach_file_rounded, size: 21),
                       onPressed: onPickImage,
                     ),
                   ),
@@ -307,7 +370,8 @@ class ComposerBar extends StatelessWidget {
                     valueListenable: inputController,
                     builder: (context, value, _) {
                       final hasContent = value.text.trim().isNotEmpty ||
-                          pendingImages.isNotEmpty;
+                          pendingImages.isNotEmpty ||
+                          pendingFiles.isNotEmpty;
                       if (controller.isSending) {
                         return Row(
                           mainAxisSize: MainAxisSize.min,
