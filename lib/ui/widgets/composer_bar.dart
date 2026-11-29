@@ -4,14 +4,18 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../core/acp_models.dart';
 import '../../core/app_controller.dart';
+import 'expanded_composer_sheet.dart';
 
 /// 聊天底部输入栏与横滑快捷胶囊条。
 class ComposerBar extends StatelessWidget {
   final AppController controller;
   final TextEditingController inputController;
+  final FocusNode? inputFocusNode;
   final List<ChatImageAttachment> pendingImages;
   final ValueChanged<int> onRemoveImage;
   final VoidCallback onPickImage;
+  final VoidCallback? onExpandInput;
+  final VoidCallback? onApplyCompact;
   final VoidCallback onSend;
   final VoidCallback onCancel;
   final VoidCallback onTapModel;
@@ -25,9 +29,12 @@ class ComposerBar extends StatelessWidget {
     super.key,
     required this.controller,
     required this.inputController,
+    this.inputFocusNode,
     required this.pendingImages,
     required this.onRemoveImage,
     required this.onPickImage,
+    this.onExpandInput,
+    this.onApplyCompact,
     required this.onSend,
     required this.onCancel,
     required this.onTapModel,
@@ -38,6 +45,32 @@ class ComposerBar extends StatelessWidget {
     required this.onInputChanged,
   });
 
+  void _confirmCompact(BuildContext context, int pct) {
+    showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('压缩对话上下文'),
+        content: Text(
+          '当前上下文占用约 $pct%（${controller.activeContextTokens} / '
+          '${controller.activeContextLimit} tokens）。\n是否在输入框填入 /compact 命令？',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () {
+              Navigator.of(ctx).pop();
+              onApplyCompact?.call();
+            },
+            child: const Text('填入 /compact'),
+          ),
+        ],
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
@@ -46,6 +79,21 @@ class ComposerBar extends StatelessWidget {
     final thoughtLabel = controller.currentThoughtLevel != null
         ? '深度: ${controller.currentThoughtLabel}'
         : '思考深度';
+    final hasContext = controller.activeContextTokens > 0;
+    final contextRatio = controller.activeContextRatio;
+    final contextPct = (contextRatio * 100).round().clamp(0, 100);
+    final isHighContext = contextRatio >= 0.75;
+    final isCriticalContext = contextRatio >= 0.90;
+    final contextAccent = isCriticalContext
+        ? theme.colorScheme.error
+        : (isHighContext
+            ? (isDark ? const Color(0xFFFBBF24) : const Color(0xFFB45309))
+            : null);
+    final contextBg = isCriticalContext
+        ? theme.colorScheme.errorContainer.withValues(alpha: 0.75)
+        : (isHighContext
+            ? const Color(0xFFF59E0B).withValues(alpha: isDark ? 0.22 : 0.16)
+            : null);
 
     return Container(
       decoration: BoxDecoration(
@@ -64,7 +112,7 @@ class ComposerBar extends StatelessWidget {
             mainAxisSize: MainAxisSize.min,
             children: [
               if (queued.isNotEmpty) ...[
-                _QueuedPromptsStrip(
+                QueuedPromptsStrip(
                   items: queued,
                   onRemove: controller.removeQueuedPrompt,
                 ),
@@ -75,6 +123,16 @@ class ComposerBar extends StatelessWidget {
                 child: ListView(
                   scrollDirection: Axis.horizontal,
                   children: [
+                    if (hasContext) ...[
+                      QuickChip(
+                        icon: Icons.data_usage_rounded,
+                        label: '上下文 $contextPct%',
+                        accentColor: contextAccent,
+                        backgroundColor: contextBg,
+                        onTap: () => _confirmCompact(context, contextPct),
+                      ),
+                      const SizedBox(width: 5),
+                    ],
                     QuickChip(
                       icon: Icons.auto_awesome_outlined,
                       label: controller.currentModelLabel,
@@ -157,19 +215,31 @@ class ComposerBar extends StatelessWidget {
                 crossAxisAlignment: CrossAxisAlignment.end,
                 children: [
                   SizedBox(
-                    width: 40,
+                    width: 36,
                     height: 40,
                     child: IconButton(
                       padding: EdgeInsets.zero,
                       tooltip: '附加图片',
-                      icon: const Icon(Icons.image_outlined, size: 22),
+                      icon: const Icon(Icons.image_outlined, size: 21),
                       onPressed: onPickImage,
                     ),
                   ),
+                  if (onExpandInput != null)
+                    SizedBox(
+                      width: 34,
+                      height: 40,
+                      child: IconButton(
+                        padding: EdgeInsets.zero,
+                        tooltip: '全屏编辑',
+                        icon: const Icon(Icons.open_in_full_rounded, size: 18),
+                        onPressed: onExpandInput,
+                      ),
+                    ),
                   const SizedBox(width: 4),
                   Expanded(
                     child: TextField(
                       controller: inputController,
+                      focusNode: inputFocusNode,
                       minLines: 1,
                       maxLines: 5,
                       textInputAction: TextInputAction.newline,
@@ -247,142 +317,59 @@ class ComposerBar extends StatelessWidget {
   }
 }
 
-class _QueuedPromptsStrip extends StatelessWidget {
-  final List<QueuedPromptItem> items;
-  final ValueChanged<String> onRemove;
-
-  const _QueuedPromptsStrip({
-    required this.items,
-    required this.onRemove,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    return Container(
-      width: double.infinity,
-      padding: const EdgeInsets.fromLTRB(10, 6, 6, 6),
-      decoration: BoxDecoration(
-        color: theme.colorScheme.secondaryContainer.withValues(alpha: 0.45),
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(
-          color: theme.colorScheme.outlineVariant.withValues(alpha: 0.5),
-          width: 0.6,
-        ),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Row(
-            children: [
-              Icon(
-                Icons.schedule_send_outlined,
-                size: 14,
-                color: theme.colorScheme.primary,
-              ),
-              const SizedBox(width: 5),
-              Text(
-                '排队中 (${items.length})',
-                style: theme.textTheme.labelSmall?.copyWith(
-                  fontWeight: FontWeight.w600,
-                  color: theme.colorScheme.primary,
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 4),
-          ConstrainedBox(
-            constraints: const BoxConstraints(maxHeight: 80),
-            child: ListView.separated(
-              shrinkWrap: true,
-              padding: EdgeInsets.zero,
-              itemCount: items.length,
-              separatorBuilder: (_, _) => const SizedBox(height: 2),
-              itemBuilder: (_, idx) {
-                final item = items[idx];
-                final label = item.text.trim().isNotEmpty
-                    ? item.text.trim()
-                    : '[图片附件 x${item.images.length}]';
-                return Row(
-                  children: [
-                    Text(
-                      '${idx + 1}.',
-                      style: theme.textTheme.labelSmall?.copyWith(
-                        color: theme.colorScheme.onSurfaceVariant,
-                      ),
-                    ),
-                    const SizedBox(width: 5),
-                    Expanded(
-                      child: Text(
-                        label,
-                        style: theme.textTheme.bodySmall,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    ),
-                    IconButton(
-                      tooltip: '移除排队消息',
-                      visualDensity: VisualDensity.compact,
-                      constraints: const BoxConstraints(
-                        minWidth: 28,
-                        minHeight: 28,
-                      ),
-                      padding: EdgeInsets.zero,
-                      icon: const Icon(Icons.close_rounded, size: 15),
-                      onPressed: () => onRemove(item.id),
-                    ),
-                  ],
-                );
-              },
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
 class QuickChip extends StatelessWidget {
   final IconData? icon;
   final String label;
+  final Color? accentColor;
+  final Color? backgroundColor;
   final VoidCallback onTap;
 
   const QuickChip({
     super.key,
     this.icon,
     required this.label,
+    this.accentColor,
+    this.backgroundColor,
     required this.onTap,
   });
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final fg = accentColor ?? theme.colorScheme.primary;
+    final bg = backgroundColor ??
+        theme.colorScheme.surfaceContainerHighest.withValues(alpha: 0.65);
+    final borderColor = accentColor != null
+        ? accentColor!.withValues(alpha: 0.55)
+        : theme.colorScheme.outlineVariant.withValues(alpha: 0.5);
     return InkWell(
       borderRadius: BorderRadius.circular(16),
       onTap: onTap,
       child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 9),
+        padding: const EdgeInsets.symmetric(horizontal: 8),
         decoration: BoxDecoration(
-          color: theme.colorScheme.surfaceContainerHighest.withValues(alpha: 0.65),
+          color: bg,
           borderRadius: BorderRadius.circular(16),
           border: Border.all(
-            color: theme.colorScheme.outlineVariant.withValues(alpha: 0.5),
-            width: 0.5,
+            color: borderColor,
+            width: accentColor != null ? 0.9 : 0.5,
           ),
         ),
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
             if (icon != null) ...[
-              Icon(icon, size: 14, color: theme.colorScheme.primary),
+              Icon(icon, size: 14, color: fg),
               const SizedBox(width: 4),
             ],
             ConstrainedBox(
               constraints: const BoxConstraints(maxWidth: 112),
               child: Text(
                 label,
-                style: theme.textTheme.labelSmall,
+                style: theme.textTheme.labelSmall?.copyWith(
+                  color: accentColor,
+                  fontWeight: accentColor != null ? FontWeight.w600 : null,
+                ),
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
               ),

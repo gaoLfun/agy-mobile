@@ -18,11 +18,14 @@ mixin _SessionSyncMixin on _AppControllerState {
   }) async {
     if (list.isEmpty) return;
     sessions = list;
-    unawaited(store.saveSessions(list));
+    unawaited(store.saveSessions(list, serverId: _currentServerId));
     if (activeSessionId == null && sessions.isNotEmpty) {
       activeSessionId = sessions.first.sessionId;
       unawaited(store.saveLastSessionId(activeSessionId));
-      final cached = await store.loadMessages(activeSessionId!);
+      final cached = await store.loadMessages(
+        activeSessionId!,
+        serverId: _currentServerId,
+      );
       if (cached.isNotEmpty) {
         _messagesBySession[activeSessionId!] = cached;
       }
@@ -43,10 +46,15 @@ mixin _SessionSyncMixin on _AppControllerState {
   Future<void> selectSession(String sessionId) async {
     if (activeSessionId == sessionId) return;
     activeSessionId = sessionId;
+    activeContextTokens = 0;
+    activeContextLimit = 1000000;
     unawaited(store.saveLastSessionId(sessionId));
 
     if (!_messagesBySession.containsKey(sessionId)) {
-      final cached = await store.loadMessages(sessionId);
+      final cached = await store.loadMessages(
+        sessionId,
+        serverId: _currentServerId,
+      );
       if (cached.isNotEmpty) {
         _messagesBySession[sessionId] = cached;
       }
@@ -88,6 +96,8 @@ mixin _SessionSyncMixin on _AppControllerState {
         ...sessions.where((s) => s.sessionId != meta.sessionId),
       ];
       activeSessionId = meta.sessionId;
+      activeContextTokens = 0;
+      activeContextLimit = 1000000;
       _messagesBySession[meta.sessionId] = [];
       _materializedSessions.add(meta.sessionId);
       _applyMetadata(meta, targetSessionId: meta.sessionId);
@@ -95,7 +105,7 @@ mixin _SessionSyncMixin on _AppControllerState {
         meta.sessionId,
         overrideMs: now.millisecondsSinceEpoch,
       );
-      unawaited(store.saveSessions(sessions));
+      unawaited(store.saveSessions(sessions, serverId: _currentServerId));
       unawaited(store.saveLastSessionId(meta.sessionId));
       _notifySafe();
     } catch (e) {
@@ -146,7 +156,8 @@ mixin _SessionSyncMixin on _AppControllerState {
       _finalizeMessageList(staged);
       _messagesBySession[sid] = staged;
       _recordSyncedUpdatedAt(sid);
-      unawaited(store.saveMessages(sid, staged));
+      unawaited(store.saveMessages(sid, staged, serverId: _currentServerId));
+      unawaited(_refreshActiveContextUsage(sid));
     } catch (e) {
       _stagingMessages.remove(sid);
       _addLog('WARN', '加载历史失败: $e');
@@ -169,9 +180,9 @@ mixin _SessionSyncMixin on _AppControllerState {
       final meta = await client.resumeSession(sessionId: sid, cwd: _cwdFor(sid));
       _materializedSessions.add(sid);
       _applyMetadata(meta, targetSessionId: sid);
-      _recordSyncedUpdatedAt(sid);
       _addLog('INFO', '已静默附着会话 $sid（0 清屏）');
       _notifySafe();
+      unawaited(_refreshActiveContextUsage(sid));
       return true;
     } on AcpRpcException catch (e) {
       if (e.code == -32601) {

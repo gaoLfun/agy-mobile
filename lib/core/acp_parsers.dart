@@ -33,25 +33,78 @@ String? extractToolDetail(Map<String, dynamic> update) {
   return null;
 }
 
-/// 从 tool_call / tool_call_update 的 content 数组中解析 type == 'diff' 变更项。
+/// 从 tool_call / tool_call_update 的 content 数组中解析 type == 'diff' 变更项，
+/// 无结构化 diff 块时回退解析 rawInput 中的文件编辑参数。
 List<FileDiffItem> extractToolFileDiffs(Map<String, dynamic> update) {
-  final content = update['content'];
-  if (content is! List || content.isEmpty) return const [];
   final diffs = <FileDiffItem>[];
-  for (final item in content) {
-    if (item is! Map<String, dynamic>) continue;
-    if (item['type'] != 'diff') continue;
-    final path = (item['path'] as String?)?.trim() ?? '';
-    final oldText = item['oldText'] as String?;
-    final newText = item['newText'] as String?;
-    if (path.isEmpty && oldText == null && newText == null) continue;
-    diffs.add(FileDiffItem(
-      path: path,
-      oldText: oldText,
-      newText: newText,
-    ));
+  final content = update['content'];
+  if (content is List && content.isNotEmpty) {
+    for (final item in content) {
+      if (item is! Map<String, dynamic>) continue;
+      if (item['type'] != 'diff') continue;
+      final path = (item['path'] as String?)?.trim() ?? '';
+      final oldText = item['oldText'] as String?;
+      final newText = item['newText'] as String?;
+      if (path.isEmpty && oldText == null && newText == null) continue;
+      diffs.add(FileDiffItem(
+        path: path,
+        oldText: oldText,
+        newText: newText,
+      ));
+    }
+  }
+  if (diffs.isNotEmpty) return diffs;
+
+  final rawInput = update['rawInput'];
+  if (rawInput is Map) {
+    final path = _firstNonEmptyString(rawInput, const [
+      'Path',
+      'path',
+      'file_path',
+      'TargetFile',
+    ]);
+    final oldText = _firstStringOrNull(rawInput, const [
+      'Target',
+      'old_string',
+      'oldText',
+      'TargetContent',
+    ]);
+    final newText = _firstStringOrNull(rawInput, const [
+      'Replacement',
+      'new_string',
+      'newText',
+      'ReplacementContent',
+      'Content',
+      'content',
+      'CodeContent',
+    ]);
+    if (oldText != null || newText != null) {
+      diffs.add(FileDiffItem(
+        path: path,
+        oldText: oldText,
+        newText: newText,
+      ));
+    }
   }
   return diffs;
+}
+
+String _firstNonEmptyString(Map raw, List<String> keys) {
+  for (final k in keys) {
+    final v = raw[k];
+    if (v is String && v.trim().isNotEmpty) {
+      return v.trim();
+    }
+  }
+  return '';
+}
+
+String? _firstStringOrNull(Map raw, List<String> keys) {
+  for (final k in keys) {
+    final v = raw[k];
+    if (v is String) return v;
+  }
+  return null;
 }
 
 /// 合并同一工具调用先后推送的文件 Diff（按 path 去重并保留最新内容）。

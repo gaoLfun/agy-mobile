@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../core/acp_models.dart';
 import '../core/app_controller.dart';
+import 'bookmarks_screen.dart';
 import 'session_drawer.dart';
 import 'settings_screen.dart';
 import 'usage_stats_screen.dart';
@@ -12,6 +13,7 @@ import 'widgets/chat_search_bar.dart';
 import 'widgets/chat_status_views.dart';
 import 'widgets/composer_bar.dart';
 import 'widgets/composer_sheets.dart';
+import 'widgets/expanded_composer_sheet.dart';
 import 'widgets/message_bubble.dart';
 import 'widgets/permission_sheet.dart';
 
@@ -27,6 +29,7 @@ class ChatScreen extends StatefulWidget {
 class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   final GlobalKey<ScaffoldState> _scaffoldKey = GlobalKey<ScaffoldState>();
   final TextEditingController _inputCtrl = TextEditingController();
+  final FocusNode _inputFocusNode = FocusNode();
   final TextEditingController _searchCtrl = TextEditingController();
   final ScrollController _scrollCtrl = ScrollController();
   final List<ChatImageAttachment> _pendingImages = [];
@@ -51,6 +54,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     WidgetsBinding.instance.removeObserver(this);
     widget.controller.removeListener(_onControllerChanged);
     _scrollCtrl.dispose();
+    _inputFocusNode.dispose();
     _inputCtrl.dispose();
     _searchCtrl.dispose();
     super.dispose();
@@ -114,27 +118,32 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   Future<void> _send() async {
     final text = _inputCtrl.text.trim();
     if (text.isEmpty && _pendingImages.isEmpty) return;
+    if (widget.controller.preferences.hapticEnabled) {
+      HapticFeedback.lightImpact();
+    }
     final imgs = List<ChatImageAttachment>.from(_pendingImages);
     _inputCtrl.clear();
     setState(() => _pendingImages.clear());
     await widget.controller.sendMessage(text, images: imgs);
   }
 
-  void _openSettings() {
-    Navigator.of(context).push(
-      MaterialPageRoute<void>(
-        builder: (_) => SettingsScreen(controller: widget.controller),
-      ),
-    );
-  }
+  void _openSettings() => Navigator.of(context).push(
+        MaterialPageRoute<void>(
+          builder: (_) => SettingsScreen(controller: widget.controller),
+        ),
+      );
 
-  void _openUsageStats() {
-    Navigator.of(context).push(
-      MaterialPageRoute<void>(
-        builder: (_) => UsageStatsScreen(controller: widget.controller),
-      ),
-    );
-  }
+  void _openUsageStats() => Navigator.of(context).push(
+        MaterialPageRoute<void>(
+          builder: (_) => UsageStatsScreen(controller: widget.controller),
+        ),
+      );
+
+  void _openBookmarks() => Navigator.of(context).push(
+        MaterialPageRoute<void>(
+          builder: (_) => BookmarksScreen(controller: widget.controller),
+        ),
+      );
 
   void _exportMarkdown() {
     final md = widget.controller.exportActiveSessionMarkdown();
@@ -168,26 +177,34 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     _scrollToMessage(messages, matches[nextCursor]);
   }
 
-  void _applySlashCommand(SlashCommandOption cmd) {
-    final prefix = '/${cmd.name} ';
-    _inputCtrl.text = prefix;
-    _inputCtrl.selection = TextSelection.collapsed(offset: prefix.length);
-    unawaited(widget.controller.saveDraftForActive(prefix));
+  void _fillInput(String text, {bool focus = false}) {
+    _inputCtrl.text = text;
+    _inputCtrl.selection = TextSelection.collapsed(offset: text.length);
+    unawaited(widget.controller.saveDraftForActive(text));
+    if (focus) {
+      _inputFocusNode.requestFocus();
+    }
   }
+
+  void _applySlashCommand(SlashCommandOption cmd) =>
+      _fillInput('/${cmd.name} ');
 
   void _insertQuickPrompt(String prompt) {
     final current = _inputCtrl.text;
     final next = current.trim().isEmpty
         ? prompt
         : '${current.trimRight()}\n$prompt';
-    _inputCtrl.text = next;
-    _inputCtrl.selection = TextSelection.collapsed(offset: next.length);
-    unawaited(widget.controller.saveDraftForActive(next));
+    _fillInput(next);
+  }
+
+  void _hapticSelect() {
+    if (widget.controller.preferences.hapticEnabled) {
+      HapticFeedback.selectionClick();
+    }
   }
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
     return ListenableBuilder(
       listenable: widget.controller,
       builder: (context, _) {
@@ -209,60 +226,25 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
             controller: ctrl,
             onOpenSettings: _openSettings,
             onOpenUsageStats: _openUsageStats,
+            onOpenBookmarks: _openBookmarks,
           ),
-          appBar: AppBar(
-            leading: IconButton(
-              tooltip: '会话列表',
-              icon: const Icon(Icons.menu_rounded),
-              onPressed: () => _scaffoldKey.currentState?.openDrawer(),
-            ),
-            titleSpacing: 0,
-            title: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  children: [
-                    Flexible(
-                      child: Text(
-                        ctrl.activeSession?.title ?? 'Agy 助手',
-                        style: theme.textTheme.titleMedium?.copyWith(
-                          fontWeight: FontWeight.w600,
-                        ),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    ),
-                    const SizedBox(width: 6),
-                    MiniConnectionDot(phase: ctrl.phase),
-                  ],
-                ),
-                if (ctrl.activeSession != null)
-                  Text(
-                    ctrl.activeSession!.cwd,
-                    style: theme.textTheme.labelSmall?.copyWith(
-                      color: theme.colorScheme.onSurfaceVariant,
-                    ),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-              ],
-            ),
-            actions: [
-              ChatMoreMenuButton(
-                isConnected: ctrl.isConnected,
-                hasActiveSession: ctrl.activeSessionId != null,
-                hasMessages: messages.isNotEmpty,
-                onNewSession: ctrl.createNewSession,
-                onReload: () => ctrl.reloadSessionHistory(null, true),
-                onSearch: () => setState(() {
-                  _isSearching = true;
-                  _activeMatchCursor = 0;
-                }),
-                onUsageStats: _openUsageStats,
-                onExportMarkdown: _exportMarkdown,
-                onSettings: _openSettings,
-              ),
-            ],
+          appBar: ChatAppBar(
+            activeSession: ctrl.activeSession,
+            phase: ctrl.phase,
+            isConnected: ctrl.isConnected,
+            hasActiveSession: ctrl.activeSessionId != null,
+            hasMessages: messages.isNotEmpty,
+            onOpenDrawer: () => _scaffoldKey.currentState?.openDrawer(),
+            onNewSession: ctrl.createNewSession,
+            onReload: () => ctrl.reloadSessionHistory(null, true),
+            onSearch: () => setState(() {
+              _isSearching = true;
+              _activeMatchCursor = 0;
+            }),
+            onBookmarks: _openBookmarks,
+            onUsageStats: _openUsageStats,
+            onExportMarkdown: _exportMarkdown,
+            onSettings: _openSettings,
           ),
           body: Column(
             children: [
@@ -340,6 +322,21 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                                           message: msg,
                                           isSearchMatch: isMatch,
                                           isActiveSearchMatch: isActive,
+                                          isBookmarked:
+                                              ctrl.isMessageBookmarked(msg.id),
+                                          hapticEnabled:
+                                              ctrl.preferences.hapticEnabled,
+                                          onToggleBookmark: () =>
+                                              unawaited(ctrl.toggleBookmark(msg)),
+                                          onLongPressUser: () =>
+                                              showUserMessageActionsSheet(
+                                            context: context,
+                                            message: msg,
+                                            hapticEnabled:
+                                                ctrl.preferences.hapticEnabled,
+                                            onEditAndResend: (t) =>
+                                                _fillInput(t, focus: true),
+                                          ),
                                         ),
                                       );
                                     },
@@ -369,15 +366,26 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
               if (perm != null)
                 PermissionBanner(
                   request: perm,
+                  hapticEnabled: ctrl.preferences.hapticEnabled,
                   onAnswer: (optId) =>
                       ctrl.answerPermission(perm, optionId: optId),
                 ),
               ComposerBar(
                 controller: ctrl,
                 inputController: _inputCtrl,
+                inputFocusNode: _inputFocusNode,
                 pendingImages: _pendingImages,
                 onRemoveImage: (i) => setState(() => _pendingImages.removeAt(i)),
                 onPickImage: _pickImage,
+                onExpandInput: () => showExpandedComposerSheet(
+                  context: context,
+                  controller: ctrl,
+                  inputController: _inputCtrl,
+                  onDraftChanged: (v) =>
+                      unawaited(ctrl.saveDraftForActive(v)),
+                  onSend: _send,
+                ),
+                onApplyCompact: () => _fillInput('/compact ', focus: true),
                 onSend: _send,
                 onCancel: ctrl.cancelCurrentTurn,
                 onTapModel: () => showSelectOptionSheet(
@@ -385,21 +393,30 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                   title: '选择模型',
                   options: ctrl.availableModels,
                   currentId: ctrl.currentModelId,
-                  onSelected: ctrl.switchModel,
+                  onSelected: (id) {
+                    _hapticSelect();
+                    unawaited(ctrl.switchModel(id));
+                  },
                 ),
                 onTapThought: () => showSelectOptionSheet(
                   context: context,
                   title: '选择思考深度',
                   options: ctrl.availableThoughtLevels,
                   currentId: ctrl.currentThoughtLevel,
-                  onSelected: ctrl.switchThoughtLevel,
+                  onSelected: (id) {
+                    _hapticSelect();
+                    unawaited(ctrl.switchThoughtLevel(id));
+                  },
                 ),
                 onTapMode: () => showSelectOptionSheet(
                   context: context,
                   title: '选择执行模式',
                   options: ctrl.availableModes,
                   currentId: ctrl.currentModeId,
-                  onSelected: ctrl.switchMode,
+                  onSelected: (id) {
+                    _hapticSelect();
+                    unawaited(ctrl.switchMode(id));
+                  },
                 ),
                 onTapAllCommands: () => showSlashCommandsSheet(
                   context: context,

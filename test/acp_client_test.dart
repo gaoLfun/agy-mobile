@@ -3,10 +3,30 @@ import 'dart:convert';
 
 import 'package:agy_mobile/core/acp_client.dart';
 import 'package:agy_mobile/core/acp_models.dart';
+import 'package:agy_mobile/core/acp_parsers.dart';
 import 'package:agy_mobile/core/app_controller.dart';
 import 'package:agy_mobile/core/local_store.dart';
 import 'package:agy_mobile/core/ws_transport.dart';
 import 'package:flutter_test/flutter_test.dart';
+
+class _FakeLocalNotifier implements LocalNotifier {
+  int initCalls = 0;
+  final List<({int id, String title, String body})> shown = [];
+
+  @override
+  Future<void> init() async {
+    initCalls++;
+  }
+
+  @override
+  Future<void> show({
+    required int id,
+    required String title,
+    required String body,
+  }) async {
+    shown.add((id: id, title: title, body: body));
+  }
+}
 
 class _FakeWebSocket implements AcpWebSocket {
   final StreamController<String> _incoming = StreamController<String>();
@@ -1619,6 +1639,636 @@ void main() {
       expect(md, contains('第 1 轮 · 助手'));
       expect(md, contains('读取本地账本'));
       expect(md, contains('已完成统计分析。'));
+      ctrl.dispose();
+    });
+  });
+
+  group('v0.4.0 核心修复与新特性验证', () {
+    test('Bug 1: _reattachSessionSilently 不推进 synced 水位，冷启动 stale 自动走 forceRefresh', () async {
+      final t1 = DateTime.utc(2026, 11, 29, 9, 0);
+      final t2 = DateTime.utc(2026, 11, 29, 9, 10);
+
+      // 1) 无 synced 水位时静默 resume 不得偷推进 syncedUpdatedAt
+      final store1 = MemoryLocalStore(
+        config: const ServerConfig(host: '127.0.0.1:9999'),
+        lastSessionId: 'sess-1',
+        sessions: [
+          SessionSummary(
+            sessionId: 'sess-1',
+            title: '会话1',
+            cwd: '/root',
+            updatedAt: t1,
+          ),
+        ],
+        messages: {
+          'sess-1': [
+            ChatMessage(
+              id: 'm1',
+              role: ChatRole.user,
+              text: '旧消息',
+              createdAt: t1,
+            ),
+          ],
+        },
+      );
+      final ctrl1 = AppController(
+        store: store1,
+        notifier: const NoopLocalNotifier(),
+        connector: (uri, {required headers}) async => _FakeWebSocket(
+          onSend: (msg, ws) {
+            final method = msg['method'] as String?;
+            final id = msg['id'];
+            if (method == 'initialize') {
+              ws.emit({
+                'jsonrpc': '2.0',
+                'id': id,
+                'result': {
+                  'protocolVersion': 1,
+                  'agentInfo': {'name': 'Agy', 'version': '1.5.20'},
+                  'agentCapabilities': {
+                    'loadSession': true,
+                    'sessionCapabilities': {'resume': {}, 'load': {}, 'list': {}},
+                  },
+                },
+              });
+            } else if (method == 'session/list') {
+              ws.emit({
+                'jsonrpc': '2.0',
+                'id': id,
+                'result': {
+                  'sessions': [
+                    {
+                      'sessionId': 'sess-1',
+                      'title': '会话1',
+                      'cwd': '/root',
+                      'updatedAt': t2.toIso8601String(),
+                    },
+                  ],
+                },
+              });
+            } else if (method == 'session/resume') {
+              ws.emit({
+                'jsonrpc': '2.0',
+                'id': id,
+                'result': {'sessionId': 'sess-1'},
+              });
+            }
+          },
+        ),
+      );
+      await ctrl1.bootstrap();
+      await Future<void>.delayed(const Duration(milliseconds: 40));
+      expect((await store1.loadSyncedUpdatedAt())['sess-1'], isNull);
+      ctrl1.dispose();
+
+      // 2) 冷启动检测到 synced(t1) < remote(t2) 时，跳过 resume 直接走 _bridgeRefresh: true 的 session/load
+      final methodsCalled = <String>[];
+      final loadParams = <Map<String, dynamic>>[];
+      final store2 = MemoryLocalStore(
+        config: const ServerConfig(host: '127.0.0.1:9999'),
+        lastSessionId: 'sess-1',
+        syncedUpdatedAt: {'sess-1': t1.millisecondsSinceEpoch},
+        sessions: [
+          SessionSummary(
+            sessionId: 'sess-1',
+            title: '会话1',
+            cwd: '/root',
+            updatedAt: t1,
+          ),
+        ],
+        messages: {
+          'sess-1': [
+            ChatMessage(
+              id: 'm1',
+              role: ChatRole.user,
+              text: '手机旧缓存',
+              createdAt: t1,
+            ),
+          ],
+        },
+      );
+      final ctrl2 = AppController(
+        store: store2,
+        notifier: const NoopLocalNotifier(),
+        connector: (uri, {required headers}) async => _FakeWebSocket(
+          onSend: (msg, ws) {
+            final method = msg['method'] as String?;
+            final id = msg['id'];
+            if (method != null) methodsCalled.add(method);
+            if (method == 'initialize') {
+              ws.emit({
+                'jsonrpc': '2.0',
+                'id': id,
+                'result': {
+                  'protocolVersion': 1,
+                  'agentInfo': {'name': 'Agy', 'version': '1.5.20'},
+                  'agentCapabilities': {
+                    'loadSession': true,
+                    'sessionCapabilities': {'resume': {}, 'load': {}, 'list': {}},
+                  },
+                },
+              });
+            } else if (method == 'session/list') {
+              ws.emit({
+                'jsonrpc': '2.0',
+                'id': id,
+                'result': {
+                  'sessions': [
+                    {
+                      'sessionId': 'sess-1',
+                      'title': '会话1',
+                      'cwd': '/root',
+                      'updatedAt': t2.toIso8601String(),
+                    },
+                  ],
+                },
+              });
+            } else if (method == 'session/load') {
+              loadParams.add((msg['params'] as Map<String, dynamic>?) ?? {});
+              ws.emit({
+                'jsonrpc': '2.0',
+                'method': 'session/update',
+                'params': {
+                  'sessionId': 'sess-1',
+                  'update': {
+                    'sessionUpdate': 'agent_message_chunk',
+                    'content': {'type': 'text', 'text': '冷启动拉取的电脑端新回复'},
+                  },
+                },
+              });
+              ws.emit({
+                'jsonrpc': '2.0',
+                'id': id,
+                'result': {'sessionId': 'sess-1'},
+              });
+            } else if (method == 'session/prompt') {
+              ws.emit({
+                'jsonrpc': '2.0',
+                'id': id,
+                'result': {'stopReason': 'end_turn'},
+              });
+            }
+          },
+        ),
+      );
+
+      await ctrl2.bootstrap();
+      await Future<void>.delayed(const Duration(milliseconds: 40));
+
+      expect(methodsCalled, isNot(contains('session/resume')));
+      expect(methodsCalled, contains('session/load'));
+      expect(loadParams.single['_bridgeRefresh'], isTrue);
+      expect(ctrl2.activeMessages.single.text, '冷启动拉取的电脑端新回复');
+      expect(
+        (await store2.loadSyncedUpdatedAt())['sess-1'],
+        t2.millisecondsSinceEpoch,
+      );
+
+      // 3) session/prompt 完成后同步推进 synced 水位
+      await ctrl2.sendMessage('继续提问');
+      expect(
+        (await store2.loadSyncedUpdatedAt())['sess-1']!,
+        greaterThanOrEqualTo(t2.millisecondsSinceEpoch),
+      );
+      ctrl2.dispose();
+    });
+
+    test('Bug 2: bridge_restarted 清理非加载中会话的 materialized 状态并记日志', () async {
+      late _FakeWebSocket fakeWs;
+      final resumeCalls = <String>[];
+      final reloadGate = Completer<void>();
+
+      final store = MemoryLocalStore(
+        config: const ServerConfig(host: '127.0.0.1:9999'),
+        lastSessionId: 'sess-1',
+        sessions: [
+          SessionSummary(
+            sessionId: 'sess-1',
+            title: '会话1',
+            cwd: '/root',
+            updatedAt: DateTime(2026, 11, 29),
+          ),
+          SessionSummary(
+            sessionId: 'sess-2',
+            title: '会话2',
+            cwd: '/root',
+            updatedAt: DateTime(2026, 11, 29),
+          ),
+        ],
+        messages: {
+          'sess-1': [
+            ChatMessage(
+              id: 'm1',
+              role: ChatRole.user,
+              text: 'hi',
+              createdAt: DateTime(2026, 11, 29),
+            ),
+          ],
+        },
+      );
+
+      final ctrl = AppController(
+        store: store,
+        notifier: const NoopLocalNotifier(),
+        connector: (uri, {required headers}) async {
+          fakeWs = _FakeWebSocket(
+            onSend: (msg, ws) async {
+              final method = msg['method'] as String?;
+              final id = msg['id'];
+              if (method == 'initialize') {
+                ws.emit({
+                  'jsonrpc': '2.0',
+                  'id': id,
+                  'result': {
+                    'protocolVersion': 1,
+                    'agentInfo': {'name': 'Agy', 'version': '1.5.20'},
+                    'agentCapabilities': {
+                      'loadSession': true,
+                      'sessionCapabilities': {'resume': {}, 'load': {}, 'list': {}},
+                    },
+                  },
+                });
+              } else if (method == 'session/list') {
+                ws.emit({
+                  'jsonrpc': '2.0',
+                  'id': id,
+                  'result': {'sessions': []},
+                });
+              } else if (method == 'session/resume') {
+                final sid =
+                    (msg['params'] as Map<String, dynamic>)['sessionId'] as String;
+                resumeCalls.add(sid);
+                ws.emit({
+                  'jsonrpc': '2.0',
+                  'id': id,
+                  'result': {'sessionId': sid},
+                });
+              } else if (method == 'session/load') {
+                await reloadGate.future;
+                ws.emit({
+                  'jsonrpc': '2.0',
+                  'id': id,
+                  'result': {'sessionId': 'sess-2'},
+                });
+              } else if (method == 'session/prompt') {
+                ws.emit({
+                  'jsonrpc': '2.0',
+                  'id': id,
+                  'result': {'stopReason': 'end_turn'},
+                });
+              }
+            },
+          );
+          return fakeWs;
+        },
+      );
+
+      await ctrl.bootstrap();
+      await Future<void>.delayed(const Duration(milliseconds: 40));
+      expect(resumeCalls, ['sess-1']);
+
+      // 启动 sess-2 加载，期间收到 bridge_restarted
+      final pendingReload = ctrl.reloadSessionHistory('sess-2', true);
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+      fakeWs.emit({'type': 'bridge_restarted'});
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+
+      expect(
+        ctrl.logs.any((l) => l.message.contains('bridge_restarted')),
+        isTrue,
+      );
+
+      reloadGate.complete();
+      await pendingReload;
+
+      // sess-1 已被清理 materialized，发送消息前必须重新 session/resume
+      await ctrl.sendMessage('重启后重发');
+      expect(resumeCalls, ['sess-1', 'sess-1']);
+      ctrl.dispose();
+    });
+
+    test('Bug 4: extractToolFileDiffs 解析 rawInput 兜底且不误判只读工具', () {
+      final replaceDiffs = extractToolFileDiffs({
+        'sessionUpdate': 'tool_call',
+        'rawInput': {
+          'Path': 'lib/core/app_controller.dart',
+          'Target': 'oldLine',
+          'Replacement': 'newLine',
+        },
+      });
+      expect(replaceDiffs.length, 1);
+      expect(replaceDiffs.single.path, 'lib/core/app_controller.dart');
+      expect(replaceDiffs.single.oldText, 'oldLine');
+      expect(replaceDiffs.single.newText, 'newLine');
+
+      final snakeDiffs = extractToolFileDiffs({
+        'sessionUpdate': 'tool_call_update',
+        'rawInput': {
+          'file_path': 'lib/main.dart',
+          'old_string': 'a',
+          'new_string': 'b',
+        },
+      });
+      expect(snakeDiffs.single.path, 'lib/main.dart');
+      expect(snakeDiffs.single.oldText, 'a');
+      expect(snakeDiffs.single.newText, 'b');
+
+      final createDiffs = extractToolFileDiffs({
+        'sessionUpdate': 'tool_call',
+        'rawInput': {
+          'path': 'lib/core/local_notifier.dart',
+          'Content': 'class LocalNotifier {}',
+        },
+      });
+      expect(createDiffs.single.path, 'lib/core/local_notifier.dart');
+      expect(createDiffs.single.oldText, isNull);
+      expect(createDiffs.single.newText, 'class LocalNotifier {}');
+
+      // 仅含 path 的只读调用不产生 Diff
+      final readOnly = extractToolFileDiffs({
+        'sessionUpdate': 'tool_call',
+        'rawInput': {'path': 'README.md'},
+      });
+      expect(readOnly, isEmpty);
+    });
+
+    test('Bug 3 + 收藏夹: 按 serverId 隔离本地缓存与书签增删查', () async {
+      final store = MemoryLocalStore(
+        serverProfiles: const [
+          ServerProfile(
+            id: 'default',
+            config: ServerConfig(name: '主机A', host: '127.0.0.1:9991'),
+          ),
+          ServerProfile(
+            id: 'srv-2',
+            config: ServerConfig(name: '主机B', host: '127.0.0.1:9992'),
+          ),
+        ],
+        activeServerId: 'default',
+      );
+      await store.saveSessions(
+        [
+          SessionSummary(
+            sessionId: 's-a',
+            title: 'A 会话',
+            cwd: '/root',
+            updatedAt: DateTime(2026, 11, 29),
+          ),
+        ],
+        serverId: 'default',
+      );
+      await store.saveSessions(
+        [
+          SessionSummary(
+            sessionId: 's-b',
+            title: 'B 会话',
+            cwd: '/srv',
+            updatedAt: DateTime(2026, 11, 29),
+          ),
+        ],
+        serverId: 'srv-2',
+      );
+      await store.saveMessages(
+        's-a',
+        [
+          ChatMessage(
+            id: 'ma',
+            role: ChatRole.assistant,
+            text: 'A 消息',
+            createdAt: DateTime(2026, 11, 29),
+          ),
+        ],
+        serverId: 'default',
+      );
+      await store.saveMessages(
+        's-b',
+        [
+          ChatMessage(
+            id: 'mb',
+            role: ChatRole.assistant,
+            text: 'B 消息',
+            createdAt: DateTime(2026, 11, 29),
+          ),
+        ],
+        serverId: 'srv-2',
+      );
+
+      expect((await store.loadSessions(serverId: 'default')).single.sessionId, 's-a');
+      expect((await store.loadSessions(serverId: 'srv-2')).single.sessionId, 's-b');
+      expect((await store.loadMessages('s-a', serverId: 'srv-2')), isEmpty);
+      expect((await store.loadMessages('s-b', serverId: 'srv-2')).single.text, 'B 消息');
+
+      final ctrl = AppController(
+        store: store,
+        notifier: const NoopLocalNotifier(),
+      );
+      await ctrl.bootstrap();
+
+      ctrl.seedForTest(
+        activeSessionId: 's-a',
+        sessions: await store.loadSessions(serverId: 'default'),
+      );
+      final msg = ChatMessage(
+        id: 'fav-1',
+        role: ChatRole.assistant,
+        text: '值得收藏的结论',
+        createdAt: DateTime(2026, 11, 29),
+      );
+      await ctrl.toggleBookmark(msg);
+      expect(ctrl.isMessageBookmarked('fav-1'), isTrue);
+      expect(ctrl.bookmarks.single.sessionTitle, 'A 会话');
+      expect((await store.loadBookmarks(serverId: 'default')).length, 1);
+      expect((await store.loadBookmarks(serverId: 'srv-2')), isEmpty);
+
+      // 切换服务器后不串台
+      await ctrl.switchServer('srv-2');
+      expect(ctrl.bookmarks, isEmpty);
+      expect(ctrl.isMessageBookmarked('fav-1'), isFalse);
+
+      // 切回 default 仍存在，再移除收藏
+      await ctrl.switchServer('default');
+      expect(ctrl.bookmarks.length, 1);
+      await ctrl.removeBookmark('fav-1');
+      expect(ctrl.bookmarks, isEmpty);
+      expect((await store.loadBookmarks(serverId: 'default')), isEmpty);
+      ctrl.dispose();
+    });
+
+    test('上下文占用率、bridge/notify_config 与双提醒本地通知触发', () async {
+      late _FakeWebSocket fakeWs;
+      final fakeNotifier = _FakeLocalNotifier();
+      var notifyConfig = const BridgeNotifyConfig(
+        enabled: true,
+        minDurationSec: 15,
+        onlyWhenDisconnected: true,
+      );
+
+      final store = MemoryLocalStore(
+        config: const ServerConfig(host: '127.0.0.1:9999'),
+        lastSessionId: 'sess-1',
+        sessions: [
+          SessionSummary(
+            sessionId: 'sess-1',
+            title: '通知测试会话',
+            cwd: '/root',
+            updatedAt: DateTime(2026, 11, 29),
+          ),
+        ],
+      );
+
+      final ctrl = AppController(
+        store: store,
+        notifier: fakeNotifier,
+        connector: (uri, {required headers}) async {
+          fakeWs = _FakeWebSocket(
+            onSend: (msg, ws) {
+              final method = msg['method'] as String?;
+              final id = msg['id'];
+              if (method == 'initialize') {
+                ws.emit({
+                  'jsonrpc': '2.0',
+                  'id': id,
+                  'result': {
+                    'protocolVersion': 1,
+                    'agentInfo': {'name': 'Agy', 'version': '1.5.20'},
+                    'agentCapabilities': {'loadSession': true},
+                  },
+                });
+              } else if (method == 'session/list') {
+                ws.emit({
+                  'jsonrpc': '2.0',
+                  'id': id,
+                  'result': {
+                    'sessions': [
+                      {'sessionId': 'sess-1', 'title': '通知测试会话', 'cwd': '/root'},
+                    ],
+                  },
+                });
+              } else if (method == 'session/load') {
+                ws.emit({
+                  'jsonrpc': '2.0',
+                  'id': id,
+                  'result': {'sessionId': 'sess-1'},
+                });
+              } else if (method == 'bridge/stats') {
+                ws.emit({
+                  'jsonrpc': '2.0',
+                  'id': id,
+                  'result': {
+                    'range': 'session',
+                    'sessionId': 'sess-1',
+                    'totalTurns': 3,
+                    'inputTokens': 5000,
+                    'cacheReadTokens': 175000,
+                    'outputTokens': 1200,
+                    'cacheHitRate': 0.97,
+                    'sessionCount': 1,
+                    'latestContextTokens': 180000,
+                    'contextWindowLimit': 1000000,
+                  },
+                });
+              } else if (method == 'bridge/notify_config') {
+                final params =
+                    (msg['params'] as Map<String, dynamic>?) ?? const {};
+                if (params.isNotEmpty) {
+                  notifyConfig = BridgeNotifyConfig.fromJson(params);
+                }
+                ws.emit({
+                  'jsonrpc': '2.0',
+                  'id': id,
+                  'result': notifyConfig.toJson(),
+                });
+              } else if (method == 'session/prompt') {
+                ws.emit({
+                  'jsonrpc': '2.0',
+                  'method': 'session/update',
+                  'params': {
+                    'sessionId': 'sess-1',
+                    'update': {
+                      'sessionUpdate': 'agent_message_chunk',
+                      'content': {'type': 'text', 'text': '后台任务已完成'},
+                    },
+                  },
+                });
+                ws.emit({
+                  'jsonrpc': '2.0',
+                  'id': id,
+                  'result': {'stopReason': 'end_turn'},
+                });
+              }
+            },
+          );
+          return fakeWs;
+        },
+      );
+
+      await ctrl.bootstrap();
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+
+      expect(fakeNotifier.initCalls, 1);
+      expect(ctrl.activeContextTokens, 180000);
+      expect(ctrl.activeContextLimit, 1000000);
+      expect(ctrl.activeContextRatio, closeTo(0.18, 0.0001));
+
+      // 更新服务端离线提醒配置
+      await ctrl.updateBridgeNotifyConfig(
+        const BridgeNotifyConfig(
+          enabled: true,
+          minDurationSec: 60,
+          onlyWhenDisconnected: false,
+        ),
+      );
+      expect(ctrl.bridgeNotifyConfig.minDurationSec, 60);
+      expect(ctrl.bridgeNotifyConfig.onlyWhenDisconnected, isFalse);
+
+      // 测试按钮直接触发本地通知
+      await ctrl.sendTestLocalNotification();
+      expect(fakeNotifier.shown.length, 1);
+
+      // 前台时不自动弹本地通知
+      await ctrl.sendMessage('前台消息');
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(fakeNotifier.shown.length, 1);
+
+      // 切到后台后：完成回复 + 权限审批均触发本地通知
+      await ctrl.handleLifecycleChanged(false);
+      await ctrl.sendMessage('后台消息');
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(fakeNotifier.shown.length, 2);
+      expect(fakeNotifier.shown.last.title, contains('通知测试会话'));
+
+      fakeWs.emit({
+        'jsonrpc': '2.0',
+        'id': 88,
+        'method': 'session/request_permission',
+        'params': {
+          'sessionId': 'sess-1',
+          'toolCall': {'title': '执行 flutter test'},
+          'options': [
+            {'optionId': 'allow_once', 'name': '允许', 'kind': 'allow_once'},
+          ],
+        },
+      });
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(fakeNotifier.shown.length, 3);
+      expect(fakeNotifier.shown.last.body, '执行 flutter test');
+
+      // 关闭本地横幅开关后不再弹出自动通知
+      await ctrl.updatePreferences(
+        ctrl.preferences.copyWith(localNotificationsEnabled: false, hapticEnabled: false),
+      );
+      expect(ctrl.preferences.hapticEnabled, isFalse);
+      await ctrl.sendMessage('关闭提醒后的消息');
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(fakeNotifier.shown.length, 3);
+
+      // 验证 seedForTest 与 AppPreferences 序列化
+      final roundTripPrefs = AppPreferences.fromJson(ctrl.preferences.toJson());
+      expect(roundTripPrefs.localNotificationsEnabled, isFalse);
+      expect(roundTripPrefs.hapticEnabled, isFalse);
+      ctrl.seedForTest(activeContextTokens: 800000, activeContextLimit: 1000000);
+      expect(ctrl.activeContextRatio, closeTo(0.8, 0.0001));
+
       ctrl.dispose();
     });
   });

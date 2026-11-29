@@ -63,7 +63,10 @@ mixin _ServerProfileMixin on _AppControllerState {
     await store.saveConfig(config);
     await store.saveToken(token);
 
-    sessions = const [];
+    sessions = await store.loadSessions(serverId: _currentServerId);
+    bookmarks = List.unmodifiable(
+      await store.loadBookmarks(serverId: _currentServerId),
+    );
     activeSessionId = null;
     _messagesBySession.clear();
     availableModels = const [];
@@ -77,6 +80,9 @@ mixin _ServerProfileMixin on _AppControllerState {
     _thoughtConfigOptionId = null;
     usageStats = null;
     usageStatsError = null;
+    activeContextTokens = 0;
+    activeContextLimit = 1000000;
+    bridgeNotifyConfig = const BridgeNotifyConfig();
     errorMessage = null;
     phase = ConnectionPhase.disconnected;
     _notifySafe();
@@ -153,10 +159,14 @@ mixin _ServerProfileMixin on _AppControllerState {
     token = '';
     phase = ConnectionPhase.disconnected;
     sessions = const [];
+    bookmarks = const [];
     activeSessionId = null;
     _messagesBySession.clear();
     usageStats = null;
     usageStatsError = null;
+    activeContextTokens = 0;
+    activeContextLimit = 1000000;
+    bridgeNotifyConfig = const BridgeNotifyConfig();
     errorMessage = null;
     await store.saveActiveServerId(null);
     await store.saveConfig(config);
@@ -188,6 +198,14 @@ mixin _ServerProfileMixin on _AppControllerState {
         range: usageRange,
         sessionId: sid,
       );
+      if (usageStats != null &&
+          usageStats!.sessionId == activeSessionId &&
+          activeSessionId != null) {
+        activeContextTokens = usageStats!.latestContextTokens;
+        if (usageStats!.contextWindowLimit > 0) {
+          activeContextLimit = usageStats!.contextWindowLimit;
+        }
+      }
     } catch (e) {
       usageStatsError = '$e';
       _addLog('WARN', '获取用量统计失败: $e');

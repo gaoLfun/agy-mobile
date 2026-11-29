@@ -10,16 +10,76 @@ import 'code_block_builder.dart';
 import 'diff_viewer_sheet.dart';
 import 'tool_call_tile.dart';
 
+/// 长按用户气泡弹出原生快捷操作弹窗：「编辑并重发」「复制原文」。
+void showUserMessageActionsSheet({
+  required BuildContext context,
+  required ChatMessage message,
+  required bool hapticEnabled,
+  required ValueChanged<String> onEditAndResend,
+}) {
+  if (message.text.trim().isEmpty) return;
+  if (hapticEnabled) {
+    HapticFeedback.mediumImpact();
+  }
+  showModalBottomSheet<void>(
+    context: context,
+    showDragHandle: true,
+    builder: (ctx) => SafeArea(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          ListTile(
+            leading: const Icon(Icons.edit_outlined),
+            title: const Text('编辑并重发'),
+            onTap: () {
+              if (hapticEnabled) {
+                HapticFeedback.selectionClick();
+              }
+              Navigator.of(ctx).pop();
+              onEditAndResend(message.text);
+            },
+          ),
+          ListTile(
+            leading: const Icon(Icons.copy_rounded),
+            title: const Text('复制原文'),
+            onTap: () {
+              if (hapticEnabled) {
+                HapticFeedback.selectionClick();
+              }
+              Clipboard.setData(ClipboardData(text: message.text));
+              Navigator.of(ctx).pop();
+              ScaffoldMessenger.of(context).showSnackBar(
+                const SnackBar(
+                  content: Text('已复制原文'),
+                  duration: Duration(seconds: 1),
+                ),
+              );
+            },
+          ),
+        ],
+      ),
+    ),
+  );
+}
+
 class MessageBubble extends StatelessWidget {
   final ChatMessage message;
   final bool isSearchMatch;
   final bool isActiveSearchMatch;
+  final bool isBookmarked;
+  final bool hapticEnabled;
+  final VoidCallback? onToggleBookmark;
+  final VoidCallback? onLongPressUser;
 
   const MessageBubble({
     super.key,
     required this.message,
     this.isSearchMatch = false,
     this.isActiveSearchMatch = false,
+    this.isBookmarked = false,
+    this.hapticEnabled = false,
+    this.onToggleBookmark,
+    this.onLongPressUser,
   });
 
   @override
@@ -58,6 +118,7 @@ class MessageBubble extends StatelessWidget {
         message: message,
         isSearchMatch: isSearchMatch,
         isActiveSearchMatch: isActiveSearchMatch,
+        onLongPress: onLongPressUser,
       );
     }
 
@@ -65,6 +126,9 @@ class MessageBubble extends StatelessWidget {
       message: message,
       isSearchMatch: isSearchMatch,
       isActiveSearchMatch: isActiveSearchMatch,
+      isBookmarked: isBookmarked,
+      hapticEnabled: hapticEnabled,
+      onToggleBookmark: onToggleBookmark,
     );
   }
 }
@@ -73,11 +137,13 @@ class _UserBubble extends StatelessWidget {
   final ChatMessage message;
   final bool isSearchMatch;
   final bool isActiveSearchMatch;
+  final VoidCallback? onLongPress;
 
   const _UserBubble({
     required this.message,
     required this.isSearchMatch,
     required this.isActiveSearchMatch,
+    this.onLongPress,
   });
 
   @override
@@ -95,54 +161,58 @@ class _UserBubble extends StatelessWidget {
       padding: const EdgeInsets.fromLTRB(48, 6, 14, 6),
       child: Align(
         alignment: Alignment.centerRight,
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-          decoration: BoxDecoration(
-            color: theme.colorScheme.primary,
-            border: highlightBorder,
-            borderRadius: const BorderRadius.only(
-              topLeft: Radius.circular(16),
-              topRight: Radius.circular(16),
-              bottomLeft: Radius.circular(16),
-              bottomRight: Radius.circular(4),
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onLongPress: onLongPress,
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+            decoration: BoxDecoration(
+              color: theme.colorScheme.primary,
+              border: highlightBorder,
+              borderRadius: const BorderRadius.only(
+                topLeft: Radius.circular(16),
+                topRight: Radius.circular(16),
+                bottomLeft: Radius.circular(16),
+                bottomRight: Radius.circular(4),
+              ),
             ),
-          ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.end,
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              if (message.images.isNotEmpty) ...[
-                Wrap(
-                  spacing: 6,
-                  runSpacing: 6,
-                  children: message.images.map((img) {
-                    try {
-                      final bytes = base64Decode(img.base64Data);
-                      return ClipRRect(
-                        borderRadius: BorderRadius.circular(8),
-                        child: Image.memory(
-                          bytes,
-                          width: 96,
-                          height: 96,
-                          fit: BoxFit.cover,
-                        ),
-                      );
-                    } catch (_) {
-                      return const Icon(Icons.image, color: Colors.white70);
-                    }
-                  }).toList(),
-                ),
-                if (message.text.isNotEmpty) const SizedBox(height: 8),
-              ],
-              if (message.text.isNotEmpty)
-                SelectableText(
-                  message.text,
-                  style: theme.textTheme.bodyMedium?.copyWith(
-                    color: theme.colorScheme.onPrimary,
-                    height: 1.45,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.end,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (message.images.isNotEmpty) ...[
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    children: message.images.map((img) {
+                      try {
+                        final bytes = base64Decode(img.base64Data);
+                        return ClipRRect(
+                          borderRadius: BorderRadius.circular(8),
+                          child: Image.memory(
+                            bytes,
+                            width: 96,
+                            height: 96,
+                            fit: BoxFit.cover,
+                          ),
+                        );
+                      } catch (_) {
+                        return const Icon(Icons.image, color: Colors.white70);
+                      }
+                    }).toList(),
                   ),
-                ),
-            ],
+                  if (message.text.isNotEmpty) const SizedBox(height: 8),
+                ],
+                if (message.text.isNotEmpty)
+                  Text(
+                    message.text,
+                    style: theme.textTheme.bodyMedium?.copyWith(
+                      color: theme.colorScheme.onPrimary,
+                      height: 1.45,
+                    ),
+                  ),
+              ],
+            ),
           ),
         ),
       ),
@@ -154,11 +224,17 @@ class _AssistantBubble extends StatelessWidget {
   final ChatMessage message;
   final bool isSearchMatch;
   final bool isActiveSearchMatch;
+  final bool isBookmarked;
+  final bool hapticEnabled;
+  final VoidCallback? onToggleBookmark;
 
   const _AssistantBubble({
     required this.message,
     required this.isSearchMatch,
     required this.isActiveSearchMatch,
+    this.isBookmarked = false,
+    this.hapticEnabled = false,
+    this.onToggleBookmark,
   });
 
   @override
@@ -215,7 +291,7 @@ class _AssistantBubble extends StatelessWidget {
                 data: message.text,
                 selectable: true,
                 builders: {
-                  'pre': CodeBlockElementBuilder(),
+                  'pre': CodeBlockElementBuilder(hapticEnabled: hapticEnabled),
                 },
                 styleSheet: MarkdownStyleSheet(
                   p: theme.textTheme.bodyMedium?.copyWith(height: 1.55),
@@ -268,40 +344,78 @@ class _AssistantBubble extends StatelessWidget {
               const SizedBox(height: 8),
               Align(
                 alignment: Alignment.centerRight,
-                child: InkWell(
-                  borderRadius: BorderRadius.circular(8),
-                  onTap: () {
-                    Clipboard.setData(ClipboardData(text: message.text));
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(
-                        content: Text('已复制回复内容'),
-                        duration: Duration(seconds: 1),
-                      ),
-                    );
-                  },
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 8,
-                      vertical: 4,
-                    ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(
-                          Icons.copy_rounded,
-                          size: 14,
-                          color: theme.colorScheme.onSurfaceVariant,
-                        ),
-                        const SizedBox(width: 4),
-                        Text(
-                          '复制',
-                          style: theme.textTheme.labelSmall?.copyWith(
-                            color: theme.colorScheme.onSurfaceVariant,
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (onToggleBookmark != null) ...[
+                      Tooltip(
+                        message: isBookmarked ? '取消收藏' : '收藏回复',
+                        child: InkWell(
+                          borderRadius: BorderRadius.circular(8),
+                          onTap: () {
+                            if (hapticEnabled) {
+                              HapticFeedback.selectionClick();
+                            }
+                            onToggleBookmark!();
+                          },
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 8,
+                              vertical: 4,
+                            ),
+                            child: Icon(
+                              isBookmarked
+                                  ? Icons.star_rounded
+                                  : Icons.star_outline_rounded,
+                              size: 16,
+                              color: isBookmarked
+                                  ? const Color(0xFFF59E0B)
+                                  : theme.colorScheme.onSurfaceVariant,
+                            ),
                           ),
                         ),
-                      ],
+                      ),
+                      const SizedBox(width: 4),
+                    ],
+                    InkWell(
+                      borderRadius: BorderRadius.circular(8),
+                      onTap: () {
+                        if (hapticEnabled) {
+                          HapticFeedback.selectionClick();
+                        }
+                        Clipboard.setData(ClipboardData(text: message.text));
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          const SnackBar(
+                            content: Text('已复制回复内容'),
+                            duration: Duration(seconds: 1),
+                          ),
+                        );
+                      },
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 4,
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              Icons.copy_rounded,
+                              size: 14,
+                              color: theme.colorScheme.onSurfaceVariant,
+                            ),
+                            const SizedBox(width: 4),
+                            Text(
+                              '复制',
+                              style: theme.textTheme.labelSmall?.copyWith(
+                                color: theme.colorScheme.onSurfaceVariant,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
                     ),
-                  ),
+                  ],
                 ),
               ),
             ],

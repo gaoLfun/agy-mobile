@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../core/acp_models.dart';
 import '../core/app_controller.dart';
+import 'bookmarks_screen.dart';
 import 'usage_stats_screen.dart';
 import 'widgets/drawer_tiles.dart';
 import 'widgets/server_profiles_sheet.dart';
@@ -12,12 +13,14 @@ class SessionDrawer extends StatefulWidget {
   final AppController controller;
   final VoidCallback onOpenSettings;
   final VoidCallback? onOpenUsageStats;
+  final VoidCallback? onOpenBookmarks;
 
   const SessionDrawer({
     super.key,
     required this.controller,
     required this.onOpenSettings,
     this.onOpenUsageStats,
+    this.onOpenBookmarks,
   });
 
   @override
@@ -204,11 +207,28 @@ class _SessionDrawerState extends State<SessionDrawer> {
                       ),
                     ),
                   ),
-                  const SizedBox(width: 8),
+                  const SizedBox(width: 6),
                   IconButton.filledTonal(
                     tooltip: '刷新列表',
                     onPressed: ctrl.isConnected ? ctrl.refreshSessions : null,
                     icon: const Icon(Icons.refresh_rounded, size: 20),
+                  ),
+                  const SizedBox(width: 6),
+                  IconButton.filledTonal(
+                    tooltip: '收藏夹',
+                    onPressed: () {
+                      Navigator.of(context).pop();
+                      if (widget.onOpenBookmarks != null) {
+                        widget.onOpenBookmarks!();
+                      } else {
+                        Navigator.of(context).push(
+                          MaterialPageRoute<void>(
+                            builder: (_) => BookmarksScreen(controller: ctrl),
+                          ),
+                        );
+                      }
+                    },
+                    icon: const Icon(Icons.star_outline_rounded, size: 20),
                   ),
                 ],
               ),

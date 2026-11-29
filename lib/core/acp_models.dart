@@ -307,7 +307,13 @@ class ChatMessage {
     );
   }
 
-  Map<String, dynamic> toDbMap(String sessionId, int seq) => {
+  Map<String, dynamic> toDbMap(
+    String sessionId,
+    int seq, {
+    String serverId = 'default',
+  }) =>
+      {
+        'server_id': serverId,
         'id': id,
         'session_id': sessionId,
         'seq': seq,
@@ -450,12 +456,16 @@ class AppPreferences {
   final double textScale;
   final bool groupByProject;
   final List<String> quickPrompts;
+  final bool localNotificationsEnabled;
+  final bool hapticEnabled;
 
   const AppPreferences({
     this.themeMode = 'system',
     this.textScale = 1.0,
     this.groupByProject = true,
     this.quickPrompts = defaultQuickPrompts,
+    this.localNotificationsEnabled = true,
+    this.hapticEnabled = true,
   });
 
   AppPreferences copyWith({
@@ -463,12 +473,17 @@ class AppPreferences {
     double? textScale,
     bool? groupByProject,
     List<String>? quickPrompts,
+    bool? localNotificationsEnabled,
+    bool? hapticEnabled,
   }) {
     return AppPreferences(
       themeMode: themeMode ?? this.themeMode,
       textScale: textScale ?? this.textScale,
       groupByProject: groupByProject ?? this.groupByProject,
       quickPrompts: quickPrompts ?? this.quickPrompts,
+      localNotificationsEnabled:
+          localNotificationsEnabled ?? this.localNotificationsEnabled,
+      hapticEnabled: hapticEnabled ?? this.hapticEnabled,
     );
   }
 
@@ -477,6 +492,8 @@ class AppPreferences {
         'textScale': textScale,
         'groupByProject': groupByProject,
         'quickPrompts': quickPrompts,
+        'localNotificationsEnabled': localNotificationsEnabled,
+        'hapticEnabled': hapticEnabled,
       };
 
   factory AppPreferences.fromJson(Map<String, dynamic> json) {
@@ -498,11 +515,19 @@ class AppPreferences {
                 .where((s) => s.trim().isNotEmpty)
                 .toList()
             : defaultQuickPrompts;
+    final localNotificationsEnabled =
+        json['localNotificationsEnabled'] is bool
+            ? json['localNotificationsEnabled'] as bool
+            : true;
+    final hapticEnabled =
+        json['hapticEnabled'] is bool ? json['hapticEnabled'] as bool : true;
     return AppPreferences(
       themeMode: themeMode,
       textScale: textScale,
       groupByProject: groupByProject,
       quickPrompts: List.unmodifiable(quickPrompts),
+      localNotificationsEnabled: localNotificationsEnabled,
+      hapticEnabled: hapticEnabled,
     );
   }
 }
@@ -564,6 +589,8 @@ class UsageStatsReport {
   final int outputTokens;
   final double cacheHitRate;
   final int sessionCount;
+  final int latestContextTokens;
+  final int contextWindowLimit;
   final List<ModelUsageStat> byModel;
   final DateTime? updatedAt;
 
@@ -576,6 +603,8 @@ class UsageStatsReport {
     required this.outputTokens,
     required this.cacheHitRate,
     required this.sessionCount,
+    this.latestContextTokens = 0,
+    this.contextWindowLimit = 1000000,
     this.byModel = const [],
     this.updatedAt,
   });
@@ -589,6 +618,8 @@ class UsageStatsReport {
         'outputTokens': outputTokens,
         'cacheHitRate': cacheHitRate,
         'sessionCount': sessionCount,
+        'latestContextTokens': latestContextTokens,
+        'contextWindowLimit': contextWindowLimit,
         'byModel': byModel.map((e) => e.toJson()).toList(),
         if (updatedAt != null) 'updatedAt': updatedAt!.toIso8601String(),
       };
@@ -621,8 +652,86 @@ class UsageStatsReport {
       outputTokens: (j['outputTokens'] as num?)?.toInt() ?? 0,
       cacheHitRate: (j['cacheHitRate'] as num?)?.toDouble() ?? 0.0,
       sessionCount: (j['sessionCount'] as num?)?.toInt() ?? 0,
+      latestContextTokens: (j['latestContextTokens'] as num?)?.toInt() ?? 0,
+      contextWindowLimit:
+          (j['contextWindowLimit'] as num?)?.toInt() ?? 1000000,
       byModel: List.unmodifiable(byModel),
       updatedAt: updatedAt,
     );
   }
+}
+
+class BookmarkedMessage {
+  final String id;
+  final String sessionId;
+  final String sessionTitle;
+  final String text;
+  final DateTime savedAt;
+
+  const BookmarkedMessage({
+    required this.id,
+    required this.sessionId,
+    required this.sessionTitle,
+    required this.text,
+    required this.savedAt,
+  });
+
+  Map<String, dynamic> toMap({String? serverId}) => {
+        'id': id,
+        'server_id': ?serverId,
+        'session_id': sessionId,
+        'session_title': sessionTitle,
+        'text': text,
+        'saved_at': savedAt.millisecondsSinceEpoch,
+      };
+
+  factory BookmarkedMessage.fromMap(Map<String, dynamic> m) =>
+      BookmarkedMessage(
+        id: (m['id'] as String?) ?? '',
+        sessionId: (m['session_id'] as String?) ?? '',
+        sessionTitle: (m['session_title'] as String?) ?? '未命名会话',
+        text: (m['text'] as String?) ?? '',
+        savedAt: DateTime.fromMillisecondsSinceEpoch(
+          (m['saved_at'] as int?) ?? 0,
+        ),
+      );
+}
+
+class BridgeNotifyConfig {
+  final bool enabled;
+  final int minDurationSec;
+  final bool onlyWhenDisconnected;
+
+  const BridgeNotifyConfig({
+    this.enabled = true,
+    this.minDurationSec = 15,
+    this.onlyWhenDisconnected = true,
+  });
+
+  BridgeNotifyConfig copyWith({
+    bool? enabled,
+    int? minDurationSec,
+    bool? onlyWhenDisconnected,
+  }) {
+    return BridgeNotifyConfig(
+      enabled: enabled ?? this.enabled,
+      minDurationSec: minDurationSec ?? this.minDurationSec,
+      onlyWhenDisconnected: onlyWhenDisconnected ?? this.onlyWhenDisconnected,
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'enabled': enabled,
+        'minDurationSec': minDurationSec,
+        'onlyWhenDisconnected': onlyWhenDisconnected,
+      };
+
+  factory BridgeNotifyConfig.fromJson(Map<String, dynamic> j) =>
+      BridgeNotifyConfig(
+        enabled: j['enabled'] is bool ? j['enabled'] as bool : true,
+        minDurationSec: (j['minDurationSec'] as num?)?.toInt() ?? 15,
+        onlyWhenDisconnected: j['onlyWhenDisconnected'] is bool
+            ? j['onlyWhenDisconnected'] as bool
+            : true,
+      );
 }

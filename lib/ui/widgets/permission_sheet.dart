@@ -1,3 +1,4 @@
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/acp_models.dart';
@@ -7,11 +8,13 @@ import '../theme.dart';
 class PermissionBanner extends StatelessWidget {
   final PermissionRequestItem request;
   final void Function(String? optionId) onAnswer;
+  final bool hapticEnabled;
 
   const PermissionBanner({
     super.key,
     required this.request,
     required this.onAnswer,
+    this.hapticEnabled = false,
   });
 
   String _localizeOptionName(PermissionOptionItem opt) {
@@ -100,7 +103,12 @@ class PermissionBanner extends StatelessWidget {
               final label = _localizeOptionName(opt);
               return isAllow
                   ? FilledButton.tonal(
-                      onPressed: () => onAnswer(opt.optionId),
+                      onPressed: () {
+                        if (hapticEnabled) {
+                          HapticFeedback.lightImpact();
+                        }
+                        onAnswer(opt.optionId);
+                      },
                       style: FilledButton.styleFrom(
                         minimumSize: const Size(84, 38),
                         padding: const EdgeInsets.symmetric(horizontal: 14),
@@ -108,7 +116,12 @@ class PermissionBanner extends StatelessWidget {
                       child: Text(label),
                     )
                   : OutlinedButton(
-                      onPressed: () => onAnswer(opt.optionId),
+                      onPressed: () {
+                        if (hapticEnabled) {
+                          HapticFeedback.lightImpact();
+                        }
+                        onAnswer(opt.optionId);
+                      },
                       style: OutlinedButton.styleFrom(
                         minimumSize: const Size(76, 38),
                         padding: const EdgeInsets.symmetric(horizontal: 14),

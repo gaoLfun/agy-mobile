@@ -225,6 +225,7 @@ class ChatMoreMenuButton extends StatelessWidget {
   final VoidCallback onNewSession;
   final VoidCallback onReload;
   final VoidCallback onSearch;
+  final VoidCallback? onBookmarks;
   final VoidCallback onUsageStats;
   final VoidCallback onExportMarkdown;
   final VoidCallback onSettings;
@@ -237,6 +238,7 @@ class ChatMoreMenuButton extends StatelessWidget {
     required this.onNewSession,
     required this.onReload,
     required this.onSearch,
+    this.onBookmarks,
     required this.onUsageStats,
     required this.onExportMarkdown,
     required this.onSettings,
@@ -255,6 +257,8 @@ class ChatMoreMenuButton extends StatelessWidget {
             onReload();
           case 'search':
             onSearch();
+          case 'bookmarks':
+            onBookmarks?.call();
           case 'usage':
             onUsageStats();
           case 'export':
@@ -275,6 +279,8 @@ class ChatMoreMenuButton extends StatelessWidget {
           child: const Text('重新加载历史'),
         ),
         const PopupMenuItem(value: 'search', child: Text('搜索对话')),
+        if (onBookmarks != null)
+          const PopupMenuItem(value: 'bookmarks', child: Text('收藏夹')),
         const PopupMenuItem(value: 'usage', child: Text('用量统计')),
         PopupMenuItem(
           value: 'export',
@@ -282,6 +288,100 @@ class ChatMoreMenuButton extends StatelessWidget {
           child: const Text('导出 Markdown'),
         ),
         const PopupMenuItem(value: 'settings', child: Text('连接设置与日志')),
+      ],
+    );
+  }
+}
+
+/// 聊天页顶栏（严格保持左抽屉 + 标题状态 + 更多菜单 3 元素）。
+class ChatAppBar extends StatelessWidget implements PreferredSizeWidget {
+  final SessionSummary? activeSession;
+  final ConnectionPhase phase;
+  final bool isConnected;
+  final bool hasActiveSession;
+  final bool hasMessages;
+  final VoidCallback onOpenDrawer;
+  final VoidCallback onNewSession;
+  final VoidCallback onReload;
+  final VoidCallback onSearch;
+  final VoidCallback onBookmarks;
+  final VoidCallback onUsageStats;
+  final VoidCallback onExportMarkdown;
+  final VoidCallback onSettings;
+
+  const ChatAppBar({
+    super.key,
+    required this.activeSession,
+    required this.phase,
+    required this.isConnected,
+    required this.hasActiveSession,
+    required this.hasMessages,
+    required this.onOpenDrawer,
+    required this.onNewSession,
+    required this.onReload,
+    required this.onSearch,
+    required this.onBookmarks,
+    required this.onUsageStats,
+    required this.onExportMarkdown,
+    required this.onSettings,
+  });
+
+  @override
+  Size get preferredSize => const Size.fromHeight(kToolbarHeight);
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return AppBar(
+      leading: IconButton(
+        tooltip: '会话列表',
+        icon: const Icon(Icons.menu_rounded),
+        onPressed: onOpenDrawer,
+      ),
+      titleSpacing: 0,
+      title: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Flexible(
+                child: Text(
+                  activeSession?.title ?? 'Agy 助手',
+                  style: theme.textTheme.titleMedium?.copyWith(
+                    fontWeight: FontWeight.w600,
+                  ),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+              const SizedBox(width: 6),
+              MiniConnectionDot(phase: phase),
+            ],
+          ),
+          if (activeSession != null)
+            Text(
+              activeSession!.cwd,
+              style: theme.textTheme.labelSmall?.copyWith(
+                color: theme.colorScheme.onSurfaceVariant,
+              ),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            ),
+        ],
+      ),
+      actions: [
+        ChatMoreMenuButton(
+          isConnected: isConnected,
+          hasActiveSession: hasActiveSession,
+          hasMessages: hasMessages,
+          onNewSession: onNewSession,
+          onReload: onReload,
+          onSearch: onSearch,
+          onBookmarks: onBookmarks,
+          onUsageStats: onUsageStats,
+          onExportMarkdown: onExportMarkdown,
+          onSettings: onSettings,
+        ),
       ],
     );
   }

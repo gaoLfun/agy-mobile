@@ -6,6 +6,10 @@ import '../theme.dart';
 
 /// 自定义 Markdown `pre` 代码块构建器：顶部显示语言标签与独立复制按钮，下方支持横向滑动。
 class CodeBlockElementBuilder extends MarkdownElementBuilder {
+  final bool hapticEnabled;
+
+  CodeBlockElementBuilder({this.hapticEnabled = false});
+
   @override
   bool isBlockElement() => true;
 
@@ -27,7 +31,11 @@ class CodeBlockElementBuilder extends MarkdownElementBuilder {
     if (code.endsWith('\n')) {
       code = code.substring(0, code.length - 1);
     }
-    return _CodeBlockCard(language: language, code: code);
+    return _CodeBlockCard(
+      language: language,
+      code: code,
+      hapticEnabled: hapticEnabled,
+    );
   }
 
   String _extractLanguage(dynamic element) {
@@ -52,8 +60,13 @@ class CodeBlockElementBuilder extends MarkdownElementBuilder {
 class _CodeBlockCard extends StatelessWidget {
   final String language;
   final String code;
+  final bool hapticEnabled;
 
-  const _CodeBlockCard({required this.language, required this.code});
+  const _CodeBlockCard({
+    required this.language,
+    required this.code,
+    this.hapticEnabled = false,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -105,6 +118,9 @@ class _CodeBlockCard extends StatelessWidget {
                 InkWell(
                   borderRadius: BorderRadius.circular(6),
                   onTap: () {
+                    if (hapticEnabled) {
+                      HapticFeedback.selectionClick();
+                    }
                     Clipboard.setData(ClipboardData(text: code));
                     ScaffoldMessenger.of(context).showSnackBar(
                       const SnackBar(

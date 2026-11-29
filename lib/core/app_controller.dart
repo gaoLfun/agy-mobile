@@ -5,18 +5,23 @@ import 'package:flutter/foundation.dart';
 import 'acp_client.dart';
 import 'acp_models.dart';
 import 'acp_parsers.dart';
+import 'local_notifier.dart';
 import 'local_store.dart';
 import 'ws_transport.dart';
 
 export 'acp_models.dart'
     show
         AppPreferences,
+        BookmarkedMessage,
+        BridgeNotifyConfig,
         FileDiffItem,
         ModelUsageStat,
         QueuedPromptItem,
         ServerProfile,
         SessionProjectGroup,
         UsageStatsReport;
+export 'local_notifier.dart'
+    show DeviceLocalNotifier, LocalNotifier, NoopLocalNotifier;
 
 part 'session_sync_mixin.dart';
 part 'server_profile_mixin.dart';
@@ -27,6 +32,7 @@ abstract class _AppControllerState extends ChangeNotifier {
   static const int _maxRawTrafficLogs = 300;
 
   final LocalStore store;
+  final LocalNotifier notifier;
   late final AcpClient client;
 
   ServerConfig config = const ServerConfig();
@@ -76,6 +82,10 @@ abstract class _AppControllerState extends ChangeNotifier {
   String usageRange = '7d';
   bool isLoadingUsageStats = false;
   String? usageStatsError;
+  int activeContextTokens = 0;
+  int activeContextLimit = 1000000;
+  List<BookmarkedMessage> bookmarks = const [];
+  BridgeNotifyConfig bridgeNotifyConfig = const BridgeNotifyConfig();
 
   bool isSending = false;
   bool isLoadingHistory = false;
@@ -87,8 +97,18 @@ abstract class _AppControllerState extends ChangeNotifier {
   int _reconnectAttempts = 0;
   DateTime? _lastResumeAt;
   int _msgSeq = 0;
+  int _notifySeq = 100;
 
-  _AppControllerState({required this.store});
+  _AppControllerState({required this.store, required this.notifier});
+
+  String get _currentServerId =>
+      (activeServerId != null && activeServerId!.isNotEmpty)
+          ? activeServerId!
+          : 'default';
+
+  double get activeContextRatio => activeContextLimit > 0
+      ? (activeContextTokens / activeContextLimit).clamp(0.0, 1.0)
+      : 0.0;
 
   bool get isConnected => phase == ConnectionPhase.connected;
 
@@ -127,6 +147,7 @@ abstract class _AppControllerState extends ChangeNotifier {
   }
 
   Future<void> connectAndSync();
+  Future<void> _refreshActiveContextUsage(String sid);
 }
 
 /// 全局应用状态协调器：
@@ -137,14 +158,16 @@ class AppController extends _AppControllerState
     with _SessionSyncMixin, _ServerProfileMixin {
   AppController({
     required super.store,
+    LocalNotifier? notifier,
     AcpWebSocketConnector? connector,
-  }) {
+  }) : super(notifier: notifier ?? DeviceLocalNotifier()) {
     client = AcpClient(
       connector: connector,
       onLog: _addLog,
       onSessionUpdate: _handleSessionUpdate,
       onPermissionRequest: _handlePermissionRequest,
       onBridgeEvent: _handleBridgeEvent,
+      onBridgeRestarted: _handleBridgeRestarted,
       onDisconnected: _handleDisconnected,
       onRawFrame: _handleRawFrame,
     );
@@ -233,6 +256,7 @@ class AppController extends _AppControllerState
 
   Future<void> bootstrap() async {
     await store.init();
+    await notifier.init();
     serverProfiles = List.unmodifiable(await store.loadServerProfiles());
     activeServerId = await store.loadActiveServerId();
     if (serverProfiles.isNotEmpty) {
@@ -261,13 +285,19 @@ class AppController extends _AppControllerState
       await store.loadSyncedUpdatedAt(),
     );
     clientId = await store.getOrCreateClientId();
-    sessions = await store.loadSessions();
+    sessions = await store.loadSessions(serverId: _currentServerId);
+    bookmarks = List.unmodifiable(
+      await store.loadBookmarks(serverId: _currentServerId),
+    );
     pinnedSessionIds = Set.unmodifiable(await store.loadPinnedSessionIds());
     preferences = await store.loadPreferences();
     final lastSid = await store.loadLastSessionId();
     if (lastSid != null && lastSid.isNotEmpty) {
       activeSessionId = lastSid;
-      final cached = await store.loadMessages(lastSid);
+      final cached = await store.loadMessages(
+        lastSid,
+        serverId: _currentServerId,
+      );
       if (cached.isNotEmpty) {
         _messagesBySession[lastSid] = cached;
       }
@@ -302,6 +332,10 @@ class AppController extends _AppControllerState
     List<QueuedPromptItem>? queuedPrompts,
     UsageStatsReport? usageStats,
     List<DiagLogEntry>? rawTrafficLogs,
+    int? activeContextTokens,
+    int? activeContextLimit,
+    List<BookmarkedMessage>? bookmarks,
+    BridgeNotifyConfig? bridgeNotifyConfig,
   }) {
     if (config != null) this.config = config;
     if (phase != null) this.phase = phase;
@@ -350,6 +384,18 @@ class AppController extends _AppControllerState
         ..clear()
         ..addAll(rawTrafficLogs);
     }
+    if (activeContextTokens != null) {
+      this.activeContextTokens = activeContextTokens;
+    }
+    if (activeContextLimit != null) {
+      this.activeContextLimit = activeContextLimit;
+    }
+    if (bookmarks != null) {
+      this.bookmarks = List.unmodifiable(bookmarks);
+    }
+    if (bridgeNotifyConfig != null) {
+      this.bridgeNotifyConfig = bridgeNotifyConfig;
+    }
     _notifySafe();
   }
 
@@ -397,14 +443,17 @@ class AppController extends _AppControllerState
 
       await refreshSessions(allowAutoSync: false);
       if (_disposed) return;
+      unawaited(refreshBridgeNotifyConfig());
       final sid = activeSessionId;
       if (sid != null && sid.isNotEmpty) {
         final hasLocal = _messagesBySession[sid]?.isNotEmpty ?? false;
         final stale = !isSending && _isSessionStale(sid);
-        if (hasLocal && !stale && (initInfo?.canResumeSession ?? true)) {
+        if (stale || !hasLocal) {
+          await reloadSessionHistory(sid, true);
+        } else if (initInfo?.canResumeSession ?? true) {
           await _reattachSessionSilently(sid);
         } else {
-          await reloadSessionHistory(sid, stale);
+          await reloadSessionHistory(sid, true);
         }
       }
     } catch (e) {
@@ -538,15 +587,21 @@ class AppController extends _AppControllerState
     isSending = true;
     errorMessage = null;
     _notifySafe();
-    unawaited(store.saveMessages(sid, list));
+    unawaited(store.saveMessages(sid, list, serverId: _currentServerId));
     unawaited(store.saveDraft(sid, ''));
 
+    var turnSucceeded = false;
     try {
       var retried = false;
       while (true) {
         _reconnectedDuringSend = false;
         try {
           await client.sendPrompt(sessionId: sid, text: text, images: images);
+          _recordSyncedUpdatedAt(
+            sid,
+            overrideMs: DateTime.now().millisecondsSinceEpoch,
+          );
+          turnSucceeded = true;
           break;
         } on AcpRpcException catch (e) {
           if (e.code != -1) {
@@ -562,6 +617,7 @@ class AppController extends _AppControllerState
                 !_materializedSessions.contains(sid)) {
               await _reattachSessionSilently(sid);
             }
+            turnSucceeded = hasReply;
             break;
           }
           if (!retried) {
@@ -589,8 +645,29 @@ class AppController extends _AppControllerState
     } finally {
       _finalizeMessageList(_messagesBySession[sid]);
       isSending = false;
-      unawaited(store.saveMessages(sid, _messagesBySession[sid] ?? const []));
+      unawaited(store.saveMessages(
+        sid,
+        _messagesBySession[sid] ?? const [],
+        serverId: _currentServerId,
+      ));
       _notifySafe();
+      if (turnSucceeded && !_disposed) {
+        unawaited(_refreshActiveContextUsage(sid));
+        if (_inBackground &&
+            preferences.localNotificationsEnabled &&
+            _hasTurnReply(_messagesBySession[sid] ?? const [], userMsg.id)) {
+          final title = activeSession?.title.trim().isNotEmpty == true
+              ? activeSession!.title.trim()
+              : 'Agy';
+          final preview =
+              _lastAssistantPreview(_messagesBySession[sid] ?? const []);
+          unawaited(notifier.show(
+            id: _notifySeq++,
+            title: '$title · 回复已完成',
+            body: preview.isNotEmpty ? preview : '请返回查看最新回复',
+          ));
+        }
+      }
     }
   }
 
@@ -672,6 +749,96 @@ class AppController extends _AppControllerState
     await store.savePreferences(next);
   }
 
+  bool isMessageBookmarked(String msgId) =>
+      bookmarks.any((b) => b.id == msgId);
+
+  Future<void> toggleBookmark(ChatMessage msg) async {
+    if (isMessageBookmarked(msg.id)) {
+      await removeBookmark(msg.id);
+      return;
+    }
+    final sid = activeSessionId ?? '';
+    final rawTitle = activeSession?.title.trim() ?? '';
+    final sessionTitle = rawTitle.isNotEmpty ? rawTitle : '未命名会话';
+    final content = msg.text.isNotEmpty ? msg.text : msg.thinking;
+    final item = BookmarkedMessage(
+      id: msg.id,
+      sessionId: sid,
+      sessionTitle: sessionTitle,
+      text: content,
+      savedAt: DateTime.now(),
+    );
+    bookmarks = List.unmodifiable([item, ...bookmarks]);
+    _notifySafe();
+    await store.saveBookmark(item, serverId: _currentServerId);
+  }
+
+  Future<void> removeBookmark(String bookmarkId) async {
+    final next = bookmarks.where((b) => b.id != bookmarkId).toList();
+    if (next.length == bookmarks.length) return;
+    bookmarks = List.unmodifiable(next);
+    _notifySafe();
+    await store.deleteBookmark(bookmarkId, serverId: _currentServerId);
+  }
+
+  Future<void> refreshBridgeNotifyConfig() async {
+    if (!isConnected) return;
+    try {
+      final cfg = await client.fetchBridgeNotifyConfig();
+      if (_disposed) return;
+      bridgeNotifyConfig = cfg;
+      _notifySafe();
+    } catch (e) {
+      if (_disposed) return;
+      _addLog('WARN', '获取服务端提醒配置失败: $e');
+    }
+  }
+
+  Future<void> updateBridgeNotifyConfig(BridgeNotifyConfig next) async {
+    final prev = bridgeNotifyConfig;
+    bridgeNotifyConfig = next;
+    _notifySafe();
+    if (!isConnected) return;
+    try {
+      final saved = await client.updateBridgeNotifyConfig(next);
+      if (_disposed) return;
+      bridgeNotifyConfig = saved;
+      _notifySafe();
+    } catch (e) {
+      if (_disposed) return;
+      bridgeNotifyConfig = prev;
+      errorMessage = '更新提醒配置失败: $e';
+      _addLog('WARN', '更新服务端提醒配置失败: $e');
+      _notifySafe();
+    }
+  }
+
+  Future<void> sendTestLocalNotification() async {
+    await notifier.init();
+    await notifier.show(
+      id: 9001,
+      title: 'Agy 本地提醒测试',
+      body: '回复完成或需要权限审批时，将通过系统横幅提醒您。',
+    );
+  }
+
+  @override
+  Future<void> _refreshActiveContextUsage(String sid) async {
+    if (!isConnected || _disposed || sid.isEmpty) return;
+    try {
+      final report = await client.fetchUsageStats(
+        range: 'session',
+        sessionId: sid,
+      );
+      if (_disposed || activeSessionId != sid) return;
+      activeContextTokens = report.latestContextTokens;
+      if (report.contextWindowLimit > 0) {
+        activeContextLimit = report.contextWindowLimit;
+      }
+      _notifySafe();
+    } catch (_) {}
+  }
+
   void answerPermission(PermissionRequestItem req, {String? optionId}) {
     _permissionQueue.removeWhere((p) => p.rpcId == req.rpcId);
     client.respondPermission(
@@ -702,6 +869,13 @@ class AppController extends _AppControllerState
   void _handlePermissionRequest(PermissionRequestItem req) {
     _permissionQueue.add(req);
     _notifySafe();
+    if (_inBackground && preferences.localNotificationsEnabled) {
+      unawaited(notifier.show(
+        id: _notifySeq++,
+        title: '需要权限审批',
+        body: req.title.isNotEmpty ? req.title : '请返回应用确认操作权限',
+      ));
+    }
   }
 
   void _handleBridgeEvent(bool isReconnect, String cid) {
@@ -709,6 +883,29 @@ class AppController extends _AppControllerState
     if (isReconnect && isSending) {
       _reconnectedDuringSend = true;
     }
+  }
+
+  void _handleBridgeRestarted() {
+    final inFlight = _reloadInFlight.keys.toSet();
+    _materializedSessions.removeWhere((sid) => !inFlight.contains(sid));
+    _addLog('WARN', '收到 bridge_restarted，已清理非加载中会话的 materialized 状态');
+    _notifySafe();
+  }
+
+  String _lastAssistantPreview(List<ChatMessage> list) {
+    for (var i = list.length - 1; i >= 0; i--) {
+      final m = list[i];
+      if (m.role == ChatRole.assistant) {
+        final single = m.text.replaceAll(RegExp(r'\s+'), ' ').trim();
+        if (single.isNotEmpty) {
+          return single.length > 80 ? '${single.substring(0, 80)}…' : single;
+        }
+        if (m.toolCalls.isNotEmpty) {
+          return '已完成：${m.toolCalls.last.title}';
+        }
+      }
+    }
+    return '';
   }
 
   void _handleDisconnected(String reason) {

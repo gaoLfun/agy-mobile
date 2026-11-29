@@ -19,10 +19,26 @@ abstract class LocalStore {
   Future<String> getOrCreateClientId();
   Future<String?> loadLastSessionId();
   Future<void> saveLastSessionId(String? sessionId);
-  Future<List<SessionSummary>> loadSessions();
-  Future<void> saveSessions(List<SessionSummary> sessions);
-  Future<List<ChatMessage>> loadMessages(String sessionId);
-  Future<void> saveMessages(String sessionId, List<ChatMessage> messages);
+  Future<List<SessionSummary>> loadSessions({String serverId = 'default'});
+  Future<void> saveSessions(
+    List<SessionSummary> sessions, {
+    String serverId = 'default',
+  });
+  Future<List<ChatMessage>> loadMessages(
+    String sessionId, {
+    String serverId = 'default',
+  });
+  Future<void> saveMessages(
+    String sessionId,
+    List<ChatMessage> messages, {
+    String serverId = 'default',
+  });
+  Future<List<BookmarkedMessage>> loadBookmarks({String serverId = 'default'});
+  Future<void> saveBookmark(
+    BookmarkedMessage bookmark, {
+    String serverId = 'default',
+  });
+  Future<void> deleteBookmark(String id, {String serverId = 'default'});
   Future<String> loadDraft(String sessionId);
   Future<void> saveDraft(String sessionId, String draft);
   Future<Set<String>> loadPinnedSessionIds();
@@ -58,11 +74,17 @@ class DeviceLocalStore implements LocalStore {
   SharedPreferences? _prefs;
   Database? _db;
 
-  // Web 联调回退内存缓存
-  final Map<String, List<ChatMessage>> _memMessages = {};
-  List<SessionSummary> _memSessions = const [];
+  // Web 联调回退内存缓存（按 serverId 隔离）
+  final Map<String, Map<String, List<ChatMessage>>> _memMessagesByServer = {};
+  final Map<String, List<SessionSummary>> _memSessionsByServer = {};
+  final Map<String, List<BookmarkedMessage>> _memBookmarksByServer = {};
   String _memWebToken = '';
   final Map<String, String> _memServerTokens = {};
+
+  String _normServerId(String serverId) {
+    final trimmed = serverId.trim();
+    return trimmed.isEmpty ? 'default' : trimmed;
+  }
 
   @override
   Future<void> init() async {
@@ -72,36 +94,112 @@ class DeviceLocalStore implements LocalStore {
       final dbPath = p.join(dbDir, 'agy_mobile_cache.db');
       _db = await openDatabase(
         dbPath,
-        version: 1,
+        version: 2,
         onCreate: (db, _) async {
-          await db.execute('''
-            CREATE TABLE sessions (
-              session_id TEXT PRIMARY KEY,
-              title TEXT NOT NULL,
-              cwd TEXT NOT NULL,
-              updated_at INTEGER NOT NULL
-            )
-          ''');
-          await db.execute('''
-            CREATE TABLE messages (
-              id TEXT NOT NULL,
-              session_id TEXT NOT NULL,
-              seq INTEGER NOT NULL,
-              role TEXT NOT NULL,
-              text TEXT NOT NULL,
-              thinking TEXT NOT NULL,
-              tool_calls_json TEXT NOT NULL,
-              images_json TEXT NOT NULL,
-              created_at INTEGER NOT NULL,
-              PRIMARY KEY (session_id, seq)
-            )
-          ''');
-          await db.execute(
-            'CREATE INDEX idx_messages_session ON messages (session_id, seq)',
-          );
+          await _createV2Schema(db);
+        },
+        onUpgrade: (db, oldVersion, newVersion) async {
+          if (oldVersion < 2) {
+            await db.execute('''
+              CREATE TABLE sessions_v2 (
+                server_id TEXT NOT NULL DEFAULT 'default',
+                session_id TEXT NOT NULL,
+                title TEXT NOT NULL,
+                cwd TEXT NOT NULL,
+                updated_at INTEGER NOT NULL,
+                PRIMARY KEY (server_id, session_id)
+              )
+            ''');
+            await db.execute('''
+              INSERT INTO sessions_v2 (server_id, session_id, title, cwd, updated_at)
+              SELECT 'default', session_id, title, cwd, updated_at FROM sessions
+            ''');
+            await db.execute('DROP TABLE sessions');
+            await db.execute('ALTER TABLE sessions_v2 RENAME TO sessions');
+
+            await db.execute('''
+              CREATE TABLE messages_v2 (
+                server_id TEXT NOT NULL DEFAULT 'default',
+                id TEXT NOT NULL,
+                session_id TEXT NOT NULL,
+                seq INTEGER NOT NULL,
+                role TEXT NOT NULL,
+                text TEXT NOT NULL,
+                thinking TEXT NOT NULL,
+                tool_calls_json TEXT NOT NULL,
+                images_json TEXT NOT NULL,
+                created_at INTEGER NOT NULL,
+                PRIMARY KEY (server_id, session_id, seq)
+              )
+            ''');
+            await db.execute('''
+              INSERT INTO messages_v2 (
+                server_id, id, session_id, seq, role, text, thinking,
+                tool_calls_json, images_json, created_at
+              )
+              SELECT
+                'default', id, session_id, seq, role, text, thinking,
+                tool_calls_json, images_json, created_at
+              FROM messages
+            ''');
+            await db.execute('DROP TABLE messages');
+            await db.execute('ALTER TABLE messages_v2 RENAME TO messages');
+            await db.execute(
+              'CREATE INDEX IF NOT EXISTS idx_messages_session ON messages (server_id, session_id, seq)',
+            );
+            await _createBookmarksTable(db);
+          }
         },
       );
     }
+  }
+
+  Future<void> _createV2Schema(Database db) async {
+    await db.execute('''
+      CREATE TABLE sessions (
+        server_id TEXT NOT NULL DEFAULT 'default',
+        session_id TEXT NOT NULL,
+        title TEXT NOT NULL,
+        cwd TEXT NOT NULL,
+        updated_at INTEGER NOT NULL,
+        PRIMARY KEY (server_id, session_id)
+      )
+    ''');
+    await db.execute('''
+      CREATE TABLE messages (
+        server_id TEXT NOT NULL DEFAULT 'default',
+        id TEXT NOT NULL,
+        session_id TEXT NOT NULL,
+        seq INTEGER NOT NULL,
+        role TEXT NOT NULL,
+        text TEXT NOT NULL,
+        thinking TEXT NOT NULL,
+        tool_calls_json TEXT NOT NULL,
+        images_json TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        PRIMARY KEY (server_id, session_id, seq)
+      )
+    ''');
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_messages_session ON messages (server_id, session_id, seq)',
+    );
+    await _createBookmarksTable(db);
+  }
+
+  Future<void> _createBookmarksTable(Database db) async {
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS bookmarks (
+        id TEXT PRIMARY KEY,
+        server_id TEXT NOT NULL,
+        session_id TEXT NOT NULL,
+        session_title TEXT NOT NULL,
+        text TEXT NOT NULL,
+        saved_at INTEGER NOT NULL
+      )
+    ''');
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_bookmarks_server_saved ON bookmarks (server_id, saved_at DESC)',
+    );
   }
 
   @override
@@ -173,26 +271,40 @@ class DeviceLocalStore implements LocalStore {
   }
 
   @override
-  Future<List<SessionSummary>> loadSessions() async {
+  Future<List<SessionSummary>> loadSessions({
+    String serverId = 'default',
+  }) async {
+    final sid = _normServerId(serverId);
     final db = _db;
-    if (db == null) return List<SessionSummary>.from(_memSessions);
-    final rows = await db.query('sessions', orderBy: 'updated_at DESC');
+    if (db == null) {
+      return List<SessionSummary>.from(_memSessionsByServer[sid] ?? const []);
+    }
+    final rows = await db.query(
+      'sessions',
+      where: 'server_id = ?',
+      whereArgs: [sid],
+      orderBy: 'updated_at DESC',
+    );
     return rows.map(SessionSummary.fromMap).toList();
   }
 
   @override
-  Future<void> saveSessions(List<SessionSummary> sessions) async {
+  Future<void> saveSessions(
+    List<SessionSummary> sessions, {
+    String serverId = 'default',
+  }) async {
+    final sid = _normServerId(serverId);
     final db = _db;
     if (db == null) {
-      _memSessions = List<SessionSummary>.from(sessions);
+      _memSessionsByServer[sid] = List<SessionSummary>.from(sessions);
       return;
     }
     await db.transaction((txn) async {
-      await txn.delete('sessions');
+      await txn.delete('sessions', where: 'server_id = ?', whereArgs: [sid]);
       for (final s in sessions) {
         await txn.insert(
           'sessions',
-          s.toMap(),
+          {...s.toMap(), 'server_id': sid},
           conflictAlgorithm: ConflictAlgorithm.replace,
         );
       }
@@ -200,15 +312,21 @@ class DeviceLocalStore implements LocalStore {
   }
 
   @override
-  Future<List<ChatMessage>> loadMessages(String sessionId) async {
+  Future<List<ChatMessage>> loadMessages(
+    String sessionId, {
+    String serverId = 'default',
+  }) async {
+    final sid = _normServerId(serverId);
     final db = _db;
     if (db == null) {
-      return List<ChatMessage>.from(_memMessages[sessionId] ?? const []);
+      return List<ChatMessage>.from(
+        _memMessagesByServer[sid]?[sessionId] ?? const [],
+      );
     }
     final rows = await db.query(
       'messages',
-      where: 'session_id = ?',
-      whereArgs: [sessionId],
+      where: 'server_id = ? AND session_id = ?',
+      whereArgs: [sid, sessionId],
       orderBy: 'seq ASC',
     );
     return rows.map(ChatMessage.fromDbMap).toList();
@@ -217,27 +335,86 @@ class DeviceLocalStore implements LocalStore {
   @override
   Future<void> saveMessages(
     String sessionId,
-    List<ChatMessage> messages,
-  ) async {
+    List<ChatMessage> messages, {
+    String serverId = 'default',
+  }) async {
+    final sid = _normServerId(serverId);
     final db = _db;
     if (db == null) {
-      _memMessages[sessionId] = List<ChatMessage>.from(messages);
+      _memMessagesByServer.putIfAbsent(sid, () => {})[sessionId] =
+          List<ChatMessage>.from(messages);
       return;
     }
     await db.transaction((txn) async {
       await txn.delete(
         'messages',
-        where: 'session_id = ?',
-        whereArgs: [sessionId],
+        where: 'server_id = ? AND session_id = ?',
+        whereArgs: [sid, sessionId],
       );
       for (var i = 0; i < messages.length; i++) {
         await txn.insert(
           'messages',
-          messages[i].toDbMap(sessionId, i),
+          messages[i].toDbMap(sessionId, i, serverId: sid),
           conflictAlgorithm: ConflictAlgorithm.replace,
         );
       }
     });
+  }
+
+  @override
+  Future<List<BookmarkedMessage>> loadBookmarks({
+    String serverId = 'default',
+  }) async {
+    final sid = _normServerId(serverId);
+    final db = _db;
+    if (db == null) {
+      return List<BookmarkedMessage>.from(_memBookmarksByServer[sid] ?? const []);
+    }
+    final rows = await db.query(
+      'bookmarks',
+      where: 'server_id = ?',
+      whereArgs: [sid],
+      orderBy: 'saved_at DESC',
+    );
+    return rows.map(BookmarkedMessage.fromMap).toList();
+  }
+
+  @override
+  Future<void> saveBookmark(
+    BookmarkedMessage bookmark, {
+    String serverId = 'default',
+  }) async {
+    final sid = _normServerId(serverId);
+    final db = _db;
+    if (db == null) {
+      final list = _memBookmarksByServer.putIfAbsent(sid, () => []);
+      list.removeWhere((b) => b.id == bookmark.id);
+      list.insert(0, bookmark);
+      return;
+    }
+    await db.insert(
+      'bookmarks',
+      bookmark.toMap(serverId: sid),
+      conflictAlgorithm: ConflictAlgorithm.replace,
+    );
+  }
+
+  @override
+  Future<void> deleteBookmark(
+    String id, {
+    String serverId = 'default',
+  }) async {
+    final sid = _normServerId(serverId);
+    final db = _db;
+    if (db == null) {
+      _memBookmarksByServer[sid]?.removeWhere((b) => b.id == id);
+      return;
+    }
+    await db.delete(
+      'bookmarks',
+      where: 'server_id = ? AND id = ?',
+      whereArgs: [sid, id],
+    );
   }
 
   @override
@@ -411,6 +588,9 @@ class MemoryLocalStore implements LocalStore {
   String? lastSessionId;
   List<SessionSummary> sessions;
   final Map<String, List<ChatMessage>> messages;
+  final Map<String, List<SessionSummary>> _sessionsByServer = {};
+  final Map<String, Map<String, List<ChatMessage>>> _messagesByServer = {};
+  final Map<String, List<BookmarkedMessage>> _bookmarksByServer = {};
   final Map<String, String> drafts = {};
   Set<String> pinnedSessionIds;
   AppPreferences preferences;
@@ -426,6 +606,7 @@ class MemoryLocalStore implements LocalStore {
     this.lastSessionId,
     List<SessionSummary>? sessions,
     Map<String, List<ChatMessage>>? messages,
+    List<BookmarkedMessage>? bookmarks,
     Set<String>? pinnedSessionIds,
     AppPreferences? preferences,
     List<ServerProfile>? serverProfiles,
@@ -438,7 +619,16 @@ class MemoryLocalStore implements LocalStore {
         preferences = preferences ?? const AppPreferences(),
         serverProfiles = serverProfiles ?? [],
         serverTokens = serverTokens ?? {},
-        syncedUpdatedAt = syncedUpdatedAt ?? {};
+        syncedUpdatedAt = syncedUpdatedAt ?? {} {
+    if (bookmarks != null && bookmarks.isNotEmpty) {
+      _bookmarksByServer['default'] = List<BookmarkedMessage>.from(bookmarks);
+    }
+  }
+
+  String _normServerId(String serverId) {
+    final trimmed = serverId.trim();
+    return trimmed.isEmpty ? 'default' : trimmed;
+  }
 
   @override
   Future<void> init() async {}
@@ -465,20 +655,87 @@ class MemoryLocalStore implements LocalStore {
   Future<void> saveLastSessionId(String? s) async => lastSessionId = s;
 
   @override
-  Future<List<SessionSummary>> loadSessions() async =>
-      List<SessionSummary>.from(sessions);
+  Future<List<SessionSummary>> loadSessions({
+    String serverId = 'default',
+  }) async {
+    final sid = _normServerId(serverId);
+    if (sid == 'default') return List<SessionSummary>.from(sessions);
+    return List<SessionSummary>.from(_sessionsByServer[sid] ?? const []);
+  }
 
   @override
-  Future<void> saveSessions(List<SessionSummary> s) async =>
+  Future<void> saveSessions(
+    List<SessionSummary> s, {
+    String serverId = 'default',
+  }) async {
+    final sid = _normServerId(serverId);
+    if (sid == 'default') {
       sessions = List<SessionSummary>.from(s);
+    } else {
+      _sessionsByServer[sid] = List<SessionSummary>.from(s);
+    }
+  }
 
   @override
-  Future<List<ChatMessage>> loadMessages(String sid) async =>
-      List<ChatMessage>.from(messages[sid] ?? const []);
+  Future<List<ChatMessage>> loadMessages(
+    String sessionId, {
+    String serverId = 'default',
+  }) async {
+    final sid = _normServerId(serverId);
+    if (sid == 'default') {
+      return List<ChatMessage>.from(messages[sessionId] ?? const []);
+    }
+    return List<ChatMessage>.from(
+      _messagesByServer[sid]?[sessionId] ?? const [],
+    );
+  }
 
   @override
-  Future<void> saveMessages(String sid, List<ChatMessage> m) async =>
-      messages[sid] = List<ChatMessage>.from(m);
+  Future<void> saveMessages(
+    String sessionId,
+    List<ChatMessage> m, {
+    String serverId = 'default',
+  }) async {
+    final sid = _normServerId(serverId);
+    if (sid == 'default') {
+      messages[sessionId] = List<ChatMessage>.from(m);
+    } else {
+      _messagesByServer.putIfAbsent(sid, () => {})[sessionId] =
+          List<ChatMessage>.from(m);
+    }
+  }
+
+  @override
+  Future<List<BookmarkedMessage>> loadBookmarks({
+    String serverId = 'default',
+  }) async {
+    final sid = _normServerId(serverId);
+    final list = List<BookmarkedMessage>.from(
+      _bookmarksByServer[sid] ?? const [],
+    );
+    list.sort((a, b) => b.savedAt.compareTo(a.savedAt));
+    return list;
+  }
+
+  @override
+  Future<void> saveBookmark(
+    BookmarkedMessage bookmark, {
+    String serverId = 'default',
+  }) async {
+    final sid = _normServerId(serverId);
+    final list = _bookmarksByServer.putIfAbsent(sid, () => []);
+    list.removeWhere((b) => b.id == bookmark.id);
+    list.insert(0, bookmark);
+  }
+
+  @override
+  Future<void> deleteBookmark(
+    String id, {
+    String serverId = 'default',
+  }) async {
+    final sid = _normServerId(serverId);
+    _bookmarksByServer[sid]?.removeWhere((b) => b.id == id);
+  }
 
   @override
   Future<String> loadDraft(String sid) async => drafts[sid] ?? '';

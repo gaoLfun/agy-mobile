@@ -1,10 +1,12 @@
 import 'dart:async';
 
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../core/acp_models.dart';
 import '../core/app_controller.dart';
 import 'diagnostic_logs_screen.dart';
+import 'widgets/notify_settings_section.dart';
 import 'widgets/server_profiles_sheet.dart';
 
 export 'diagnostic_logs_screen.dart';
@@ -38,6 +40,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
     _tokenCtrl = TextEditingController(text: widget.controller.token);
     _cwdCtrl = TextEditingController(text: cfg.defaultCwd);
     _scheme = cfg.scheme == 'wss' ? 'wss' : 'ws';
+    if (widget.controller.isConnected) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) {
+          unawaited(widget.controller.refreshBridgeNotifyConfig());
+        }
+      });
+    }
   }
 
   void _syncFormIfActiveServerChanged(AppController ctrl) {
@@ -253,6 +262,22 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     ctrl.updatePreferences(prefs.copyWith(groupByProject: v)),
                   ),
                 ),
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('触觉震动反馈'),
+                  subtitle: const Text('发送消息、审批操作及切换选项时提供轻触反馈'),
+                  value: prefs.hapticEnabled,
+                  onChanged: (v) {
+                    if (v) HapticFeedback.selectionClick();
+                    unawaited(
+                      ctrl.updatePreferences(prefs.copyWith(hapticEnabled: v)),
+                    );
+                  },
+                ),
+                const SizedBox(height: 12),
+                const Divider(),
+                const SizedBox(height: 12),
+                NotifySettingsSection(controller: ctrl),
                 const SizedBox(height: 12),
                 const Divider(),
                 const SizedBox(height: 12),

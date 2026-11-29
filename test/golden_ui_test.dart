@@ -4,6 +4,7 @@ import 'package:agy_mobile/core/acp_models.dart';
 import 'package:agy_mobile/core/app_controller.dart';
 import 'package:agy_mobile/core/local_store.dart';
 import 'package:agy_mobile/main.dart';
+import 'package:agy_mobile/ui/bookmarks_screen.dart';
 import 'package:agy_mobile/ui/settings_screen.dart';
 import 'package:agy_mobile/ui/theme.dart';
 import 'package:agy_mobile/ui/usage_stats_screen.dart';
@@ -112,6 +113,9 @@ void main() {
     String themeMode = 'light',
     double textScale = 1.0,
     bool groupByProject = true,
+    int activeContextTokens = 0,
+    List<BookmarkedMessage> bookmarks = const [],
+    BridgeNotifyConfig bridgeNotifyConfig = const BridgeNotifyConfig(),
   }) {
     final ctrl = AppController(store: MemoryLocalStore());
     ctrl.seedForTest(
@@ -152,6 +156,10 @@ void main() {
       ],
       currentThoughtLevel: 'high',
       pinnedSessionIds: const {'s1'},
+      activeContextTokens: activeContextTokens,
+      activeContextLimit: 1000000,
+      bookmarks: bookmarks,
+      bridgeNotifyConfig: bridgeNotifyConfig,
       preferences: AppPreferences(
         themeMode: themeMode,
         textScale: textScale,
@@ -307,11 +315,24 @@ void main() {
 
   testWidgets('02_chat_rich (iPhone 15 390x844)', (tester) async {
     await setViewport(tester, const Size(390, 844));
-    final ctrl = buildRichController();
+    final ctrl = buildRichController(
+      activeContextTokens: 180000,
+      bookmarks: [
+        BookmarkedMessage(
+          id: 'm2',
+          sessionId: 's1',
+          sessionTitle: 'Agy 手机端 v0.2.0 UI 升级',
+          text: '已完成核查，结果如下',
+          savedAt: DateTime(2026, 11, 29, 13, 30),
+        ),
+      ],
+    );
     await tester.pumpWidget(AgyMobileApp(controller: ctrl));
     await tester.pumpAndSettle();
+    expect(find.text('上下文 18%'), findsOneWidget);
     expect(find.text('深度: 高'), findsOneWidget);
-    expect(find.text('全部命令'), findsOneWidget);
+    expect(find.text('默认审批'), findsOneWidget);
+    expect(find.byIcon(Icons.star_rounded), findsOneWidget);
     expect(tester.takeException(), isNull);
     await expectLater(
       find.byType(AgyMobileApp),
@@ -652,6 +673,168 @@ void main() {
       find.byType(MaterialApp),
       matchesGoldenFile('goldens/13_traffic_monitor.png'),
     );
+    ctrl.dispose();
+  });
+
+  testWidgets('14_bookmarks (iPhone 15 390x844 收藏夹页)', (tester) async {
+    await setViewport(tester, const Size(390, 844));
+    final ctrl = buildRichController(
+      bookmarks: [
+        BookmarkedMessage(
+          id: 'bm-1',
+          sessionId: 's1',
+          sessionTitle: 'Agy 手机端 v0.4.0 UI 升级',
+          text: '已完成核心层双缓冲同步与本地提醒升级：\n\n'
+              '- 仅在 `session/load` / `session/prompt` 完成推进水位\n'
+              '- 收到 `bridge_restarted` 自动清理缓存\n\n'
+              '```dart\nawait controller.sendTestLocalNotification();\n```',
+          savedAt: DateTime(2026, 11, 29, 15, 18),
+        ),
+        BookmarkedMessage(
+          id: 'bm-2',
+          sessionId: 's2',
+          sessionTitle: '机队巡检与 Tailnet 安全核查',
+          text: '全部节点出口 IP 与端口监听核验正常，0 公网暴露，0 凭据残留。',
+          savedAt: DateTime(2026, 11, 28, 22, 15),
+        ),
+      ],
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        debugShowCheckedModeBanner: false,
+        theme: AgyTheme.light(),
+        home: BookmarksScreen(controller: ctrl),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('收藏夹 (2)'), findsOneWidget);
+    expect(find.text('跳回原会话'), findsNWidgets(2));
+    expect(tester.takeException(), isNull);
+    await expectLater(
+      find.byType(MaterialApp),
+      matchesGoldenFile('goldens/14_bookmarks.png'),
+    );
+    ctrl.dispose();
+  });
+
+  testWidgets('15_expanded_composer (iPhone 15 390x844 长文本全屏编辑弹窗)',
+      (tester) async {
+    await setViewport(tester, const Size(390, 844));
+    final ctrl = buildRichController(activeContextTokens: 820000);
+    await tester.pumpWidget(AgyMobileApp(controller: ctrl));
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.widgetWithText(TextField, '输入指令，切后台不刷新…'),
+      '请协助核查以下 v0.4.0 变更：\n1. 离线任务完成与审批提醒阈值\n2. 上下文占用率预警与 /compact 快捷触发\n3. 收藏夹与长按用户气泡快捷编辑重发',
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('全屏编辑'));
+    await tester.pumpAndSettle();
+    expect(find.text('长文本编辑'), findsOneWidget);
+    expect(find.text('清空'), findsOneWidget);
+    expect(find.text('完成'), findsOneWidget);
+    expect(find.text('发送'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    await expectLater(
+      find.byType(AgyMobileApp),
+      matchesGoldenFile('goldens/15_expanded_composer.png'),
+    );
+    ctrl.dispose();
+  });
+
+  testWidgets('16_notify_settings (iPhone 15 390x844 完成与审批提醒设置)',
+      (tester) async {
+    await setViewport(tester, const Size(390, 844));
+    final ctrl = buildRichController(
+      bridgeNotifyConfig: const BridgeNotifyConfig(
+        enabled: true,
+        minDurationSec: 15,
+        onlyWhenDisconnected: true,
+      ),
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        debugShowCheckedModeBanner: false,
+        theme: AgyTheme.light(),
+        home: SettingsScreen(controller: ctrl),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await Scrollable.ensureVisible(
+      tester.element(find.text('完成与审批提醒')),
+      alignment: 0.04,
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('完成与审批提醒'), findsOneWidget);
+    expect(find.text('App 本地横幅提醒'), findsOneWidget);
+    expect(find.text('测试提醒'), findsOneWidget);
+    expect(find.text('锁屏离线推送'), findsOneWidget);
+    expect(find.text('立即 (0s)'), findsOneWidget);
+    expect(find.text('15 秒'), findsOneWidget);
+    expect(find.text('60 秒'), findsOneWidget);
+    expect(find.text('仅离线时推送'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    await expectLater(
+      find.byType(MaterialApp),
+      matchesGoldenFile('goldens/16_notify_settings.png'),
+    );
+    ctrl.dispose();
+  });
+
+  testWidgets('v0.4.0 interactive flows & narrow 375x667 checks',
+      (tester) async {
+    await setViewport(tester, const Size(390, 844));
+    final ctrl = buildRichController(activeContextTokens: 800000);
+    await tester.pumpWidget(AgyMobileApp(controller: ctrl));
+    await tester.pumpAndSettle();
+
+    // 上下文芯片点击弹窗并填入 /compact
+    await tester.tap(find.text('上下文 80%'));
+    await tester.pumpAndSettle();
+    expect(find.text('压缩对话上下文'), findsOneWidget);
+    await tester.tap(find.text('填入 /compact'));
+    await tester.pumpAndSettle();
+    expect(find.text('/compact '), findsOneWidget);
+
+    // 长按用户气泡弹出快捷菜单并点击「编辑并重发」
+    await tester.longPress(
+      find.text('帮我看一下本机 ACP 桥接是否仅监听内网，并且验证切后台不刷新。'),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('编辑并重发'), findsOneWidget);
+    expect(find.text('复制原文'), findsOneWidget);
+    await tester.tap(find.text('编辑并重发'));
+    await tester.pumpAndSettle();
+    expect(
+      find.widgetWithText(
+        TextField,
+        '帮我看一下本机 ACP 桥接是否仅监听内网，并且验证切后台不刷新。',
+      ),
+      findsOneWidget,
+    );
+
+    // 窄屏 iPhone SE (375x667) 验证收藏夹与设置页零溢出
+    await setViewport(tester, const Size(375, 667));
+    await tester.pumpWidget(
+      MaterialApp(
+        debugShowCheckedModeBanner: false,
+        theme: AgyTheme.light(),
+        home: BookmarksScreen(controller: ctrl),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        debugShowCheckedModeBanner: false,
+        theme: AgyTheme.light(),
+        home: SettingsScreen(controller: ctrl),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+
     ctrl.dispose();
   });
 

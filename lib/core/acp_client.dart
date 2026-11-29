@@ -67,6 +67,7 @@ class AcpClient {
   final void Function(Map<String, dynamic> update)? onSessionUpdate;
   final void Function(PermissionRequestItem request)? onPermissionRequest;
   final void Function(bool isReconnect, String clientId)? onBridgeEvent;
+  final void Function()? onBridgeRestarted;
   final void Function(String reason)? onDisconnected;
   void Function(String direction, String rawJson)? onRawFrame;
 
@@ -82,6 +83,7 @@ class AcpClient {
     this.onSessionUpdate,
     this.onPermissionRequest,
     this.onBridgeEvent,
+    this.onBridgeRestarted,
     this.onDisconnected,
     this.onRawFrame,
   }) : _connector = connector ?? connectPlatformWebSocket;
@@ -208,6 +210,40 @@ class AcpClient {
     );
   }
 
+  Future<BridgeNotifyConfig> fetchBridgeNotifyConfig() async {
+    final res = await sendRequest(
+      'bridge/notify_config',
+      <String, dynamic>{},
+      timeout: const Duration(seconds: 15),
+    );
+    return _parseBridgeNotifyConfig(res);
+  }
+
+  Future<BridgeNotifyConfig> updateBridgeNotifyConfig(
+    BridgeNotifyConfig cfg,
+  ) async {
+    final res = await sendRequest(
+      'bridge/notify_config',
+      cfg.toJson(),
+      timeout: const Duration(seconds: 15),
+    );
+    if (!res.containsKey('enabled') &&
+        !res.containsKey('minDurationSec') &&
+        !res.containsKey('onlyWhenDisconnected') &&
+        res['config'] is! Map<String, dynamic>) {
+      return cfg;
+    }
+    return _parseBridgeNotifyConfig(res);
+  }
+
+  BridgeNotifyConfig _parseBridgeNotifyConfig(Map<String, dynamic> res) {
+    final nested = res['config'];
+    if (nested is Map<String, dynamic> && !res.containsKey('enabled')) {
+      return BridgeNotifyConfig.fromJson(nested);
+    }
+    return BridgeNotifyConfig.fromJson(res);
+  }
+
   Future<Map<String, dynamic>> sendPrompt({
     required String sessionId,
     required String text,
@@ -325,14 +361,20 @@ class AcpClient {
     }
     if (decoded is! Map<String, dynamic>) return;
 
-    // 1) 桥接层事件：{"type": "connected" | "reconnect", "clientId": "..."}
+    // 1) 桥接层事件：{"type": "connected" | "reconnect" | "bridge_restarted", ...}
     final bridgeType = decoded['type'];
-    if ((bridgeType == 'connected' || bridgeType == 'reconnect') &&
-        decoded['jsonrpc'] == null) {
-      final cid = (decoded['clientId'] as String?) ?? '';
-      _log('INFO', '← 桥接事件: $bridgeType (clientId=$cid)');
-      onBridgeEvent?.call(bridgeType == 'reconnect', cid);
-      return;
+    if (decoded['jsonrpc'] == null) {
+      if (bridgeType == 'connected' || bridgeType == 'reconnect') {
+        final cid = (decoded['clientId'] as String?) ?? '';
+        _log('INFO', '← 桥接事件: $bridgeType (clientId=$cid)');
+        onBridgeEvent?.call(bridgeType == 'reconnect', cid);
+        return;
+      }
+      if (bridgeType == 'bridge_restarted') {
+        _log('WARN', '← 桥接服务已重启，需要重新附着会话');
+        onBridgeRestarted?.call();
+        return;
+      }
     }
 
     final hasId = decoded.containsKey('id') && decoded['id'] != null;
