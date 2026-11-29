@@ -10,6 +10,7 @@ import 'package:agy_mobile/ui/widgets/chat_search_bar.dart';
 import 'package:agy_mobile/ui/widgets/composer_bar.dart';
 import 'package:agy_mobile/ui/widgets/diff_viewer_sheet.dart';
 import 'package:agy_mobile/ui/widgets/expanded_composer_sheet.dart';
+import 'package:agy_mobile/ui/widgets/tool_call_sheet.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -358,7 +359,7 @@ void main() {
     await tester.pump();
     expect(find.text('正在思考…'), findsOneWidget);
 
-    await tester.tap(find.text('核验配置'));
+    await tester.tap(find.byIcon(Icons.expand_more).last);
     await tester.pump();
     expect(find.byTooltip('复制工具详情'), findsOneWidget);
     await tester.tap(find.byTooltip('复制工具详情'));
@@ -882,8 +883,8 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    expect(find.text('+1'), findsOneWidget);
-    expect(find.text('-1'), findsOneWidget);
+    expect(find.text('+1'), findsNWidgets(2));
+    expect(find.text('-1'), findsNWidgets(2));
     expect(find.textContaining('省略上方'), findsOneWidget);
     expect(find.textContaining('UPDATED_TARGET_LINE'), findsOneWidget);
 
@@ -1146,10 +1147,10 @@ void main() {
 
     await tester.tap(find.textContaining('项目文件'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('lib/main.dart'));
+    await tester.tap(find.text('main.dart').last);
     await tester.pumpAndSettle();
     expect(find.textContaining('void main() => runApp();'), findsOneWidget);
-    await tester.tap(find.text('引用'));
+    await tester.tap(find.text('引用').last);
     await tester.pumpAndSettle();
 
     final textField = tester.widget<TextField>(find.byType(TextField).last);
@@ -1570,6 +1571,18 @@ void main() {
     expect(ctrl.currentElicitation, isNull);
 
     // 5) 全部命令弹窗按「内置命令」与「自定义技能」分组展示
+    final barScroll = find.descendant(
+      of: find.byType(ComposerBar),
+      matching: find.byWidgetPredicate(
+        (w) => w is Scrollable && w.axisDirection == AxisDirection.right,
+      ),
+    );
+    await tester.scrollUntilVisible(
+      find.text('全部命令'),
+      120,
+      scrollable: barScroll,
+    );
+    await tester.pumpAndSettle();
     await tester.tap(find.text('全部命令'));
     await tester.pumpAndSettle();
     expect(find.textContaining('内置命令 (1)'), findsOneWidget);
@@ -1596,6 +1609,303 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('官方账号剩余额度'), findsOneWidget);
     expect(find.text('96%'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    ctrl.dispose();
+  });
+
+  testWidgets(
+      'v0.10.0 全套 375x667 窄屏回归：上下文额度聚合/置顶、模型思考一体、时间线保序与工具抽屉、多审批1/N、目录树行号@引用、重命名归档、引用追问与断连诊断',
+      (tester) async {
+    await setTestViewport(tester, const Size(375, 667));
+    final fakeWs = RetryFakeWebSocket();
+    final ctrl = AppController(
+      store: MemoryLocalStore(),
+      notifier: NoopLocalNotifier(),
+      connector: (_, {required headers}) async => fakeWs,
+    );
+    final longOutput = List.generate(40, (i) => 'line_$i: ok').join('\n');
+    ctrl.seedForTest(
+      config: const ServerConfig(
+        name: '主控服务器',
+        scheme: 'ws',
+        host: '100.64.0.1:8795',
+        defaultCwd: '/root/workspace/agy-mobile',
+      ),
+    );
+    await ctrl.connectAndSync();
+    ctrl.seedForTest(
+      phase: ConnectionPhase.connected,
+      sessions: [
+        SessionSummary(
+          sessionId: 's1',
+          title: '原始服务端标题',
+          cwd: '/root/workspace/agy-mobile',
+          updatedAt: DateTime(2026, 11, 29, 18, 0),
+        ),
+        SessionSummary(
+          sessionId: 's2',
+          title: '待归档旧会话',
+          cwd: '/root/workspace/agy-mobile',
+          updatedAt: DateTime(2026, 11, 28, 18, 0),
+        ),
+      ],
+      activeSessionId: 's1',
+      activeContextTokens: 240000,
+      activeContextLimit: 1000000,
+      models: const [
+        SelectOption(id: 'gemini-4-neon-high', name: 'Gemini 4 Neon'),
+        SelectOption(id: 'claude-opus-5-5-high', name: 'Claude Opus 5.5'),
+        SelectOption(id: 'gpt-5-codex', name: 'GPT-5 Codex'),
+        SelectOption(id: 'orchestrator', name: 'Orchestrator'),
+      ],
+      currentModelId: 'gemini-4-neon-high',
+      thoughtLevels: const [
+        SelectOption(id: 'low', name: 'Low'),
+        SelectOption(id: 'high', name: 'High'),
+      ],
+      currentThoughtLevel: 'high',
+      accountQuota: AccountQuotaReport(
+        items: [
+          AccountQuotaItem(
+            pool: 'Gemini Models',
+            window: 'Five Hour Limit Remaining',
+            remainingPct: 88,
+            resetAt: DateTime.utc(2026, 11, 29, 22, 0),
+          ),
+        ],
+        fetchedAt: DateTime.utc(2026, 11, 29, 18, 0),
+      ),
+      permissions: const [
+        PermissionRequestItem(
+          rpcId: 101,
+          sessionId: 's1',
+          title: '执行终端命令',
+          detail: '{"command":"flutter analyze"}',
+          options: [
+            PermissionOptionItem(
+              optionId: 'allow_once',
+              name: 'Allow once',
+              kind: 'allow_once',
+            ),
+            PermissionOptionItem(
+              optionId: 'reject_once',
+              name: 'Reject',
+              kind: 'reject_once',
+            ),
+          ],
+        ),
+        PermissionRequestItem(
+          rpcId: 102,
+          sessionId: 's1',
+          title: '编辑文件',
+          detail: '{"file_path":"lib/main.dart","old_string":"a","new_string":"b"}',
+          options: [
+            PermissionOptionItem(
+              optionId: 'allow_once',
+              name: 'Allow once',
+              kind: 'allow_once',
+            ),
+          ],
+        ),
+      ],
+      messagesBySession: {
+        's1': [
+          ChatMessage(
+            id: 'comp-1',
+            role: ChatRole.system,
+            text: '已压缩早期对话上下文',
+            isCompaction: true,
+            createdAt: DateTime(2026, 11, 29, 17, 58),
+          ),
+          ChatMessage(
+            id: 'a-v10',
+            role: ChatRole.assistant,
+            thinking: '先梳理时间线块顺序与多工具聚合。',
+            thinkingDurationMs: 2400,
+            turnDurationMs: 4200,
+            modelName: 'gemini-4-neon-high',
+            turnInputTokens: 1200,
+            turnOutputTokens: 360,
+            turnCacheReadTokens: 8400,
+            toolCalls: [
+              ToolCallItem(
+                toolCallId: 'tc-1',
+                title: '读取配置',
+                status: 'completed',
+                structured: ToolStructuredDetail(
+                  type: ToolDetailType.shell,
+                  command: 'cat pubspec.yaml',
+                  exitCode: 0,
+                  output: 'name: agy_mobile',
+                  fullOutput: longOutput,
+                  rawInputJson: '{"command":"cat pubspec.yaml"}',
+                ),
+              ),
+              const ToolCallItem(
+                toolCallId: 'tc-2',
+                title: '检查依赖',
+                status: 'completed',
+              ),
+              const ToolCallItem(
+                toolCallId: 'tc-3',
+                title: '运行分析',
+                status: 'completed',
+              ),
+            ],
+            blocks: const [
+              MessageBlock(
+                kind: MessageBlockKind.thinking,
+                text: '先梳理时间线块顺序与多工具聚合。',
+              ),
+              MessageBlock(kind: MessageBlockKind.toolCall, toolCallId: 'tc-1'),
+              MessageBlock(kind: MessageBlockKind.toolCall, toolCallId: 'tc-2'),
+              MessageBlock(kind: MessageBlockKind.toolCall, toolCallId: 'tc-3'),
+              MessageBlock(
+                kind: MessageBlockKind.text,
+                text: '核查完成。\n\n```dart\nfinal ready = true;\n```',
+              ),
+            ],
+            text: '核查完成。\n\n```dart\nfinal ready = true;\n```',
+            createdAt: DateTime(2026, 11, 29, 18, 1),
+          ),
+        ],
+      },
+    );
+    await tester.pumpWidget(AgyMobileApp(controller: ctrl));
+    await tester.pumpAndSettle();
+
+    // 1) 多条权限审批 1/2 切换
+    expect(find.text('1/2'), findsOneWidget);
+    await tester.tap(find.byIcon(Icons.chevron_right_rounded));
+    await tester.pumpAndSettle();
+    expect(find.text('2/2'), findsOneWidget);
+    expect(find.textContaining('编辑文件'), findsOneWidget);
+
+    // 2) 上下文胶囊 -> ContextQuotaSheet 聚合面板（含官方剩余额度与一键 /compact）
+    await tester.tap(find.text('上下文 24%'));
+    await tester.pumpAndSettle();
+    expect(find.text('上下文与额度'), findsOneWidget);
+    expect(find.text('官方账号剩余额度'), findsOneWidget);
+    expect(find.text('88%'), findsOneWidget);
+    await tester.tap(find.text('填入 /compact'));
+    await tester.pumpAndSettle();
+    expect(find.text('/compact '), findsOneWidget);
+
+    // 清空输入框，验证引用追问插入 `> ` 引用块
+    await tester.enterText(find.widgetWithText(TextField, '输入指令，/ 或 @…'), '');
+    await tester.pumpAndSettle();
+    await tester.tap(find.byIcon(Icons.format_quote_rounded));
+    await tester.pumpAndSettle();
+    final quotedField = tester.widget<TextField>(
+      find.widgetWithText(TextField, '输入指令，/ 或 @…'),
+    );
+    expect(quotedField.controller?.text, contains('> 核查完成。'));
+
+    // 3) 模型胶囊 -> CombinedModelSheet 分组、搜索与底部联动思考深度
+    await tester.tap(find.text('Gemini 4 Neon'));
+    await tester.pumpAndSettle();
+    expect(find.text('模型与思考深度'), findsOneWidget);
+    expect(find.text('Gemini (1)'), findsOneWidget);
+    expect(find.text('Claude (1)'), findsOneWidget);
+    expect(find.text('GPT (1)'), findsOneWidget);
+    expect(find.text('Orchestrator (1)'), findsOneWidget);
+    expect(find.text('思考深度'), findsOneWidget);
+    await tester.tap(find.text('完成'));
+    await tester.pumpAndSettle();
+
+    // 4) 工具折叠组展开 -> 点击工具卡打开 ToolCallSheet 全屏抽屉
+    await tester.ensureVisible(find.textContaining('已执行 3 项操作'));
+    await tester.tap(find.textContaining('已执行 3 项操作'));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('cat pubspec.yaml'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('cat pubspec.yaml'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('line_0: ok'), findsOneWidget);
+    await tester.scrollUntilVisible(
+      find.textContaining('line_39: ok'),
+      120,
+      scrollable: find.descendant(
+        of: find.byType(ToolCallSheet),
+        matching: find.byType(Scrollable),
+      ).first,
+    );
+    expect(find.textContaining('line_39: ok'), findsOneWidget);
+    Navigator.of(tester.element(find.textContaining('line_39: ok'))).pop();
+    await tester.pumpAndSettle();
+
+    // 5) 压缩分割条与轮次指标页脚
+    expect(find.text('已压缩早期对话上下文'), findsOneWidget);
+    expect(find.textContaining('用时 4s · Neon'), findsOneWidget);
+
+    // 6) 会话本地重命名与归档折叠（「显示已归档」切换）
+    await tester.tap(find.byTooltip('会话列表'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('会话操作').first);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('重命名（本地别名）'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField).last, '我的别名会话');
+    await tester.tap(find.text('保存'));
+    await tester.pumpAndSettle();
+    expect(find.text('我的别名会话'), findsWidgets);
+
+    await tester.tap(find.byTooltip('会话操作').last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('归档隐藏（本地）'));
+    await tester.pumpAndSettle();
+    expect(find.text('待归档旧会话'), findsNothing);
+    expect(find.text('显示已归档 (1)'), findsOneWidget);
+    await tester.tap(find.text('显示已归档 (1)'));
+    await tester.pumpAndSettle();
+    expect(find.text('待归档旧会话'), findsOneWidget);
+    // 关闭左抽屉
+    await tester.tapAt(const Offset(360, 400));
+    await tester.pumpAndSettle();
+
+    // 7) 工作区目录树与预览勾选起止行号 @path:L1-L2 引用
+    await tester.tap(find.byTooltip('更多操作'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('工作区与 Git'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.textContaining('项目文件'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('main.dart').last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('1').last);
+    await tester.pump();
+    await tester.tap(find.text('2').last);
+    await tester.pumpAndSettle();
+    expect(find.text('引用 L1-L2'), findsOneWidget);
+    await tester.tap(find.text('引用 L1-L2'));
+    await tester.pumpAndSettle();
+    final afterRangeField = tester.widget<TextField>(
+      find.widgetWithText(TextField, '输入指令，/ 或 @…'),
+    );
+    expect(afterRangeField.controller?.text, contains('@lib/main.dart:L1-L2'));
+
+    // 8) 断连人性化诊断卡片
+    ctrl.seedForTest(phase: ConnectionPhase.error);
+    ctrl.errorMessage = 'HTTP 401 Unauthorized';
+    await tester.pumpAndSettle();
+    expect(find.text('Token 鉴权失败（401）'), findsOneWidget);
+    await tester.tap(find.text('排查'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('原始报错：HTTP 401 Unauthorized'), findsOneWidget);
+
+    // 9) UsageStatsScreen 官方剩余额度置顶校验（位于时间分段切换上方）
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AgyTheme.light(),
+        home: UsageStatsScreen(controller: ctrl),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(
+      tester.getTopLeft(find.text('官方账号剩余额度')).dy,
+      lessThan(tester.getTopLeft(find.text('今日')).dy),
+    );
+
     expect(tester.takeException(), isNull);
     ctrl.dispose();
   });

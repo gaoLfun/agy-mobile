@@ -74,7 +74,7 @@ mixin _SessionSyncMixin on _AppControllerState {
           // 若桥接明确回报无运行中任务，说明后台期间本轮已结束，先复位本地发送态再决定是否拉新
           if (_receivedBridgeStatusSnapshot &&
               _sendingSessionIds.remove(sid)) {
-            _finalizeMessageList(_messagesBySession[sid]);
+            _finalizeMessageList(_messagesBySession[sid], sessionId: sid);
             _notifySafe();
           }
           final pendingReconcile = _reconcileAfterTurnFinish.remove(sid);
@@ -423,6 +423,81 @@ mixin _SessionSyncMixin on _AppControllerState {
     }
   }
 
+  /// 动态应用 ACP `configOptions` 数组（供 `config_option_update` 与 `setConfigOption` 回包共用）。
+  @override
+  void _applyConfigOptionsList(
+    Object? rawConfigs, {
+    required String targetSessionId,
+  }) {
+    if (rawConfigs is! List) return;
+    if (activeSessionId != targetSessionId) return;
+
+    var sawThoughtOption = false;
+    for (final c in rawConfigs) {
+      if (c is! Map<String, dynamic>) continue;
+      final cid = (c['id'] as String?) ?? '';
+      final cat = (c['category'] as String?) ?? '';
+
+      if (cat == 'model' || cid == 'model') {
+        if (cid.isNotEmpty) _modelConfigOptionId = cid;
+        final cur = c['currentValue'] as String?;
+        if (cur != null && cur.isNotEmpty) {
+          currentModelId = cur;
+        }
+        final opts = _parseConfigSelectOptions(c['options']);
+        if (opts.isNotEmpty) {
+          availableModels = opts;
+        }
+      } else if (cat == 'mode' || cid == 'mode') {
+        final cur = c['currentValue'] as String?;
+        if (cur != null && cur.isNotEmpty) {
+          currentModeId = cur;
+        }
+        final opts = _parseConfigSelectOptions(c['options']);
+        if (opts.isNotEmpty) {
+          availableModes = opts;
+        }
+      } else if (cat == 'thought_level' || cid == 'thought_level') {
+        sawThoughtOption = true;
+        if (cid.isNotEmpty) _thoughtConfigOptionId = cid;
+        final cur = c['currentValue'] as String?;
+        final opts = _parseConfigSelectOptions(c['options']);
+        availableThoughtLevels = opts;
+        currentThoughtLevel = (cur != null && cur.isNotEmpty) ? cur : null;
+      }
+    }
+
+    // 若服务端下发了完整 configOptions 且不再包含思考档位（如无档位模型），自动清空以隐藏选择器
+    if (!sawThoughtOption && rawConfigs.isNotEmpty) {
+      final hasAnyModelOrMode = rawConfigs.any(
+        (c) =>
+            c is Map<String, dynamic> &&
+            ((c['category'] == 'model' || c['id'] == 'model') ||
+                (c['category'] == 'mode' || c['id'] == 'mode')),
+      );
+      if (hasAnyModelOrMode) {
+        availableThoughtLevels = const [];
+        currentThoughtLevel = null;
+      }
+    }
+  }
+
+  List<SelectOption> _parseConfigSelectOptions(Object? raw) {
+    if (raw is! List) return const [];
+    final out = <SelectOption>[];
+    for (final o in raw) {
+      if (o is! Map<String, dynamic>) continue;
+      final val = (o['value'] as String?) ?? (o['id'] as String?) ?? '';
+      if (val.isEmpty) continue;
+      out.add(SelectOption(
+        id: val,
+        name: (o['name'] as String?) ?? val,
+        description: (o['description'] as String?) ?? '',
+      ));
+    }
+    return List.unmodifiable(out);
+  }
+
   void _handleBridgeEvent(bool isReconnect, String cid, bool needsReconcile) {
     if (cid.isNotEmpty) clientId = cid;
     if (isReconnect && hasAnySendingSession) {
@@ -477,7 +552,7 @@ mixin _SessionSyncMixin on _AppControllerState {
         .toList();
     for (final sid in staleSending) {
       _sendingSessionIds.remove(sid);
-      _finalizeMessageList(_messagesBySession[sid]);
+      _finalizeMessageList(_messagesBySession[sid], sessionId: sid);
     }
     var clearedStaleRun = false;
     final reconciledSessions = sessions.map((s) {
@@ -545,7 +620,7 @@ mixin _SessionSyncMixin on _AppControllerState {
 
     final list = _messagesBySession[sid];
     if (list != null) {
-      _finalizeMessageList(list);
+      _finalizeMessageList(list, sessionId: sid);
       unawaited(store.saveMessages(sid, list, serverId: _currentServerId));
     }
     _recordSyncedUpdatedAt(
@@ -625,11 +700,16 @@ mixin _SessionSyncMixin on _AppControllerState {
   }
 
   @override
-  void _finalizeMessageList(List<ChatMessage>? list) {
+  void _finalizeMessageList(List<ChatMessage>? list, {String? sessionId}) {
     if (list == null) return;
+    if (sessionId != null) {
+      _finalizeTurnMetrics(sessionId);
+    }
     list.removeWhere(
       (m) =>
           m.role == ChatRole.assistant &&
+          !m.isCompaction &&
+          m.blocks.isEmpty &&
           m.text.trim().isEmpty &&
           m.thinking.trim().isEmpty &&
           m.toolCalls.isEmpty &&

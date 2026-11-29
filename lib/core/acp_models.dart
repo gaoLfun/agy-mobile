@@ -384,6 +384,14 @@ class ChatMessage {
   final List<ChatFileAttachment> files;
   final DateTime createdAt;
   final bool isStreaming;
+  final List<MessageBlock> blocks;
+  final int? turnDurationMs;
+  final int? thinkingDurationMs;
+  final String? modelName;
+  final int? turnInputTokens;
+  final int? turnOutputTokens;
+  final int? turnCacheReadTokens;
+  final bool isCompaction;
 
   const ChatMessage({
     required this.id,
@@ -395,7 +403,27 @@ class ChatMessage {
     this.files = const [],
     required this.createdAt,
     this.isStreaming = false,
+    this.blocks = const [],
+    this.turnDurationMs,
+    this.thinkingDurationMs,
+    this.modelName,
+    this.turnInputTokens,
+    this.turnOutputTokens,
+    this.turnCacheReadTokens,
+    this.isCompaction = false,
   });
+
+  /// 本轮增量总 Token 数（仅当至少存在一项分项 Token 指标时返回非空）。
+  int? get turnTotalTokens {
+    if (turnInputTokens == null &&
+        turnOutputTokens == null &&
+        turnCacheReadTokens == null) {
+      return null;
+    }
+    return (turnInputTokens ?? 0) +
+        (turnOutputTokens ?? 0) +
+        (turnCacheReadTokens ?? 0);
+  }
 
   ChatMessage copyWith({
     String? text,
@@ -404,6 +432,14 @@ class ChatMessage {
     List<ChatImageAttachment>? images,
     List<ChatFileAttachment>? files,
     bool? isStreaming,
+    List<MessageBlock>? blocks,
+    int? turnDurationMs,
+    int? thinkingDurationMs,
+    String? modelName,
+    int? turnInputTokens,
+    int? turnOutputTokens,
+    int? turnCacheReadTokens,
+    bool? isCompaction,
   }) {
     return ChatMessage(
       id: id,
@@ -415,6 +451,14 @@ class ChatMessage {
       files: files ?? this.files,
       createdAt: createdAt,
       isStreaming: isStreaming ?? this.isStreaming,
+      blocks: blocks ?? this.blocks,
+      turnDurationMs: turnDurationMs ?? this.turnDurationMs,
+      thinkingDurationMs: thinkingDurationMs ?? this.thinkingDurationMs,
+      modelName: modelName ?? this.modelName,
+      turnInputTokens: turnInputTokens ?? this.turnInputTokens,
+      turnOutputTokens: turnOutputTokens ?? this.turnOutputTokens,
+      turnCacheReadTokens: turnCacheReadTokens ?? this.turnCacheReadTokens,
+      isCompaction: isCompaction ?? this.isCompaction,
     );
   }
 
@@ -423,7 +467,15 @@ class ChatMessage {
     int seq, {
     String serverId = 'default',
   }) {
-    // 复用 images_json 存放图片与文件元信息（0 表结构迁移，且不将大文件内容写入 SQLite 防膨胀）
+    final hasMeta = blocks.isNotEmpty ||
+        turnDurationMs != null ||
+        thinkingDurationMs != null ||
+        (modelName != null && modelName!.isNotEmpty) ||
+        turnInputTokens != null ||
+        turnOutputTokens != null ||
+        turnCacheReadTokens != null ||
+        isCompaction;
+    // 复用 images_json 存放图片、文件元信息与时间线/轮次元数据（0 表结构迁移，不落大文件内容防膨胀）
     final attachments = <Map<String, dynamic>>[
       ...images.map((e) => e.toJson()),
       for (final f in files)
@@ -432,6 +484,20 @@ class ChatMessage {
           'name': f.name,
           'mimeType': f.mimeType,
           'sizeBytes': f.sizeBytes,
+        },
+      if (hasMeta)
+        {
+          'kind': '_meta',
+          if (blocks.isNotEmpty) 'blocks': blocks.map((b) => b.toJson()).toList(),
+          if (turnDurationMs != null) 'turnDurationMs': turnDurationMs,
+          if (thinkingDurationMs != null)
+            'thinkingDurationMs': thinkingDurationMs,
+          if (modelName != null && modelName!.isNotEmpty) 'modelName': modelName,
+          if (turnInputTokens != null) 'turnInputTokens': turnInputTokens,
+          if (turnOutputTokens != null) 'turnOutputTokens': turnOutputTokens,
+          if (turnCacheReadTokens != null)
+            'turnCacheReadTokens': turnCacheReadTokens,
+          if (isCompaction) 'isCompaction': true,
         },
     ];
     return {
@@ -467,13 +533,39 @@ class ChatMessage {
     }
     final imgs = <ChatImageAttachment>[];
     final files = <ChatFileAttachment>[];
+    var blocks = const <MessageBlock>[];
+    int? turnDurationMs;
+    int? thinkingDurationMs;
+    String? modelName;
+    int? turnInputTokens;
+    int? turnOutputTokens;
+    int? turnCacheReadTokens;
+    var isCompaction = false;
     final rawImgs = m['images_json'] as String?;
     if (rawImgs != null && rawImgs.isNotEmpty) {
       final decoded = jsonDecode(rawImgs);
       if (decoded is List) {
         for (final item in decoded.whereType<Map<String, dynamic>>()) {
-          if (item['kind'] == 'file') {
+          final kind = item['kind'];
+          if (kind == 'file') {
             files.add(ChatFileAttachment.fromJson(item));
+          } else if (kind == '_meta') {
+            final rawBlocks = item['blocks'];
+            if (rawBlocks is List) {
+              blocks = List.unmodifiable(
+                rawBlocks
+                    .whereType<Map<String, dynamic>>()
+                    .map(MessageBlock.fromJson),
+              );
+            }
+            turnDurationMs = (item['turnDurationMs'] as num?)?.toInt();
+            thinkingDurationMs = (item['thinkingDurationMs'] as num?)?.toInt();
+            modelName = item['modelName'] as String?;
+            turnInputTokens = (item['turnInputTokens'] as num?)?.toInt();
+            turnOutputTokens = (item['turnOutputTokens'] as num?)?.toInt();
+            turnCacheReadTokens =
+                (item['turnCacheReadTokens'] as num?)?.toInt();
+            isCompaction = item['isCompaction'] == true;
           } else {
             imgs.add(ChatImageAttachment.fromJson(item));
           }
@@ -491,6 +583,14 @@ class ChatMessage {
       createdAt: DateTime.fromMillisecondsSinceEpoch(
         (m['created_at'] as int?) ?? 0,
       ),
+      blocks: blocks,
+      turnDurationMs: turnDurationMs,
+      thinkingDurationMs: thinkingDurationMs,
+      modelName: modelName,
+      turnInputTokens: turnInputTokens,
+      turnOutputTokens: turnOutputTokens,
+      turnCacheReadTokens: turnCacheReadTokens,
+      isCompaction: isCompaction,
     );
   }
 }

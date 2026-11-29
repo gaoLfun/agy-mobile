@@ -13,8 +13,10 @@ import 'usage_stats_screen.dart';
 import 'widgets/chat_message_list.dart';
 import 'widgets/chat_search_bar.dart';
 import 'widgets/chat_status_views.dart';
+import 'widgets/combined_model_sheet.dart';
 import 'widgets/composer_bar.dart';
 import 'widgets/composer_sheets.dart';
+import 'widgets/context_quota_sheet.dart';
 import 'widgets/elicitation_banner.dart';
 import 'widgets/expanded_composer_sheet.dart';
 import 'widgets/permission_sheet.dart';
@@ -57,6 +59,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   Timer? _atSearchTimer;
   List<String>? _atRemoteFiles;
   String _lastAtRemoteQuery = '';
+  int _permissionCursor = 0;
 
   @override
   void initState() {
@@ -457,6 +460,19 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     _fillInput(next, focus: true);
   }
 
+  /// 引用助手消息并生成 `> ` Markdown 引用块填入输入框，便于针对指定回复继续追问。
+  void _quoteReply(ChatMessage msg) {
+    final raw = msg.text.trim().isNotEmpty
+        ? msg.text.trim()
+        : (msg.thinking.trim().isNotEmpty ? msg.thinking.trim() : '上述回复');
+    final clipped = raw.length > 220 ? '${raw.substring(0, 220)}…' : raw;
+    final lines = clipped.split('\n').take(4).map((l) => '> $l').join('\n');
+    final cur = _inputCtrl.text.trim();
+    final next = cur.isEmpty ? '$lines\n\n' : '$lines\n\n$cur';
+    _hapticSelect();
+    _fillInput(next, focus: true);
+  }
+
   void _hapticSelect() {
     if (widget.controller.preferences.hapticEnabled) {
       HapticFeedback.selectionClick();
@@ -483,10 +499,16 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       builder: (context, _) {
         final ctrl = widget.controller;
         final messages = ctrl.activeMessages;
-        final perm = ctrl.currentPermission;
+        final perms = ctrl.pendingPermissions;
+        final permIdx =
+            perms.isEmpty ? 0 : _permissionCursor.clamp(0, perms.length - 1);
+        final perm = perms.isEmpty ? null : perms[permIdx];
         final elicitation = ctrl.currentElicitation;
         final planSteps = ctrl.activePlanSteps;
         final activeSid = ctrl.activeSessionId;
+        final activeTitle = ctrl.activeSession == null
+            ? null
+            : ctrl.displayTitleFor(ctrl.activeSession!);
         final searchMatches = _isSearching
             ? _findSearchMatches(messages, _searchQuery)
             : const <int>[];
@@ -513,6 +535,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
           ),
           appBar: ChatAppBar(
             activeSession: ctrl.activeSession,
+            displayTitle: activeTitle,
             phase: ctrl.phase,
             isConnected: ctrl.isConnected,
             hasActiveSession: activeSid != null,
@@ -527,6 +550,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                 : () => showSessionInfoSheet(
                       context: context,
                       session: ctrl.activeSession!,
+                      displayTitle: activeTitle,
                       messageCount: messages.length,
                       additionalDirectories: ctrl.additionalDirsFor(activeSid),
                     ),
@@ -552,6 +576,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                   phase: ctrl.phase,
                   error: ctrl.errorMessage,
                   onRetry: ctrl.connectAndSync,
+                  onOpenSettings: _openSettings,
                 ),
               if (_isSearching)
                 ChatSearchBar(
@@ -605,6 +630,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                                   messageKeys: _messageKeys,
                                   onDismissKeyboard: _dismissKeyboard,
                                   onScrollToLatest: _scrollToLatest,
+                                  onQuoteReply: _quoteReply,
                                   onEditAndResend: (t, imgs, files) {
                                     if (imgs.isNotEmpty || files.isNotEmpty) {
                                       setState(() {
@@ -650,6 +676,16 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                 PermissionBanner(
                   request: perm,
                   hapticEnabled: ctrl.preferences.hapticEnabled,
+                  totalCount: perms.length,
+                  currentIndex: permIdx,
+                  onPrev: perms.length > 1
+                      ? () => setState(() => _permissionCursor =
+                          (permIdx - 1 + perms.length) % perms.length)
+                      : null,
+                  onNext: perms.length > 1
+                      ? () => setState(
+                          () => _permissionCursor = (permIdx + 1) % perms.length)
+                      : null,
                   sourceSessionTitle: (perm.sessionId.isNotEmpty &&
                           perm.sessionId != activeSid)
                       ? ctrl.sessionTitleFor(perm.sessionId)
@@ -681,6 +717,12 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                   onSend: _send,
                 ),
                 onApplyCompact: () => _fillInput('/compact ', focus: true),
+                onTapContext: () => showContextQuotaSheet(
+                  context: context,
+                  controller: ctrl,
+                  onApplyCompact: () => _fillInput('/compact ', focus: true),
+                  onOpenUsageStats: _openUsageStats,
+                ),
                 onSelectSlashCommand: _applySlashCommand,
                 onSelectAtFile: _applyAtFile,
                 atFileCandidates: _atRemoteFiles,
@@ -704,25 +746,15 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                     ),
                   );
                 },
-                onTapModel: () => showSelectOptionSheet(
+                onTapModel: () => showCombinedModelSheet(
                   context: context,
-                  title: '选择模型',
-                  options: ctrl.availableModels,
-                  currentId: ctrl.currentModelId,
-                  onSelected: (id) {
-                    _hapticSelect();
-                    unawaited(ctrl.switchModel(id));
-                  },
+                  controller: ctrl,
+                  onSelectionHaptic: _hapticSelect,
                 ),
-                onTapThought: () => showSelectOptionSheet(
+                onTapThought: () => showCombinedModelSheet(
                   context: context,
-                  title: '选择思考深度',
-                  options: ctrl.availableThoughtLevels,
-                  currentId: ctrl.currentThoughtLevel,
-                  onSelected: (id) {
-                    _hapticSelect();
-                    unawaited(ctrl.switchThoughtLevel(id));
-                  },
+                  controller: ctrl,
+                  onSelectionHaptic: _hapticSelect,
                 ),
                 onTapMode: () => showSelectOptionSheet(
                   context: context,

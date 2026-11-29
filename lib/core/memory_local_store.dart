@@ -22,6 +22,10 @@ class MemoryLocalStore implements LocalStore {
   final Map<String, String> serverTokens;
   Map<String, int> syncedUpdatedAt;
   final Map<String, Map<String, int>> _syncedUpdatedAtByServer = {};
+  Map<String, String> sessionAliases;
+  final Map<String, Map<String, String>> _aliasesByServer = {};
+  Set<String> archivedSessionIds;
+  final Map<String, Set<String>> _archivedByServer = {};
 
   MemoryLocalStore({
     this.config = const ServerConfig(),
@@ -37,13 +41,17 @@ class MemoryLocalStore implements LocalStore {
     this.activeServerId,
     Map<String, String>? serverTokens,
     Map<String, int>? syncedUpdatedAt,
+    Map<String, String>? sessionAliases,
+    Set<String>? archivedSessionIds,
   })  : sessions = sessions ?? [],
         messages = messages ?? {},
         pinnedSessionIds = pinnedSessionIds ?? <String>{},
         preferences = preferences ?? const AppPreferences(),
         serverProfiles = serverProfiles ?? [],
         serverTokens = serverTokens ?? {},
-        syncedUpdatedAt = syncedUpdatedAt ?? {} {
+        syncedUpdatedAt = syncedUpdatedAt ?? {},
+        sessionAliases = sessionAliases ?? {},
+        archivedSessionIds = archivedSessionIds ?? <String>{} {
     if (bookmarks != null && bookmarks.isNotEmpty) {
       _bookmarksByServer['default'] = List<BookmarkedMessage>.from(bookmarks);
     }
@@ -217,11 +225,15 @@ class MemoryLocalStore implements LocalStore {
       messages.remove(sessionId);
       drafts.remove(sessionId);
       syncedUpdatedAt.remove(sessionId);
+      sessionAliases.remove(sessionId);
+      archivedSessionIds.remove(sessionId);
     } else {
       _sessionsByServer[srv]?.removeWhere((s) => s.sessionId == sessionId);
       _messagesByServer[srv]?.remove(sessionId);
       _draftsByServer[srv]?.remove(sessionId);
       _syncedUpdatedAtByServer[srv]?.remove(sessionId);
+      _aliasesByServer[srv]?.remove(sessionId);
+      _archivedByServer[srv]?.remove(sessionId);
     }
   }
 
@@ -235,6 +247,8 @@ class MemoryLocalStore implements LocalStore {
       drafts.clear();
       pinnedSessionIds = <String>{};
       syncedUpdatedAt = {};
+      sessionAliases = {};
+      archivedSessionIds = <String>{};
     } else {
       _lastSessionIdByServer.remove(srv);
       _sessionsByServer.remove(srv);
@@ -242,6 +256,8 @@ class MemoryLocalStore implements LocalStore {
       _draftsByServer.remove(srv);
       _pinnedByServer.remove(srv);
       _syncedUpdatedAtByServer.remove(srv);
+      _aliasesByServer.remove(srv);
+      _archivedByServer.remove(srv);
     }
     _bookmarksByServer.remove(srv);
   }
@@ -338,6 +354,50 @@ class MemoryLocalStore implements LocalStore {
       syncedUpdatedAt = Map<String, int>.from(map);
     } else {
       _syncedUpdatedAtByServer[sid] = Map<String, int>.from(map);
+    }
+  }
+
+  @override
+  Future<Map<String, String>> loadSessionAliases({
+    String serverId = 'default',
+  }) async {
+    final sid = _normServerId(serverId);
+    if (sid == 'default') return Map<String, String>.from(sessionAliases);
+    return Map<String, String>.from(_aliasesByServer[sid] ?? const {});
+  }
+
+  @override
+  Future<void> saveSessionAliases(
+    Map<String, String> aliases, {
+    String serverId = 'default',
+  }) async {
+    final sid = _normServerId(serverId);
+    if (sid == 'default') {
+      sessionAliases = Map<String, String>.from(aliases);
+    } else {
+      _aliasesByServer[sid] = Map<String, String>.from(aliases);
+    }
+  }
+
+  @override
+  Future<Set<String>> loadArchivedSessionIds({
+    String serverId = 'default',
+  }) async {
+    final sid = _normServerId(serverId);
+    if (sid == 'default') return Set<String>.from(archivedSessionIds);
+    return Set<String>.from(_archivedByServer[sid] ?? const <String>{});
+  }
+
+  @override
+  Future<void> saveArchivedSessionIds(
+    Set<String> ids, {
+    String serverId = 'default',
+  }) async {
+    final sid = _normServerId(serverId);
+    if (sid == 'default') {
+      archivedSessionIds = Set<String>.from(ids);
+    } else {
+      _archivedByServer[sid] = Set<String>.from(ids);
     }
   }
 }

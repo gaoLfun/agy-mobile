@@ -16,11 +16,14 @@ export 'acp_models.dart'
         AppPreferences,
         BookmarkedMessage,
         BridgeNotifyConfig,
+        DiffStat,
         ElicitationField,
         ElicitationFieldType,
         ElicitationOption,
         ElicitationRequestItem,
         FileDiffItem,
+        MessageBlock,
+        MessageBlockKind,
         ModelUsageStat,
         PlanStepItem,
         QueuedPromptItem,
@@ -85,6 +88,8 @@ abstract class _AppControllerState extends ChangeNotifier {
   String? currentThoughtLevel;
   String? _thoughtConfigOptionId;
   Set<String> pinnedSessionIds = const {};
+  Map<String, String> sessionAliases = const {};
+  Set<String> archivedSessionIds = const {};
   AppPreferences preferences = const AppPreferences();
   List<SlashCommandOption> slashCommands = const [
     SlashCommandOption(name: 'plan', description: '先制定详细实施规划'),
@@ -110,11 +115,12 @@ abstract class _AppControllerState extends ChangeNotifier {
   List<String> workspaceFiles = const [];
   String? _workspaceFilesCwd;
   final Map<String, List<String>> _sessionAdditionalDirs = {};
-
-  List<String> additionalDirsFor(String? sessionId) {
-    if (sessionId == null || sessionId.isEmpty) return const [];
-    return List.unmodifiable(_sessionAdditionalDirs[sessionId] ?? const []);
-  }
+  final Map<String, DateTime> _turnStartedAt = {};
+  final Map<String, DateTime> _thinkingStartedAt = {};
+  final Map<String, int> _thinkingAccumMs = {};
+  final Map<String, ({int input, int output, int cache})> _sessionLastUsage = {};
+  final Map<String, ({int input, int output, int cache})> _turnBaseUsage = {};
+  final Map<String, ({int input, int output, int cache})> _turnUsageDelta = {};
 
   final Set<String> _sendingSessionIds = {};
   final Set<String> _localPromptInFlight = {};
@@ -238,6 +244,7 @@ abstract class _AppControllerState extends ChangeNotifier {
   });
   ChatMessage _ensureStreamingAssistant(List<ChatMessage> list);
   void _finalizeMessageList(List<ChatMessage>? list);
+  void _finalizeTurnMetrics(String sid);
   void _recordSyncedUpdatedAt(String sid, {int? overrideMs});
 
   bool isSessionSending(String sid) =>
@@ -325,18 +332,6 @@ class AppController extends _AppControllerState
     );
   }
 
-  /// 优先返回当前活跃会话的待审批项，否则返回队列首项。
-  PermissionRequestItem? get currentPermission {
-    if (_permissionQueue.isEmpty) return null;
-    final sid = activeSessionId;
-    if (sid != null && sid.isNotEmpty) {
-      for (final p in _permissionQueue) {
-        if (p.sessionId == sid) return p;
-      }
-    }
-    return _permissionQueue.first;
-  }
-
   List<QueuedPromptItem> get queuedPrompts {
     final sid = activeSessionId;
     if (sid == null) return const [];
@@ -380,6 +375,12 @@ class AppController extends _AppControllerState
     );
     pinnedSessionIds = Set.unmodifiable(
       await store.loadPinnedSessionIds(serverId: _currentServerId),
+    );
+    sessionAliases = Map.unmodifiable(
+      await store.loadSessionAliases(serverId: _currentServerId),
+    );
+    archivedSessionIds = Set.unmodifiable(
+      await store.loadArchivedSessionIds(serverId: _currentServerId),
     );
     preferences = await store.loadPreferences();
     final lastSid = await store.loadLastSessionId(serverId: _currentServerId);
@@ -430,6 +431,8 @@ class AppController extends _AppControllerState
     List<PlanStepItem>? planSteps,
     List<ElicitationRequestItem>? elicitations,
     AccountQuotaReport? accountQuota,
+    Map<String, String>? sessionAliases,
+    Set<String>? archivedSessionIds,
   }) {
     if (config != null) this.config = config;
     if (phase != null) this.phase = phase;
@@ -502,6 +505,12 @@ class AppController extends _AppControllerState
     }
     if (accountQuota != null) {
       this.accountQuota = accountQuota;
+    }
+    if (sessionAliases != null) {
+      this.sessionAliases = Map.unmodifiable(sessionAliases);
+    }
+    if (archivedSessionIds != null) {
+      this.archivedSessionIds = Set.unmodifiable(archivedSessionIds);
     }
     _notifySafe();
   }
@@ -618,6 +627,7 @@ class AppController extends _AppControllerState
     _turnNotifiedSessions.remove(sid);
     _localPromptInFlight.add(sid);
     _sendingSessionIds.add(sid);
+    _beginTurnMetrics(sid);
     errorMessage = null;
     _notifySafe();
     unawaited(store.saveMessages(sid, list, serverId: _currentServerId));
@@ -703,7 +713,7 @@ class AppController extends _AppControllerState
       }
     } finally {
       if (!stillRunningRemotely) {
-        _finalizeMessageList(_messagesBySession[sid]);
+        _finalizeMessageList(_messagesBySession[sid], sessionId: sid);
         _sendingSessionIds.remove(sid);
       }
       unawaited(store.saveMessages(
@@ -741,7 +751,9 @@ class AppController extends _AppControllerState
       if (m.role == ChatRole.assistant &&
           (m.text.isNotEmpty ||
               m.thinking.isNotEmpty ||
-              m.toolCalls.isNotEmpty)) {
+              m.toolCalls.isNotEmpty ||
+              m.isCompaction ||
+              m.blocks.isNotEmpty)) {
         return true;
       }
     }

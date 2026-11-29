@@ -73,6 +73,18 @@ abstract class LocalStore {
     Map<String, int> map, {
     String serverId = 'default',
   });
+  /// 读取本地会话别名映射（按 serverId 隔离）。
+  Future<Map<String, String>> loadSessionAliases({String serverId = 'default'});
+  Future<void> saveSessionAliases(
+    Map<String, String> aliases, {
+    String serverId = 'default',
+  });
+  /// 读取本地已归档隐藏的会话 ID 集合（按 serverId 隔离）。
+  Future<Set<String>> loadArchivedSessionIds({String serverId = 'default'});
+  Future<void> saveArchivedSessionIds(
+    Set<String> ids, {
+    String serverId = 'default',
+  });
 }
 
 class DeviceLocalStore implements LocalStore {
@@ -87,6 +99,8 @@ class DeviceLocalStore implements LocalStore {
   static const _kServerProfiles = 'agy_server_profiles_v1';
   static const _kActiveServerId = 'agy_active_server_id_v1';
   static const _kSyncedUpdatedAt = 'agy_synced_updated_at_v1';
+  static const _kSessionAliases = 'agy_session_aliases_v1';
+  static const _kArchivedSessions = 'agy_archived_sessions_v1';
 
   final FlutterSecureStorage _secureStorage = const FlutterSecureStorage(
     iOptions: IOSOptions(accessibility: KeychainAccessibility.first_unlock),
@@ -106,20 +120,18 @@ class DeviceLocalStore implements LocalStore {
     return trimmed.isEmpty ? 'default' : trimmed;
   }
 
-  String _lastSessionKey(String serverId) {
+  String _scopedKey(String base, String serverId) {
     final sid = _normServerId(serverId);
-    return sid == 'default' ? _kLastSession : '${_kLastSession}_$sid';
+    return sid == 'default' ? base : '${base}_$sid';
   }
 
-  String _pinnedKey(String serverId) {
-    final sid = _normServerId(serverId);
-    return sid == 'default' ? _kPinnedSessions : '${_kPinnedSessions}_$sid';
-  }
-
-  String _syncedUpdatedAtKey(String serverId) {
-    final sid = _normServerId(serverId);
-    return sid == 'default' ? _kSyncedUpdatedAt : '${_kSyncedUpdatedAt}_$sid';
-  }
+  String _lastSessionKey(String serverId) => _scopedKey(_kLastSession, serverId);
+  String _pinnedKey(String serverId) => _scopedKey(_kPinnedSessions, serverId);
+  String _syncedUpdatedAtKey(String serverId) =>
+      _scopedKey(_kSyncedUpdatedAt, serverId);
+  String _aliasesKey(String serverId) => _scopedKey(_kSessionAliases, serverId);
+  String _archivedKey(String serverId) =>
+      _scopedKey(_kArchivedSessions, serverId);
 
   String _draftKey(String sessionId, String serverId) {
     final sid = _normServerId(serverId);
@@ -513,6 +525,14 @@ class DeviceLocalStore implements LocalStore {
     if (synced.remove(sessionId) != null) {
       await saveSyncedUpdatedAt(synced, serverId: srv);
     }
+    final aliases = await loadSessionAliases(serverId: srv);
+    if (aliases.remove(sessionId) != null) {
+      await saveSessionAliases(aliases, serverId: srv);
+    }
+    final archived = await loadArchivedSessionIds(serverId: srv);
+    if (archived.remove(sessionId)) {
+      await saveArchivedSessionIds(archived, serverId: srv);
+    }
   }
 
   @override
@@ -534,6 +554,8 @@ class DeviceLocalStore implements LocalStore {
       await prefs.remove(_lastSessionKey(sid));
       await prefs.remove(_pinnedKey(sid));
       await prefs.remove(_syncedUpdatedAtKey(sid));
+      await prefs.remove(_aliasesKey(sid));
+      await prefs.remove(_archivedKey(sid));
       final nonDefaultPrefix = '${_kDraftPrefix}srv_${sid}_';
       final anyNonDefaultPrefix = '${_kDraftPrefix}srv_';
       final keysToRemove = prefs.getKeys().where((k) {
@@ -706,5 +728,54 @@ class DeviceLocalStore implements LocalStore {
     String serverId = 'default',
   }) async {
     await _prefs?.setString(_syncedUpdatedAtKey(serverId), jsonEncode(map));
+  }
+
+  @override
+  Future<Map<String, String>> loadSessionAliases({
+    String serverId = 'default',
+  }) async {
+    final raw = _prefs?.getString(_aliasesKey(serverId));
+    if (raw == null || raw.isEmpty) return {};
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is Map<String, dynamic>) {
+        final out = <String, String>{};
+        decoded.forEach((key, value) {
+          if (value is String && value.trim().isNotEmpty) {
+            out[key] = value.trim();
+          }
+        });
+        return out;
+      }
+    } catch (_) {}
+    return {};
+  }
+
+  @override
+  Future<void> saveSessionAliases(
+    Map<String, String> aliases, {
+    String serverId = 'default',
+  }) async {
+    await _prefs?.setString(_aliasesKey(serverId), jsonEncode(aliases));
+  }
+
+  @override
+  Future<Set<String>> loadArchivedSessionIds({
+    String serverId = 'default',
+  }) async {
+    final list = _prefs?.getStringList(_archivedKey(serverId));
+    if (list == null) return <String>{};
+    return list.where((e) => e.isNotEmpty).toSet();
+  }
+
+  @override
+  Future<void> saveArchivedSessionIds(
+    Set<String> ids, {
+    String serverId = 'default',
+  }) async {
+    await _prefs?.setStringList(
+      _archivedKey(serverId),
+      ids.where((e) => e.isNotEmpty).toList(),
+    );
   }
 }

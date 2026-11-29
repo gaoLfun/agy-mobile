@@ -82,6 +82,17 @@ class _UsageStatsScreenState extends State<UsageStatsScreen> {
             child: ListView(
               padding: const EdgeInsets.fromLTRB(16, 12, 16, 20),
               children: [
+                // 将官方账号剩余额度卡片置顶，无需翻过长账本即可查看 5h / 周额度
+                AccountQuotaCard(
+                  report: ctrl.accountQuota,
+                  isLoading: ctrl.isLoadingQuota,
+                  error: ctrl.quotaError,
+                  isConnected: ctrl.isConnected,
+                  onRefresh: () => unawaited(
+                    ctrl.loadAccountQuota(force: ctrl.accountQuota != null),
+                  ),
+                ),
+                const SizedBox(height: 14),
                 SegmentedButton<String>(
                   showSelectedIcon: false,
                   style: SegmentedButton.styleFrom(
@@ -197,16 +208,6 @@ class _UsageStatsScreenState extends State<UsageStatsScreen> {
                       formatTokens: _formatTokens,
                     ),
                 ],
-                const SizedBox(height: 16),
-                AccountQuotaCard(
-                  report: ctrl.accountQuota,
-                  isLoading: ctrl.isLoadingQuota,
-                  error: ctrl.quotaError,
-                  isConnected: ctrl.isConnected,
-                  onRefresh: () => unawaited(
-                    ctrl.loadAccountQuota(force: ctrl.accountQuota != null),
-                  ),
-                ),
                 const SizedBox(height: 16),
                 Container(
                   padding: const EdgeInsets.symmetric(

@@ -4,7 +4,9 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/acp_models.dart';
+import '../../core/acp_parsers.dart';
 import '../theme.dart';
+import 'diff_stat_badge.dart';
 
 /// 弹出文件变更 Diff 审查底部弹窗。
 void showDiffViewerSheet({
@@ -35,6 +37,7 @@ class DiffViewerSheet extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final totalStat = aggregateDiffStat(diffs);
     final sheetHeight = (MediaQuery.sizeOf(context).height * 0.78).clamp(
       340.0,
       680.0,
@@ -55,13 +58,26 @@ class DiffViewerSheet extends StatelessWidget {
                 ),
                 const SizedBox(width: 8),
                 Expanded(
-                  child: Text(
-                    '$title (${diffs.length})',
-                    style: theme.textTheme.titleMedium?.copyWith(
-                      fontWeight: FontWeight.w600,
-                    ),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
+                  child: Row(
+                    children: [
+                      Flexible(
+                        child: Text(
+                          '$title (${diffs.length})',
+                          style: theme.textTheme.titleMedium?.copyWith(
+                            fontWeight: FontWeight.w600,
+                          ),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                      if (!totalStat.isEmpty) ...[
+                        const SizedBox(width: 8),
+                        DiffStatBadge(
+                          added: totalStat.added,
+                          removed: totalStat.removed,
+                        ),
+                      ],
+                    ],
                   ),
                 ),
                 IconButton(
@@ -181,27 +197,11 @@ class _FileDiffCard extends StatelessWidget {
                   ),
                 ),
                 const SizedBox(width: 8),
-                if (additions > 0)
-                  _CountBadge(
-                    label: '+$additions',
-                    bg: isDark
-                        ? const Color(0xFF14532D)
-                        : const Color(0xFFDCFCE7),
-                    fg: isDark
-                        ? const Color(0xFF86EFAC)
-                        : const Color(0xFF15803D),
-                  ),
-                if (additions > 0 && deletions > 0) const SizedBox(width: 4),
-                if (deletions > 0)
-                  _CountBadge(
-                    label: '-$deletions',
-                    bg: isDark
-                        ? const Color(0xFF7F1D1D)
-                        : const Color(0xFFFEE2E2),
-                    fg: isDark
-                        ? const Color(0xFFFCA5A5)
-                        : const Color(0xFFB91C1C),
-                  ),
+                DiffStatBadge(
+                  added: additions,
+                  removed: deletions,
+                  compact: true,
+                ),
               ],
             ),
           ),
@@ -229,34 +229,6 @@ class _FileDiffCard extends StatelessWidget {
               ),
             ),
         ],
-      ),
-    );
-  }
-}
-
-class _CountBadge extends StatelessWidget {
-  final String label;
-  final Color bg;
-  final Color fg;
-
-  const _CountBadge({required this.label, required this.bg, required this.fg});
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-      decoration: BoxDecoration(
-        color: bg,
-        borderRadius: BorderRadius.circular(6),
-      ),
-      child: Text(
-        label,
-        style: Theme.of(context).textTheme.labelSmall?.copyWith(
-              color: fg,
-              fontFamily: AgyTheme.monoFont,
-              fontFamilyFallback: AgyTheme.fontFallback,
-              fontWeight: FontWeight.w600,
-            ),
       ),
     );
   }

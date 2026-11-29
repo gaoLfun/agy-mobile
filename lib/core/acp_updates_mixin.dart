@@ -1,8 +1,25 @@
 part of 'app_controller.dart';
 
-/// ACP 实时通知处理（含 session_info/config_option/usage/plan/tool_call）、
+/// ACP 实时通知处理（含时间线保序块、轮次耗时/Token 统计、压缩标记、多条审批队列）、
 /// Elicitation 问答表单、会话级流层软免审、运行中插话（Steering）与官方配额查询。
 mixin _AcpUpdatesMixin on _AppControllerState {
+  /// 当前全部待审批权限请求列表（优先将当前活跃会话排在前面，供 UI 展示 1/N 计数器与左右切换）。
+  List<PermissionRequestItem> get pendingPermissions {
+    if (_permissionQueue.isEmpty) return const [];
+    final sid = activeSessionId;
+    if (sid == null || sid.isEmpty) return List.unmodifiable(_permissionQueue);
+    return List.unmodifiable([
+      ..._permissionQueue.where((p) => p.sessionId == sid),
+      ..._permissionQueue.where((p) => p.sessionId != sid),
+    ]);
+  }
+
+  /// 优先返回当前活跃会话的待审批项，否则返回队列首项。
+  PermissionRequestItem? get currentPermission {
+    final list = pendingPermissions;
+    return list.isEmpty ? null : list.first;
+  }
+
   /// 当前活跃会话的实时任务清单（来自 ACP `plan` 通知）。
   List<PlanStepItem> get activePlanSteps {
     final sid = activeSessionId;
@@ -252,79 +269,225 @@ mixin _AcpUpdatesMixin on _AppControllerState {
     });
   }
 
-  /// 动态应用 ACP `configOptions` 数组（供 `config_option_update` 与 `setConfigOption` 回包共用）。
-  @override
-  void _applyConfigOptionsList(
-    Object? rawConfigs, {
-    required String targetSessionId,
-  }) {
-    if (rawConfigs is! List) return;
-    if (activeSessionId != targetSessionId) return;
+  bool _isLiveTurnUpdate(String sid, bool isStaging) =>
+      !isStaging &&
+      (_sendingSessionIds.contains(sid) ||
+          _localPromptInFlight.contains(sid) ||
+          !_loadTailWindowUntil.containsKey(sid));
 
-    var sawThoughtOption = false;
-    for (final c in rawConfigs) {
-      if (c is! Map<String, dynamic>) continue;
-      final cid = (c['id'] as String?) ?? '';
-      final cat = (c['category'] as String?) ?? '';
+  void _beginTurnMetrics(String sid) {
+    _turnStartedAt[sid] = DateTime.now();
+    _thinkingStartedAt.remove(sid);
+    _thinkingAccumMs.remove(sid);
+    _turnBaseUsage[sid] =
+        _sessionLastUsage[sid] ?? (input: 0, output: 0, cache: 0);
+    _turnUsageDelta.remove(sid);
+  }
 
-      if (cat == 'model' || cid == 'model') {
-        if (cid.isNotEmpty) _modelConfigOptionId = cid;
-        final cur = c['currentValue'] as String?;
-        if (cur != null && cur.isNotEmpty) {
-          currentModelId = cur;
-        }
-        final opts = _parseConfigSelectOptions(c['options']);
-        if (opts.isNotEmpty) {
-          availableModels = opts;
-        }
-      } else if (cat == 'mode' || cid == 'mode') {
-        final cur = c['currentValue'] as String?;
-        if (cur != null && cur.isNotEmpty) {
-          currentModeId = cur;
-        }
-        final opts = _parseConfigSelectOptions(c['options']);
-        if (opts.isNotEmpty) {
-          availableModes = opts;
-        }
-      } else if (cat == 'thought_level' || cid == 'thought_level') {
-        sawThoughtOption = true;
-        if (cid.isNotEmpty) _thoughtConfigOptionId = cid;
-        final cur = c['currentValue'] as String?;
-        final opts = _parseConfigSelectOptions(c['options']);
-        availableThoughtLevels = opts;
-        currentThoughtLevel = (cur != null && cur.isNotEmpty) ? cur : null;
-      }
+  void _ensureLiveTurnStarted(String sid) {
+    if (!_turnStartedAt.containsKey(sid)) {
+      _beginTurnMetrics(sid);
     }
+  }
 
-    // 若服务端下发了完整 configOptions 且不再包含思考档位（如无档位模型），自动清空以隐藏选择器
-    if (!sawThoughtOption && rawConfigs.isNotEmpty) {
-      final hasAnyModelOrMode = rawConfigs.any(
-        (c) =>
-            c is Map<String, dynamic> &&
-            ((c['category'] == 'model' || c['id'] == 'model') ||
-                (c['category'] == 'mode' || c['id'] == 'mode')),
-      );
-      if (hasAnyModelOrMode) {
-        availableThoughtLevels = const [];
-        currentThoughtLevel = null;
+  void _startThinkingSpan(String sid) {
+    _thinkingStartedAt.putIfAbsent(sid, DateTime.now);
+  }
+
+  void _closeThinkingSpan(String sid) {
+    final started = _thinkingStartedAt.remove(sid);
+    if (started != null) {
+      final elapsed = DateTime.now().difference(started).inMilliseconds;
+      if (elapsed > 0) {
+        _thinkingAccumMs[sid] = (_thinkingAccumMs[sid] ?? 0) + elapsed;
       }
     }
   }
 
-  List<SelectOption> _parseConfigSelectOptions(Object? raw) {
-    if (raw is! List) return const [];
-    final out = <SelectOption>[];
-    for (final o in raw) {
-      if (o is! Map<String, dynamic>) continue;
-      final val = (o['value'] as String?) ?? (o['id'] as String?) ?? '';
-      if (val.isEmpty) continue;
-      out.add(SelectOption(
-        id: val,
-        name: (o['name'] as String?) ?? val,
-        description: (o['description'] as String?) ?? '',
-      ));
+  String? _resolveTurnModelName(String sid) {
+    if (sid != activeSessionId) return null;
+    final mid = currentModelId;
+    if (mid == null || mid.isEmpty) return null;
+    for (final m in availableModels) {
+      if (m.id == mid) return m.name;
     }
+    return mid;
+  }
+
+  @override
+  void _finalizeTurnMetrics(String sid) {
+    _closeThinkingSpan(sid);
+    final startAt = _turnStartedAt.remove(sid);
+    final thinkMs = _thinkingAccumMs.remove(sid);
+    final usageDelta = _turnUsageDelta.remove(sid);
+    _turnBaseUsage.remove(sid);
+    final list = _messagesBySession[sid];
+    if (list == null || list.isEmpty) return;
+
+    var targetIdx = -1;
+    for (var i = list.length - 1; i >= 0; i--) {
+      final m = list[i];
+      if (m.role == ChatRole.assistant) {
+        targetIdx = i;
+        break;
+      }
+      if (m.role == ChatRole.user) break;
+    }
+    if (targetIdx < 0) return;
+
+    final msg = list[targetIdx];
+    final turnMs = msg.turnDurationMs ??
+        (startAt != null
+            ? DateTime.now().difference(startAt).inMilliseconds.clamp(0, 86400000)
+            : null);
+    final finalThinkMs = msg.thinkingDurationMs ??
+        ((thinkMs != null && thinkMs > 0) ? thinkMs : null);
+    final model = (msg.modelName != null && msg.modelName!.isNotEmpty)
+        ? msg.modelName
+        : _resolveTurnModelName(sid);
+    final hasUsage = usageDelta != null &&
+        (usageDelta.input > 0 || usageDelta.output > 0 || usageDelta.cache > 0);
+    list[targetIdx] = msg.copyWith(
+      turnDurationMs: turnMs,
+      thinkingDurationMs: finalThinkMs,
+      modelName: model,
+      turnInputTokens: msg.turnInputTokens ?? (hasUsage ? usageDelta.input : null),
+      turnOutputTokens:
+          msg.turnOutputTokens ?? (hasUsage ? usageDelta.output : null),
+      turnCacheReadTokens:
+          msg.turnCacheReadTokens ?? (hasUsage ? usageDelta.cache : null),
+    );
+  }
+
+  int? _firstTokenInt(Map raw, List<String> keys) {
+    for (final k in keys) {
+      final v = raw[k];
+      if (v is num) return v.toInt();
+    }
+    return null;
+  }
+
+  void _recordUsageUpdateTokens(
+    String sid,
+    Map<String, dynamic> update,
+    List<ChatMessage> list,
+    bool isStaging,
+  ) {
+    final rawDelta = update['delta'] ?? update['turnUsage'];
+    final isExplicitDelta = rawDelta is Map || update['isDelta'] == true;
+    final src = rawDelta is Map
+        ? rawDelta
+        : (update['usage'] is Map ? update['usage'] as Map : update);
+    final inTok = _firstTokenInt(
+      src,
+      const ['inputTokens', 'input_tokens', 'promptTokens'],
+    );
+    final outTok = _firstTokenInt(
+      src,
+      const ['outputTokens', 'output_tokens', 'completionTokens'],
+    );
+    final cacheTok = _firstTokenInt(src, const [
+      'cacheReadTokens', 'cache_read_tokens',
+      'cacheReadInputTokens', 'cache_read_input_tokens', 'cachedTokens',
+    ]);
+    if (inTok == null && outTok == null && cacheTok == null) return;
+
+    if (isExplicitDelta) {
+      final prev = _turnUsageDelta[sid] ?? (input: 0, output: 0, cache: 0);
+      _turnUsageDelta[sid] = (
+        input: prev.input + (inTok ?? 0),
+        output: prev.output + (outTok ?? 0),
+        cache: prev.cache + (cacheTok ?? 0),
+      );
+    } else {
+      final base = _turnBaseUsage[sid];
+      final cumulative = base != null &&
+          (base.input > 0 || base.output > 0 || base.cache > 0) &&
+          (inTok ?? base.input) >= base.input &&
+          (outTok ?? base.output) >= base.output &&
+          (cacheTok ?? base.cache) >= base.cache;
+      _turnUsageDelta[sid] = (
+        input: cumulative ? (inTok != null ? inTok - base.input : 0) : (inTok ?? 0),
+        output: cumulative ? (outTok != null ? outTok - base.output : 0) : (outTok ?? 0),
+        cache: cumulative ? (cacheTok != null ? cacheTok - base.cache : 0) : (cacheTok ?? 0),
+      );
+      _sessionLastUsage[sid] = (
+        input: inTok ?? _sessionLastUsage[sid]?.input ?? 0,
+        output: outTok ?? _sessionLastUsage[sid]?.output ?? 0,
+        cache: cacheTok ?? _sessionLastUsage[sid]?.cache ?? 0,
+      );
+    }
+
+    final delta = _turnUsageDelta[sid];
+    if (!isStaging &&
+        delta != null &&
+        list.isNotEmpty &&
+        list.last.role == ChatRole.assistant &&
+        (list.last.isStreaming || _turnStartedAt.containsKey(sid))) {
+      final rawModel =
+          (update['model'] as String?) ?? (update['modelName'] as String?);
+      list[list.length - 1] = list.last.copyWith(
+        turnInputTokens: delta.input > 0 ? delta.input : null,
+        turnOutputTokens: delta.output > 0 ? delta.output : null,
+        turnCacheReadTokens: delta.cache > 0 ? delta.cache : null,
+        modelName: (rawModel != null && rawModel.trim().isNotEmpty)
+            ? rawModel.trim()
+            : list.last.modelName,
+      );
+    }
+  }
+
+  /// 按真实到达顺序向消息 blocks 列表追加或合并同类流式块（thinking/text 相邻合并，toolCall 按 ID 去重保序）。
+  List<MessageBlock> _appendBlock(List<MessageBlock> existing, MessageBlock next) {
+    final out = List<MessageBlock>.from(existing);
+    if ((next.kind == MessageBlockKind.thinking ||
+            next.kind == MessageBlockKind.text) &&
+        out.isNotEmpty &&
+        out.last.kind == next.kind) {
+      out[out.length - 1] = out.last.copyWith(text: out.last.text + next.text);
+      return List.unmodifiable(out);
+    }
+    if (next.kind == MessageBlockKind.toolCall &&
+        next.toolCallId != null &&
+        out.any((b) =>
+            b.kind == MessageBlockKind.toolCall &&
+            b.toolCallId == next.toolCallId)) {
+      return existing;
+    }
+    out.add(next);
     return List.unmodifiable(out);
+  }
+
+  void _appendCompactionNotice(List<ChatMessage> list, String label) {
+    final clean = label.trim().isNotEmpty ? label.trim() : '已压缩上下文';
+    if (list.isNotEmpty &&
+        list.last.role == ChatRole.assistant &&
+        list.last.isStreaming) {
+      final last = list.last;
+      final blocks = _appendBlock(
+        last.blocks,
+        MessageBlock(kind: MessageBlockKind.compaction, text: clean),
+      );
+      list[list.length - 1] = last.copyWith(blocks: blocks, isCompaction: true);
+      return;
+    }
+    list.add(ChatMessage(
+      id: 'cmp-${DateTime.now().millisecondsSinceEpoch}-${_msgSeq++}',
+      role: ChatRole.system,
+      text: clean,
+      createdAt: DateTime.now(),
+      isCompaction: true,
+      blocks: [MessageBlock(kind: MessageBlockKind.compaction, text: clean)],
+    ));
+  }
+
+  bool _isFollowingCompactCommand(List<ChatMessage> list) {
+    for (var i = list.length - 1; i >= 0; i--) {
+      if (list[i].role == ChatRole.user) {
+        return list[i].text.trim().toLowerCase() == '/compact';
+      }
+    }
+    return false;
   }
 
   void _handleSessionUpdate(Map<String, dynamic> params) {
@@ -383,19 +546,61 @@ mixin _AcpUpdatesMixin on _AppControllerState {
       case 'agent_thought_chunk':
         final delta = extractTextContent(update['content']);
         if (delta.isEmpty) return;
+        if (_isLiveTurnUpdate(sid, isStaging)) {
+          _ensureLiveTurnStarted(sid);
+          _startThinkingSpan(sid);
+        }
         final last = _ensureStreamingAssistant(list);
-        list[list.length - 1] = last.copyWith(thinking: last.thinking + delta);
+        final blocks = _appendBlock(
+          last.blocks,
+          MessageBlock(kind: MessageBlockKind.thinking, text: delta),
+        );
+        list[list.length - 1] = last.copyWith(
+          thinking: last.thinking + delta,
+          blocks: blocks,
+        );
         break;
 
       case 'agent_message_chunk':
-        final delta = extractTextContent(update['content']);
+        final rawContent = update['content'];
+        final delta = extractTextContent(rawContent);
+        final isExplicitCompaction = update['compacted'] == true ||
+            (rawContent is Map && rawContent['type'] == 'compaction');
+        if (isExplicitCompaction) {
+          _appendCompactionNotice(
+            list,
+            delta.isNotEmpty ? delta : '已压缩上下文',
+          );
+          break;
+        }
         if (delta.isEmpty) return;
+        if (_isLiveTurnUpdate(sid, isStaging)) {
+          _ensureLiveTurnStarted(sid);
+          _closeThinkingSpan(sid);
+        }
         final last = _ensureStreamingAssistant(list);
-        list[list.length - 1] = last.copyWith(text: last.text + delta);
+        final isCompactReply =
+            last.isCompaction || (!isStaging && _isFollowingCompactCommand(list));
+        final baseBlocks = (isCompactReply && last.blocks.isEmpty)
+            ? const [MessageBlock(kind: MessageBlockKind.compaction, text: '已压缩上下文')]
+            : last.blocks;
+        final blocks = _appendBlock(
+          baseBlocks,
+          MessageBlock(kind: MessageBlockKind.text, text: delta),
+        );
+        list[list.length - 1] = last.copyWith(
+          text: last.text + delta,
+          blocks: blocks,
+          isCompaction: isCompactReply,
+        );
         break;
 
       case 'tool_call':
       case 'tool_call_update':
+        if (_isLiveTurnUpdate(sid, isStaging)) {
+          _ensureLiveTurnStarted(sid);
+          _closeThinkingSpan(sid);
+        }
         final tid = (update['toolCallId'] as String?) ?? 'tc-${_msgSeq++}';
         final title = (update['title'] as String?) ?? '';
         final toolKind = (update['kind'] as String?) ?? '';
@@ -430,7 +635,24 @@ mixin _AcpUpdatesMixin on _AppControllerState {
             structured: structured,
           ));
         }
-        list[list.length - 1] = last.copyWith(toolCalls: tools);
+        final blocks = _appendBlock(
+          last.blocks,
+          MessageBlock(kind: MessageBlockKind.toolCall, toolCallId: tid),
+        );
+        list[list.length - 1] = last.copyWith(toolCalls: tools, blocks: blocks);
+        break;
+
+      case 'compaction':
+      case 'session_compacted':
+      case 'context_compacted':
+      case 'compaction_completed':
+        final rawLabel = (update['summary'] as String?) ??
+            (update['message'] as String?) ??
+            extractTextContent(update['content']);
+        _appendCompactionNotice(
+          list,
+          rawLabel.trim().isNotEmpty ? rawLabel.trim() : '已压缩上下文',
+        );
         break;
 
       case 'available_commands_update':
@@ -497,6 +719,7 @@ mixin _AcpUpdatesMixin on _AppControllerState {
             activeContextLimit = rawLimit.toInt();
           }
         }
+        _recordUsageUpdateTokens(sid, update, list, isStaging);
         break;
 
       case 'plan':

@@ -177,34 +177,57 @@ class ProjectGroupHeader extends StatelessWidget {
 
 class DrawerSessionTile extends StatelessWidget {
   final SessionSummary item;
+  final String? displayTitle;
   final String subtitle;
   final bool selected;
   final bool pinned;
+  final bool archived;
   final SessionRunStatus runStatus;
   final VoidCallback onTap;
   final VoidCallback? onLongPress;
   final VoidCallback onTogglePin;
+  final VoidCallback? onMoreActions;
 
   const DrawerSessionTile({
     super.key,
     required this.item,
+    this.displayTitle,
     required this.subtitle,
     required this.selected,
     required this.pinned,
+    this.archived = false,
     this.runStatus = SessionRunStatus.idle,
     required this.onTap,
     this.onLongPress,
     required this.onTogglePin,
+    this.onMoreActions,
   });
 
   Widget? _buildSubtitleRow(ThemeData theme) {
     final badge = _SessionStatusBadge(status: runStatus);
     final hasBadge = runStatus != SessionRunStatus.idle;
-    if (!hasBadge && subtitle.isEmpty) return null;
+    if (!hasBadge && !archived && subtitle.isEmpty) return null;
     return Padding(
       padding: const EdgeInsets.only(top: 2),
       child: Row(
         children: [
+          if (archived) ...[
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+              decoration: BoxDecoration(
+                color: theme.colorScheme.surfaceContainerHighest,
+                borderRadius: BorderRadius.circular(5),
+              ),
+              child: Text(
+                '已归档',
+                style: theme.textTheme.labelSmall?.copyWith(
+                  color: theme.colorScheme.onSurfaceVariant,
+                  fontSize: 10,
+                ),
+              ),
+            ),
+            if (hasBadge || subtitle.isNotEmpty) const SizedBox(width: 5),
+          ],
           if (hasBadge) ...[
             badge,
             if (subtitle.isNotEmpty) const SizedBox(width: 6),
@@ -228,6 +251,9 @@ class DrawerSessionTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final titleText = (displayTitle != null && displayTitle!.trim().isNotEmpty)
+        ? displayTitle!.trim()
+        : item.title;
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 1),
       child: ListTile(
@@ -241,31 +267,217 @@ class DrawerSessionTile extends StatelessWidget {
           borderRadius: BorderRadius.circular(10),
         ),
         title: Text(
-          item.title,
+          titleText,
           maxLines: 1,
           overflow: TextOverflow.ellipsis,
           style: theme.textTheme.bodyMedium?.copyWith(
             fontWeight: selected ? FontWeight.w600 : FontWeight.normal,
+            color: archived ? theme.colorScheme.onSurfaceVariant : null,
           ),
         ),
         subtitle: _buildSubtitleRow(theme),
-        trailing: IconButton(
-          tooltip: pinned ? '取消置顶' : '置顶会话',
-          visualDensity: VisualDensity.compact,
-          constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
-          padding: EdgeInsets.zero,
-          icon: Icon(
-            pinned ? Icons.push_pin_rounded : Icons.push_pin_outlined,
-            size: 16,
-            color: pinned
-                ? theme.colorScheme.primary
-                : theme.colorScheme.onSurfaceVariant.withValues(alpha: 0.7),
-          ),
-          onPressed: onTogglePin,
+        trailing: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            IconButton(
+              tooltip: pinned ? '取消置顶' : '置顶会话',
+              visualDensity: VisualDensity.compact,
+              constraints: const BoxConstraints(minWidth: 28, minHeight: 32),
+              padding: EdgeInsets.zero,
+              icon: Icon(
+                pinned ? Icons.push_pin_rounded : Icons.push_pin_outlined,
+                size: 16,
+                color: pinned
+                    ? theme.colorScheme.primary
+                    : theme.colorScheme.onSurfaceVariant.withValues(alpha: 0.7),
+              ),
+              onPressed: onTogglePin,
+            ),
+            if (onMoreActions != null)
+              IconButton(
+                tooltip: '会话操作',
+                visualDensity: VisualDensity.compact,
+                constraints: const BoxConstraints(minWidth: 28, minHeight: 32),
+                padding: EdgeInsets.zero,
+                icon: Icon(
+                  Icons.more_horiz_rounded,
+                  size: 17,
+                  color: theme.colorScheme.onSurfaceVariant.withValues(alpha: 0.8),
+                ),
+                onPressed: onMoreActions,
+              ),
+          ],
         ),
         onTap: onTap,
-        onLongPress: onLongPress,
+        onLongPress: onLongPress ?? onMoreActions,
       ),
+    );
+  }
+}
+
+/// 会话长按/菜单弹窗：支持本地重命名、置顶、本地归档隐藏与关闭会话。
+void showSessionActionsSheet({
+  required BuildContext context,
+  required String displayTitle,
+  required bool pinned,
+  required bool archived,
+  required VoidCallback onRename,
+  required VoidCallback onTogglePin,
+  required VoidCallback onToggleArchive,
+  required VoidCallback onCloseSession,
+}) {
+  final theme = Theme.of(context);
+  showModalBottomSheet<void>(
+    context: context,
+    showDragHandle: true,
+    builder: (ctx) => SafeArea(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: Text(
+                displayTitle,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: theme.textTheme.titleSmall?.copyWith(
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
+          ),
+          const Divider(height: 1),
+          ListTile(
+            leading: const Icon(Icons.edit_outlined),
+            title: const Text('重命名（本地别名）'),
+            onTap: () {
+              Navigator.of(ctx).pop();
+              onRename();
+            },
+          ),
+          ListTile(
+            leading: Icon(
+              pinned ? Icons.push_pin_rounded : Icons.push_pin_outlined,
+            ),
+            title: Text(pinned ? '取消置顶' : '置顶会话'),
+            onTap: () {
+              Navigator.of(ctx).pop();
+              onTogglePin();
+            },
+          ),
+          ListTile(
+            leading: Icon(
+              archived ? Icons.unarchive_outlined : Icons.archive_outlined,
+            ),
+            title: Text(archived ? '取消归档' : '归档隐藏（本地）'),
+            subtitle: Text(
+              archived ? '恢复到默认会话列表展示' : '仅在本地列表中折叠隐藏，不关闭远端会话',
+              style: theme.textTheme.labelSmall?.copyWith(
+                color: theme.colorScheme.onSurfaceVariant,
+              ),
+            ),
+            onTap: () {
+              Navigator.of(ctx).pop();
+              onToggleArchive();
+            },
+          ),
+          ListTile(
+            leading: Icon(
+              Icons.delete_outline_rounded,
+              color: theme.colorScheme.error,
+            ),
+            title: Text(
+              '关闭并移除会话',
+              style: TextStyle(color: theme.colorScheme.error),
+            ),
+            onTap: () {
+              Navigator.of(ctx).pop();
+              onCloseSession();
+            },
+          ),
+        ],
+      ),
+    ),
+  );
+}
+
+/// 弹出会话本地别名重命名对话框（留空或点恢复即清除别名）。
+Future<void> showRenameSessionDialog({
+  required BuildContext context,
+  required String currentTitle,
+  required String originalTitle,
+  required ValueChanged<String> onSubmit,
+}) async {
+  final result = await showDialog<String>(
+    context: context,
+    builder: (ctx) => _RenameSessionDialog(
+      currentTitle: currentTitle,
+      originalTitle: originalTitle,
+    ),
+  );
+  if (result != null) {
+    onSubmit(result);
+  }
+}
+
+class _RenameSessionDialog extends StatefulWidget {
+  final String currentTitle;
+  final String originalTitle;
+
+  const _RenameSessionDialog({
+    required this.currentTitle,
+    required this.originalTitle,
+  });
+
+  @override
+  State<_RenameSessionDialog> createState() => _RenameSessionDialogState();
+}
+
+class _RenameSessionDialogState extends State<_RenameSessionDialog> {
+  late final TextEditingController _textCtrl = TextEditingController(
+    text: widget.currentTitle,
+  );
+
+  @override
+  void dispose() {
+    _textCtrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text('重命名会话'),
+      content: TextField(
+        controller: _textCtrl,
+        autofocus: true,
+        maxLength: 60,
+        decoration: InputDecoration(
+          hintText: widget.originalTitle.isEmpty
+              ? '输入会话别名…'
+              : widget.originalTitle,
+          labelText: '本地显示标题（留空恢复原标题）',
+        ),
+        onSubmitted: (v) => Navigator.of(context).pop(v),
+      ),
+      actions: [
+        if (widget.currentTitle != widget.originalTitle &&
+            widget.originalTitle.isNotEmpty)
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(''),
+            child: const Text('恢复原标题'),
+          ),
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('取消'),
+        ),
+        FilledButton(
+          onPressed: () => Navigator.of(context).pop(_textCtrl.text),
+          child: const Text('保存'),
+        ),
+      ],
     );
   }
 }

@@ -37,6 +37,76 @@ class PlanStepItem {
   bool get isSkipped => status == 'skipped';
 }
 
+/// 时间线消息块类型（按真实到达顺序保序渲染）。
+enum MessageBlockKind { thinking, text, toolCall, compaction }
+
+/// 助手消息内部按到达顺序记录的时间线块（思考、正文、工具调用或上下文压缩分割条）。
+class MessageBlock {
+  final MessageBlockKind kind;
+  final String text;
+  final String? toolCallId;
+
+  const MessageBlock({
+    required this.kind,
+    this.text = '',
+    this.toolCallId,
+  });
+
+  MessageBlock copyWith({
+    MessageBlockKind? kind,
+    String? text,
+    String? toolCallId,
+  }) {
+    return MessageBlock(
+      kind: kind ?? this.kind,
+      text: text ?? this.text,
+      toolCallId: toolCallId ?? this.toolCallId,
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'kind': kind.name,
+        if (text.isNotEmpty) 'text': text,
+        if (toolCallId != null && toolCallId!.isNotEmpty)
+          'toolCallId': toolCallId,
+      };
+
+  factory MessageBlock.fromJson(Map<String, dynamic> j) {
+    final kindStr = (j['kind'] as String?) ?? 'text';
+    final kind = MessageBlockKind.values.firstWhere(
+      (k) => k.name == kindStr,
+      orElse: () => MessageBlockKind.text,
+    );
+    return MessageBlock(
+      kind: kind,
+      text: (j['text'] as String?) ?? '',
+      toolCallId: j['toolCallId'] as String?,
+    );
+  }
+}
+
+/// 代码变更行数统计（用于徽章展示 `+N -M`）。
+class DiffStat {
+  final int added;
+  final int removed;
+
+  const DiffStat({this.added = 0, this.removed = 0});
+
+  bool get isEmpty => added == 0 && removed == 0;
+  int get totalChanged => added + removed;
+
+  DiffStat operator +(DiffStat other) =>
+      DiffStat(added: added + other.added, removed: removed + other.removed);
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is DiffStat && added == other.added && removed == other.removed;
+
+  @override
+  int get hashCode => Object.hash(added, removed);
+}
+
 /// 结构化工具详情类型（用于移动端差异化卡片渲染）。
 enum ToolDetailType { shell, read, write, search, mcp }
 
@@ -46,6 +116,9 @@ class ToolStructuredDetail {
   final String? command;
   final int? exitCode;
   final String? output;
+  final String? fullOutput;
+  final String? rawInputJson;
+  final String? rawOutputJson;
   final String? filePath;
   final int? startLine;
   final int? endLine;
@@ -58,6 +131,9 @@ class ToolStructuredDetail {
     this.command,
     this.exitCode,
     this.output,
+    this.fullOutput,
+    this.rawInputJson,
+    this.rawOutputJson,
     this.filePath,
     this.startLine,
     this.endLine,
@@ -71,6 +147,9 @@ class ToolStructuredDetail {
         if (command != null) 'command': command,
         if (exitCode != null) 'exitCode': exitCode,
         if (output != null) 'output': output,
+        if (fullOutput != null) 'fullOutput': fullOutput,
+        if (rawInputJson != null) 'rawInputJson': rawInputJson,
+        if (rawOutputJson != null) 'rawOutputJson': rawOutputJson,
         if (filePath != null) 'filePath': filePath,
         if (startLine != null) 'startLine': startLine,
         if (endLine != null) 'endLine': endLine,
@@ -90,6 +169,9 @@ class ToolStructuredDetail {
       command: j['command'] as String?,
       exitCode: (j['exitCode'] as num?)?.toInt(),
       output: j['output'] as String?,
+      fullOutput: j['fullOutput'] as String?,
+      rawInputJson: j['rawInputJson'] as String?,
+      rawOutputJson: j['rawOutputJson'] as String?,
       filePath: j['filePath'] as String?,
       startLine: (j['startLine'] as num?)?.toInt(),
       endLine: (j['endLine'] as num?)?.toInt(),

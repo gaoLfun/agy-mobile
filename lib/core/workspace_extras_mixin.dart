@@ -19,9 +19,25 @@ mixin _WorkspaceExtrasMixin on _AppControllerState {
     return result;
   }
 
-  /// 按 sessionId 查找会话标题（未找到或为空时回退「未命名会话」）。
+  /// 返回指定会话的附加工作目录列表。
+  List<String> additionalDirsFor(String? sessionId) {
+    if (sessionId == null || sessionId.isEmpty) return const [];
+    return List.unmodifiable(_sessionAdditionalDirs[sessionId] ?? const []);
+  }
+
+  /// 获取会话展示标题：优先返回用户本地重命名的别名，其次回退服务端标题。
+  String displayTitleFor(SessionSummary session) {
+    final alias = sessionAliases[session.sessionId]?.trim();
+    if (alias != null && alias.isNotEmpty) return alias;
+    final raw = session.title.trim();
+    return raw.isNotEmpty ? raw : '未命名会话';
+  }
+
+  /// 按 sessionId 查找会话标题（优先本地别名，未找到或为空时回退「未命名会话」）。
   String sessionTitleFor(String sid) {
     if (sid.isEmpty) return '未命名会话';
+    final alias = sessionAliases[sid]?.trim();
+    if (alias != null && alias.isNotEmpty) return alias;
     for (final s in sessions) {
       if (s.sessionId == sid) {
         final t = s.title.trim();
@@ -29,6 +45,36 @@ mixin _WorkspaceExtrasMixin on _AppControllerState {
       }
     }
     return '未命名会话';
+  }
+
+  /// 查询指定会话是否已被本地归档隐藏。
+  bool isSessionArchived(String sid) => archivedSessionIds.contains(sid);
+
+  /// 本地重命名会话别名（空串时清除别名并恢复服务端原标题，不调用破坏性远端接口）。
+  Future<void> renameSessionAlias(String sid, String alias) async {
+    if (sid.isEmpty) return;
+    final clean = alias.trim();
+    final next = Map<String, String>.from(sessionAliases);
+    if (clean.isEmpty) {
+      next.remove(sid);
+    } else {
+      next[sid] = clean;
+    }
+    sessionAliases = Map.unmodifiable(next);
+    _notifySafe();
+    await store.saveSessionAliases(next, serverId: _currentServerId);
+  }
+
+  /// 本地切换会话归档/取消归档状态（仅本地列表隐藏，不调用 session/close）。
+  Future<void> toggleArchiveSession(String sid) async {
+    if (sid.isEmpty) return;
+    final next = Set<String>.from(archivedSessionIds);
+    if (!next.add(sid)) {
+      next.remove(sid);
+    }
+    archivedSessionIds = Set.unmodifiable(next);
+    _notifySafe();
+    await store.saveArchivedSessionIds(next, serverId: _currentServerId);
   }
 
   String get currentModelLabel {
@@ -379,6 +425,20 @@ mixin _WorkspaceExtrasMixin on _AppControllerState {
       final nextPins = Set<String>.from(pinnedSessionIds)..remove(sessionId);
       pinnedSessionIds = Set.unmodifiable(nextPins);
       unawaited(store.savePinnedSessionIds(nextPins, serverId: _currentServerId));
+    }
+    if (sessionAliases.containsKey(sessionId)) {
+      final nextAliases = Map<String, String>.from(sessionAliases)
+        ..remove(sessionId);
+      sessionAliases = Map.unmodifiable(nextAliases);
+      unawaited(store.saveSessionAliases(nextAliases, serverId: _currentServerId));
+    }
+    if (archivedSessionIds.contains(sessionId)) {
+      final nextArchived = Set<String>.from(archivedSessionIds)
+        ..remove(sessionId);
+      archivedSessionIds = Set.unmodifiable(nextArchived);
+      unawaited(
+        store.saveArchivedSessionIds(nextArchived, serverId: _currentServerId),
+      );
     }
     unawaited(store.deleteSessionData(sessionId, serverId: _currentServerId));
     unawaited(store.saveSessions(sessions, serverId: _currentServerId));

@@ -2,6 +2,15 @@ part of 'app_controller.dart';
 
 /// 多服务器档案管理与跨服切换隔离。
 mixin _ServerProfileMixin on _AppControllerState {
+  void _clearTurnMetricsState() {
+    _turnStartedAt.clear();
+    _thinkingStartedAt.clear();
+    _thinkingAccumMs.clear();
+    _sessionLastUsage.clear();
+    _turnBaseUsage.clear();
+    _turnUsageDelta.clear();
+  }
+
   Future<void> saveServerAndConnect({
     required ServerConfig nextConfig,
     required String nextToken,
@@ -51,6 +60,7 @@ mixin _ServerProfileMixin on _AppControllerState {
     _reconnectNeedsReconcile = false;
     _expandedProjectCwds.clear();
     _drawerExpandInitialized = false;
+    _clearTurnMetricsState();
 
     activeServerId = target.id;
     config = target.config;
@@ -68,6 +78,12 @@ mixin _ServerProfileMixin on _AppControllerState {
     );
     pinnedSessionIds = Set.unmodifiable(
       await store.loadPinnedSessionIds(serverId: _currentServerId),
+    );
+    sessionAliases = Map.unmodifiable(
+      await store.loadSessionAliases(serverId: _currentServerId),
+    );
+    archivedSessionIds = Set.unmodifiable(
+      await store.loadArchivedSessionIds(serverId: _currentServerId),
     );
     _messagesBySession.clear();
     final savedLastSid =
@@ -182,6 +198,7 @@ mixin _ServerProfileMixin on _AppControllerState {
     _reconnectNeedsReconcile = false;
     _expandedProjectCwds.clear();
     _drawerExpandInitialized = false;
+    _clearTurnMetricsState();
 
     activeServerId = null;
     config = const ServerConfig();
@@ -191,6 +208,8 @@ mixin _ServerProfileMixin on _AppControllerState {
     bookmarks = const [];
     _syncedSessionUpdatedAt = {};
     pinnedSessionIds = const {};
+    sessionAliases = const {};
+    archivedSessionIds = const {};
     activeSessionId = null;
     _messagesBySession.clear();
     usageStats = null;

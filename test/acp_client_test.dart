@@ -5329,4 +5329,516 @@ void main() {
       ctrl.dispose();
     });
   });
+
+  group('v0.10.0 时间线保序块、轮次指标、完整工具输出、DiffStat 与本地别名归档', () {
+    test('ChatMessage.toDbMap / fromDbMap 兼容旧记录并完整往返 blocks 与轮次元数据', () {
+      // 1) 旧 SQLite 记录（images_json 无 _meta）向后兼容
+      final legacy = ChatMessage.fromDbMap({
+        'id': 'm-legacy',
+        'role': 'assistant',
+        'text': '旧消息',
+        'thinking': '',
+        'tool_calls_json': '[]',
+        'images_json': '[]',
+        'created_at': 1700000000000,
+      });
+      expect(legacy.blocks, isEmpty);
+      expect(legacy.turnDurationMs, isNull);
+      expect(legacy.thinkingDurationMs, isNull);
+      expect(legacy.modelName, isNull);
+      expect(legacy.turnInputTokens, isNull);
+      expect(legacy.turnTotalTokens, isNull);
+      expect(legacy.isCompaction, isFalse);
+
+      // 2) 新记录完整往返
+      final rich = ChatMessage(
+        id: 'm-rich',
+        role: ChatRole.assistant,
+        text: '正文一正文二',
+        thinking: '先检查日志',
+        toolCalls: const [
+          ToolCallItem(toolCallId: 'tc-1', title: '执行命令', status: 'completed'),
+        ],
+        createdAt: DateTime.fromMillisecondsSinceEpoch(1700000001000),
+        blocks: const [
+          MessageBlock(kind: MessageBlockKind.thinking, text: '先检查日志'),
+          MessageBlock(kind: MessageBlockKind.text, text: '正文一'),
+          MessageBlock(kind: MessageBlockKind.toolCall, toolCallId: 'tc-1'),
+          MessageBlock(kind: MessageBlockKind.text, text: '正文二'),
+          MessageBlock(kind: MessageBlockKind.compaction, text: '已压缩上下文'),
+        ],
+        turnDurationMs: 18200,
+        thinkingDurationMs: 5400,
+        modelName: 'Gemini 4 Neon (High)',
+        turnInputTokens: 1200,
+        turnOutputTokens: 450,
+        turnCacheReadTokens: 800,
+        isCompaction: true,
+      );
+      final restored = ChatMessage.fromDbMap(rich.toDbMap('sess-1', 0));
+      expect(restored.blocks.length, 5);
+      expect(restored.blocks[0].kind, MessageBlockKind.thinking);
+      expect(restored.blocks[1].text, '正文一');
+      expect(restored.blocks[2].kind, MessageBlockKind.toolCall);
+      expect(restored.blocks[2].toolCallId, 'tc-1');
+      expect(restored.blocks[3].text, '正文二');
+      expect(restored.blocks[4].kind, MessageBlockKind.compaction);
+      expect(restored.turnDurationMs, 18200);
+      expect(restored.thinkingDurationMs, 5400);
+      expect(restored.modelName, 'Gemini 4 Neon (High)');
+      expect(restored.turnInputTokens, 1200);
+      expect(restored.turnOutputTokens, 450);
+      expect(restored.turnCacheReadTokens, 800);
+      expect(restored.turnTotalTokens, 2450);
+      expect(restored.isCompaction, isTrue);
+    });
+
+    test('流式块保序聚合、思考/轮次耗时、模型名、usage_update 增量与上下文压缩', () async {
+      late _FakeWebSocket fakeWs;
+      var promptCount = 0;
+      final store = MemoryLocalStore(
+        config: const ServerConfig(host: '127.0.0.1:9999'),
+        lastSessionId: 'sess-1',
+        sessions: [
+          SessionSummary(
+            sessionId: 'sess-1',
+            title: '保序测试',
+            cwd: '/root',
+            updatedAt: DateTime(2026, 11, 29),
+          ),
+        ],
+      );
+      final ctrl = AppController(
+        store: store,
+        connector: (uri, {required headers}) async {
+          fakeWs = _FakeWebSocket(
+            onSend: (msg, ws) {
+              final method = msg['method'] as String?;
+              final id = msg['id'];
+              if (method == 'initialize') {
+                ws.emit({
+                  'jsonrpc': '2.0',
+                  'id': id,
+                  'result': {
+                    'protocolVersion': 1,
+                    'agentInfo': {'name': 'Agy', 'version': '1.5.20'},
+                    'agentCapabilities': {
+                      'sessionCapabilities': {'resume': {}, 'list': {}},
+                    },
+                  },
+                });
+              } else if (method == 'session/list') {
+                ws.emit({
+                  'jsonrpc': '2.0',
+                  'id': id,
+                  'result': {
+                    'sessions': [
+                      {'sessionId': 'sess-1', 'title': '保序测试', 'cwd': '/root'},
+                    ],
+                  },
+                });
+              } else if (method == 'session/resume' || method == 'session/load') {
+                ws.emit({
+                  'jsonrpc': '2.0',
+                  'id': id,
+                  'result': {
+                    'sessionId': 'sess-1',
+                    'models': {
+                      'currentModelId': 'gemini-4-neon-high',
+                      'availableModels': [
+                        {
+                          'modelId': 'gemini-4-neon-high',
+                          'name': 'Gemini 4 Neon (High)',
+                        },
+                      ],
+                    },
+                  },
+                });
+              } else if (method == 'session/prompt') {
+                promptCount++;
+                final currentPrompt = promptCount;
+                unawaited(() async {
+                  if (currentPrompt == 1) {
+                    ws.emit({
+                      'jsonrpc': '2.0',
+                      'method': 'session/update',
+                      'params': {
+                        'sessionId': 'sess-1',
+                        'update': {
+                          'sessionUpdate': 'agent_thought_chunk',
+                          'content': {'type': 'text', 'text': '思考中…'},
+                        },
+                      },
+                    });
+                    await Future<void>.delayed(const Duration(milliseconds: 25));
+                    ws.emit({
+                      'jsonrpc': '2.0',
+                      'method': 'session/update',
+                      'params': {
+                        'sessionId': 'sess-1',
+                        'update': {
+                          'sessionUpdate': 'agent_message_chunk',
+                          'content': {'type': 'text', 'text': '先读文件：'},
+                        },
+                      },
+                    });
+                    ws.emit({
+                      'jsonrpc': '2.0',
+                      'method': 'session/update',
+                      'params': {
+                        'sessionId': 'sess-1',
+                        'update': {
+                          'sessionUpdate': 'tool_call',
+                          'toolCallId': 'tc-a',
+                          'title': '读取 README',
+                          'status': 'in_progress',
+                        },
+                      },
+                    });
+                    ws.emit({
+                      'jsonrpc': '2.0',
+                      'method': 'session/update',
+                      'params': {
+                        'sessionId': 'sess-1',
+                        'update': {
+                          'sessionUpdate': 'tool_call_update',
+                          'toolCallId': 'tc-a',
+                          'status': 'completed',
+                        },
+                      },
+                    });
+                    ws.emit({
+                      'jsonrpc': '2.0',
+                      'method': 'session/update',
+                      'params': {
+                        'sessionId': 'sess-1',
+                        'update': {
+                          'sessionUpdate': 'agent_message_chunk',
+                          'content': {'type': 'text', 'text': '已完成读取。'},
+                        },
+                      },
+                    });
+                    ws.emit({
+                      'jsonrpc': '2.0',
+                      'method': 'session/update',
+                      'params': {
+                        'sessionId': 'sess-1',
+                        'update': {
+                          'sessionUpdate': 'usage_update',
+                          'used': 1500,
+                          'size': 1000000,
+                          'inputTokens': 1000,
+                          'outputTokens': 200,
+                          'cacheReadTokens': 300,
+                        },
+                      },
+                    });
+                  } else {
+                    ws.emit({
+                      'jsonrpc': '2.0',
+                      'method': 'session/update',
+                      'params': {
+                        'sessionId': 'sess-1',
+                        'update': {
+                          'sessionUpdate': 'agent_message_chunk',
+                          'content': {'type': 'text', 'text': '第二轮完成'},
+                        },
+                      },
+                    });
+                    ws.emit({
+                      'jsonrpc': '2.0',
+                      'method': 'session/update',
+                      'params': {
+                        'sessionId': 'sess-1',
+                        'update': {
+                          'sessionUpdate': 'usage_update',
+                          'used': 2100,
+                          'size': 1000000,
+                          'inputTokens': 1400,
+                          'outputTokens': 350,
+                          'cacheReadTokens': 450,
+                        },
+                      },
+                    });
+                  }
+                  ws.emit({
+                    'jsonrpc': '2.0',
+                    'id': id,
+                    'result': {'stopReason': 'end_turn'},
+                  });
+                }());
+              }
+            },
+          );
+          return fakeWs;
+        },
+      );
+
+      await ctrl.bootstrap();
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+
+      // 第一轮：验证块顺序 thinking -> text -> toolCall -> text 及耗时/Token
+      await ctrl.sendMessage('第一问');
+      final m1 = ctrl.activeMessages.last;
+      expect(m1.role, ChatRole.assistant);
+      expect(m1.blocks.map((b) => b.kind).toList(), [
+        MessageBlockKind.thinking,
+        MessageBlockKind.text,
+        MessageBlockKind.toolCall,
+        MessageBlockKind.text,
+      ]);
+      expect(m1.blocks[1].text, '先读文件：');
+      expect(m1.blocks[2].toolCallId, 'tc-a');
+      expect(m1.blocks[3].text, '已完成读取。');
+      expect(m1.thinkingDurationMs, isNotNull);
+      expect(m1.thinkingDurationMs!, greaterThanOrEqualTo(15));
+      expect(m1.turnDurationMs, isNotNull);
+      expect(m1.turnDurationMs!, greaterThanOrEqualTo(15));
+      expect(m1.modelName, 'Gemini 4 Neon (High)');
+      expect(m1.turnInputTokens, 1000);
+      expect(m1.turnOutputTokens, 200);
+      expect(m1.turnCacheReadTokens, 300);
+
+      // 第二轮：累计 usage_update 自动求差为增量
+      await ctrl.sendMessage('第二问');
+      final m2 = ctrl.activeMessages.last;
+      expect(m2.turnInputTokens, 400);
+      expect(m2.turnOutputTokens, 150);
+      expect(m2.turnCacheReadTokens, 150);
+
+      // 上下文压缩通知插入 compaction 消息
+      fakeWs.emit({
+        'jsonrpc': '2.0',
+        'method': 'session/update',
+        'params': {
+          'sessionId': 'sess-1',
+          'update': {
+            'sessionUpdate': 'session_compacted',
+            'summary': '已压缩早期对话上下文',
+          },
+        },
+      });
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+      expect(ctrl.activeMessages.last.isCompaction, isTrue);
+      expect(ctrl.activeMessages.last.text, '已压缩早期对话上下文');
+
+      // 多条待审批权限队列（当前会话优先 + 逐条消化）
+      fakeWs.emit({
+        'jsonrpc': '2.0',
+        'id': 701,
+        'method': 'session/request_permission',
+        'params': {
+          'sessionId': 'sess-other',
+          'toolCall': {'toolCallId': 't1', 'title': '其他会话审批'},
+          'options': [
+            {'optionId': 'allow_once', 'name': '允许', 'kind': 'allow_once'},
+          ],
+        },
+      });
+      fakeWs.emit({
+        'jsonrpc': '2.0',
+        'id': 702,
+        'method': 'session/request_permission',
+        'params': {
+          'sessionId': 'sess-1',
+          'toolCall': {'toolCallId': 't2', 'title': '当前会话审批1'},
+          'options': [
+            {'optionId': 'allow_once', 'name': '允许', 'kind': 'allow_once'},
+          ],
+        },
+      });
+      fakeWs.emit({
+        'jsonrpc': '2.0',
+        'id': 703,
+        'method': 'session/request_permission',
+        'params': {
+          'sessionId': 'sess-1',
+          'toolCall': {'toolCallId': 't3', 'title': '当前会话审批2'},
+          'options': [
+            {'optionId': 'allow_once', 'name': '允许', 'kind': 'allow_once'},
+          ],
+        },
+      });
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+      expect(ctrl.pendingPermissions.length, 3);
+      expect(ctrl.pendingPermissions.first.rpcId, 702);
+      expect(ctrl.currentPermission?.rpcId, 702);
+      ctrl.answerPermission(ctrl.pendingPermissions.first, optionId: 'allow_once');
+      expect(ctrl.pendingPermissions.length, 2);
+      expect(ctrl.pendingPermissions.first.rpcId, 703);
+
+      ctrl.dispose();
+    });
+
+    test('extractStructuredToolDetail 完整输出、DiffStat 与 parseFriendlyConnectionError', () {
+      // 1) 超过 600 字的命令输出保留 fullOutput (<=8000) 及 rawInput/rawOutput JSON
+      final longOut = List.generate(120, (i) => 'line-$i-output-text').join('\n');
+      final detail = extractStructuredToolDetail({
+        'name': 'run_command',
+        'kind': 'execute',
+        'rawInput': {'CommandLine': 'flutter analyze'},
+        'rawOutput': {'exit_code': 0, 'output': longOut},
+      });
+      expect(detail?.fullOutput?.length, greaterThan(1000));
+      expect(detail?.rawInputJson, contains('flutter analyze'));
+      expect(detail?.rawOutputJson, contains('exit_code'));
+
+      // 2) 增量 update 未带 rawInput 时保留先前的 rawInputJson
+      final updated = extractStructuredToolDetail(
+        {
+          'toolCallId': 'tc-1',
+          'rawOutput': {'exit_code': 1, 'output': 'failed'},
+        },
+        previous: detail,
+      );
+      expect(updated?.command, 'flutter analyze');
+      expect(updated?.exitCode, 1);
+      expect(updated?.rawInputJson, contains('flutter analyze'));
+
+      // 3) computeDiffStat & aggregateDiffStat
+      final s1 = computeDiffStat('a\nb\nc\n', 'a\nx\ny\nc\n');
+      expect(s1.added, 2);
+      expect(s1.removed, 1);
+      final agg = aggregateDiffStat(const [
+        FileDiffItem(path: 'a.dart', oldText: '1\n2', newText: '1\n2\n3'),
+        FileDiffItem(path: 'b.dart', oldText: 'x\ny', newText: 'x'),
+      ]);
+      expect(agg.added, 1);
+      expect(agg.removed, 1);
+
+      // 4) parseFriendlyConnectionError 精确分流 4 类错误
+      expect(
+        parseFriendlyConnectionError('WebSocketException: HTTP status code: 401 Unauthorized').title,
+        contains('401'),
+      );
+      expect(
+        parseFriendlyConnectionError('bridge_restarted while attaching').title,
+        contains('重启'),
+      );
+      expect(
+        parseFriendlyConnectionError('SocketException: OS Error: Connection refused, port = 8795').title,
+        contains('离线'),
+      );
+      expect(
+        parseFriendlyConnectionError('SocketException: Network is unreachable (Tailscale)').title,
+        contains('Tailscale'),
+      );
+    });
+
+    test('会话本地重命名与归档按 serverId 隔离且不调用 session/close', () async {
+      final sentMethods = <String>[];
+      final store = MemoryLocalStore(
+        config: const ServerConfig(host: '127.0.0.1:9999'),
+        lastSessionId: 'sess-1',
+        sessions: [
+          SessionSummary(
+            sessionId: 'sess-1',
+            title: '原始标题一',
+            cwd: '/root',
+            updatedAt: DateTime(2026, 11, 29),
+          ),
+        ],
+      );
+      await store.saveSessionAliases({'sess-1': '备用服别名'}, serverId: 'srv-b');
+      await store.saveArchivedSessionIds({'sess-1'}, serverId: 'srv-b');
+      expect(await store.loadSessionAliases(serverId: 'default'), isEmpty);
+      expect(await store.loadArchivedSessionIds(serverId: 'default'), isEmpty);
+
+      final ctrl = AppController(
+        store: store,
+        connector: (uri, {required headers}) async => _FakeWebSocket(
+          onSend: (msg, ws) {
+            final method = msg['method'] as String?;
+            if (method != null) sentMethods.add(method);
+            final id = msg['id'];
+            if (method == 'initialize') {
+              ws.emit({
+                'jsonrpc': '2.0',
+                'id': id,
+                'result': {
+                  'protocolVersion': 1,
+                  'agentInfo': {'name': 'Agy', 'version': '1.5.20'},
+                  'agentCapabilities': {
+                    'sessionCapabilities': {'resume': {}, 'list': {}},
+                  },
+                },
+              });
+            } else if (method == 'session/list') {
+              ws.emit({
+                'jsonrpc': '2.0',
+                'id': id,
+                'result': {
+                  'sessions': [
+                    {'sessionId': 'sess-1', 'title': '原始标题一', 'cwd': '/root'},
+                  ],
+                },
+              });
+            } else if (method == 'session/resume' || method == 'session/load') {
+              ws.emit({
+                'jsonrpc': '2.0',
+                'id': id,
+                'result': {'sessionId': 'sess-1'},
+              });
+            }
+          },
+        ),
+      );
+
+      await ctrl.bootstrap();
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      final sum = ctrl.sessions.first;
+      expect(ctrl.displayTitleFor(sum), '原始标题一');
+
+      await ctrl.renameSessionAlias('sess-1', '移动端调试');
+      expect(ctrl.sessionAliases['sess-1'], '移动端调试');
+      expect(ctrl.displayTitleFor(sum), '移动端调试');
+      expect(ctrl.sessionTitleFor('sess-1'), '移动端调试');
+
+      await ctrl.renameSessionAlias('sess-1', '   ');
+      expect(ctrl.displayTitleFor(sum), '原始标题一');
+
+      expect(ctrl.isSessionArchived('sess-1'), isFalse);
+      await ctrl.toggleArchiveSession('sess-1');
+      expect(ctrl.isSessionArchived('sess-1'), isTrue);
+      expect(ctrl.archivedSessionIds, contains('sess-1'));
+      expect(sentMethods.contains('session/close'), isFalse);
+
+      await ctrl.toggleArchiveSession('sess-1');
+      expect(ctrl.isSessionArchived('sess-1'), isFalse);
+      ctrl.dispose();
+    });
+
+    test('switchServer 与 deleteServerProfile 严格隔离并复位 sessionAliases 与 archivedSessionIds', () async {
+      final store = MemoryLocalStore(
+        serverProfiles: const [
+          ServerProfile(id: 'srv-a', config: ServerConfig(name: '服 A')),
+          ServerProfile(id: 'srv-b', config: ServerConfig(name: '服 B')),
+        ],
+        activeServerId: 'srv-a',
+      );
+      await store.saveSessionAliases({'sess-1': 'A服别名'}, serverId: 'srv-a');
+      await store.saveArchivedSessionIds({'sess-1'}, serverId: 'srv-a');
+      await store.saveSessionAliases({'sess-2': 'B服别名'}, serverId: 'srv-b');
+
+      final ctrl = AppController(store: store);
+      await ctrl.bootstrap();
+      expect(ctrl.sessionAliases, {'sess-1': 'A服别名'});
+      expect(ctrl.archivedSessionIds, {'sess-1'});
+
+      // 切到服 B：必须加载 B 服别名/归档，绝不把 A 服状态带入 B 服
+      await ctrl.switchServer('srv-b');
+      expect(ctrl.sessionAliases, {'sess-2': 'B服别名'});
+      expect(ctrl.archivedSessionIds, isEmpty);
+      await ctrl.toggleArchiveSession('sess-2');
+      expect(await store.loadArchivedSessionIds(serverId: 'srv-b'), {'sess-2'});
+      expect(await store.loadArchivedSessionIds(serverId: 'srv-a'), {'sess-1'});
+
+      // 删空所有服务器档案：内存态必须彻底归零
+      await ctrl.deleteServerProfile('srv-a');
+      await ctrl.deleteServerProfile('srv-b');
+      expect(ctrl.sessionAliases, isEmpty);
+      expect(ctrl.archivedSessionIds, isEmpty);
+      ctrl.dispose();
+    });
+  });
 }

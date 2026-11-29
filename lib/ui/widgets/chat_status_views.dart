@@ -3,6 +3,7 @@ import 'package:image_picker/image_picker.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/acp_models.dart';
+import '../../core/acp_parsers.dart';
 import '../../core/native_bridge.dart';
 
 export '../../core/native_bridge.dart';
@@ -130,68 +131,147 @@ Future<ImageSource?> showImageSourcePickerSheet(BuildContext context) {
   );
 }
 
-class ConnectionStrip extends StatelessWidget {
+/// 顶部连接状态条：重连中显示进度，断连失败时通过 `parseFriendlyConnectionError` 展示人性化原因与排查指引。
+class ConnectionStrip extends StatefulWidget {
   final ConnectionPhase phase;
   final String? error;
   final VoidCallback onRetry;
+  final VoidCallback? onOpenSettings;
 
   const ConnectionStrip({
     super.key,
     required this.phase,
     required this.error,
     required this.onRetry,
+    this.onOpenSettings,
   });
+
+  @override
+  State<ConnectionStrip> createState() => _ConnectionStripState();
+}
+
+class _ConnectionStripState extends State<ConnectionStrip> {
+  bool _showDetail = false;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final isErr = phase == ConnectionPhase.error;
-    final text = isErr
-        ? (error ?? '连接失败')
-        : (phase == ConnectionPhase.reconnecting ? '正在静默重连…' : '正在连接主机…');
-    return Container(
-      width: double.infinity,
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
-      color: isErr
-          ? theme.colorScheme.errorContainer
-          : theme.colorScheme.secondaryContainer,
-      child: Row(
-        children: [
-          if (!isErr)
+    final isErr = widget.phase == ConnectionPhase.error;
+    if (!isErr) {
+      final text = widget.phase == ConnectionPhase.reconnecting
+          ? '正在静默重连…'
+          : '正在连接主机…';
+      return Container(
+        width: double.infinity,
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+        color: theme.colorScheme.secondaryContainer,
+        child: Row(
+          children: [
             const SizedBox(
               width: 12,
               height: 12,
               child: CircularProgressIndicator(strokeWidth: 2),
-            )
-          else
-            Icon(
-              Icons.wifi_off_rounded,
-              size: 14,
-              color: theme.colorScheme.onErrorContainer,
             ),
-          const SizedBox(width: 8),
-          Expanded(
-            child: Text(
-              text,
-              style: theme.textTheme.labelSmall?.copyWith(
-                color: isErr
-                    ? theme.colorScheme.onErrorContainer
-                    : theme.colorScheme.onSecondaryContainer,
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                text,
+                style: theme.textTheme.labelSmall?.copyWith(
+                  color: theme.colorScheme.onSecondaryContainer,
+                ),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
               ),
-              maxLines: 1,
+            ),
+          ],
+        ),
+      );
+    }
+
+    final raw = (widget.error ?? '').trim();
+    final friendly = parseFriendlyConnectionError(raw);
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.fromLTRB(14, 8, 10, 8),
+      color: theme.colorScheme.errorContainer,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Row(
+            children: [
+              Icon(
+                Icons.wifi_off_rounded,
+                size: 16,
+                color: theme.colorScheme.onErrorContainer,
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  friendly.title,
+                  style: theme.textTheme.labelMedium?.copyWith(
+                    color: theme.colorScheme.onErrorContainer,
+                    fontWeight: FontWeight.w700,
+                  ),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+              TextButton(
+                style: TextButton.styleFrom(
+                  minimumSize: const Size(44, 28),
+                  padding: const EdgeInsets.symmetric(horizontal: 8),
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  foregroundColor: theme.colorScheme.onErrorContainer,
+                ),
+                onPressed: () => setState(() => _showDetail = !_showDetail),
+                child: Text(_showDetail ? '收起' : '排查'),
+              ),
+              if (widget.onOpenSettings != null)
+                TextButton(
+                  style: TextButton.styleFrom(
+                    minimumSize: const Size(44, 28),
+                    padding: const EdgeInsets.symmetric(horizontal: 8),
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    foregroundColor: theme.colorScheme.onErrorContainer,
+                  ),
+                  onPressed: widget.onOpenSettings,
+                  child: const Text('设置'),
+                ),
+              FilledButton.tonal(
+                style: FilledButton.styleFrom(
+                  minimumSize: const Size(52, 28),
+                  padding: const EdgeInsets.symmetric(horizontal: 10),
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                ),
+                onPressed: widget.onRetry,
+                child: const Text('重试'),
+              ),
+            ],
+          ),
+          const SizedBox(height: 3),
+          Text(
+            friendly.suggestion,
+            style: theme.textTheme.labelSmall?.copyWith(
+              color: theme.colorScheme.onErrorContainer.withValues(alpha: 0.9),
+            ),
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+          ),
+          if (_showDetail) ...[
+            const SizedBox(height: 4),
+            Text(
+              raw.isNotEmpty && raw != friendly.detail
+                  ? '${friendly.detail}\n原始报错：$raw'
+                  : friendly.detail,
+              style: theme.textTheme.labelSmall?.copyWith(
+                color: theme.colorScheme.onErrorContainer.withValues(alpha: 0.8),
+                fontSize: 11,
+              ),
+              maxLines: 4,
               overflow: TextOverflow.ellipsis,
             ),
-          ),
-          if (isErr)
-            TextButton(
-              style: TextButton.styleFrom(
-                minimumSize: const Size(48, 28),
-                padding: const EdgeInsets.symmetric(horizontal: 8),
-                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-              ),
-              onPressed: onRetry,
-              child: const Text('重试'),
-            ),
+          ],
         ],
       ),
     );
@@ -435,6 +515,7 @@ class ChatMoreMenuButton extends StatelessWidget {
 void showSessionInfoSheet({
   required BuildContext context,
   required SessionSummary session,
+  String? displayTitle,
   required int messageCount,
   List<String> additionalDirectories = const [],
 }) {
@@ -443,6 +524,9 @@ void showSessionInfoSheet({
     showDragHandle: true,
     builder: (ctx) {
       final theme = Theme.of(ctx);
+      final titleText = (displayTitle != null && displayTitle.trim().isNotEmpty)
+          ? displayTitle.trim()
+          : session.title;
       return SafeArea(
         child: Padding(
           padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
@@ -451,7 +535,7 @@ void showSessionInfoSheet({
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(
-                session.title,
+                titleText,
                 style: theme.textTheme.titleMedium?.copyWith(
                   fontWeight: FontWeight.w600,
                 ),
@@ -555,6 +639,7 @@ void showSessionInfoSheet({
 /// 聊天页顶栏（严格保持左抽屉 + 标题状态 + 更多菜单 3 元素；更多菜单仅保留当前会话专属操作，不与左抽屉重复）。
 class ChatAppBar extends StatelessWidget implements PreferredSizeWidget {
   final SessionSummary? activeSession;
+  final String? displayTitle;
   final ConnectionPhase phase;
   final bool isConnected;
   final bool hasActiveSession;
@@ -571,6 +656,7 @@ class ChatAppBar extends StatelessWidget implements PreferredSizeWidget {
   const ChatAppBar({
     super.key,
     required this.activeSession,
+    this.displayTitle,
     required this.phase,
     required this.isConnected,
     required this.hasActiveSession,
@@ -610,7 +696,9 @@ class ChatAppBar extends StatelessWidget implements PreferredSizeWidget {
                 children: [
                   Flexible(
                     child: Text(
-                      activeSession?.title ?? 'Agy 助手',
+                      (displayTitle != null && displayTitle!.trim().isNotEmpty)
+                          ? displayTitle!.trim()
+                          : (activeSession?.title ?? 'Agy 助手'),
                       style: theme.textTheme.titleMedium?.copyWith(
                         fontWeight: FontWeight.w600,
                       ),

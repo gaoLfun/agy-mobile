@@ -23,6 +23,7 @@ class ChatMessageListView extends StatelessWidget {
     List<ChatImageAttachment> images,
     List<ChatFileAttachment> files,
   ) onEditAndResend;
+  final ValueChanged<ChatMessage>? onQuoteReply;
 
   const ChatMessageListView({
     super.key,
@@ -37,6 +38,7 @@ class ChatMessageListView extends StatelessWidget {
     required this.onDismissKeyboard,
     required this.onScrollToLatest,
     required this.onEditAndResend,
+    this.onQuoteReply,
   });
 
   @override
@@ -87,6 +89,10 @@ class ChatMessageListView extends StatelessWidget {
                 showThinking: ctrl.preferences.showThinking,
                 showToolCalls: ctrl.preferences.showToolCalls,
                 onToggleBookmark: () => unawaited(ctrl.toggleBookmark(msg)),
+                onQuoteReply:
+                    onQuoteReply != null && msg.role == ChatRole.assistant
+                        ? () => onQuoteReply!(msg)
+                        : null,
                 onRetry: retryPrevMsg == null
                     ? null
                     : () {

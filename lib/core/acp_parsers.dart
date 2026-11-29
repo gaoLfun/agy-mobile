@@ -1,3 +1,6 @@
+import 'dart:convert';
+import 'dart:math' as math;
+
 import 'acp_models.dart';
 
 /// 从 ACP content 块提取纯文本。
@@ -12,8 +15,11 @@ String extractTextContent(dynamic content) {
   return '';
 }
 
+String _truncateChars(String text, int maxChars) =>
+    text.length > maxChars ? '${text.substring(0, maxChars)}…' : text;
+
 /// 从 tool_call / tool_call_update 提取纯文本详情（跳过 diff 块以避免与结构化 Diff 重复）。
-String? extractToolDetail(Map<String, dynamic> update) {
+String? extractToolDetail(Map<String, dynamic> update, {int maxChars = 400}) {
   final content = update['content'];
   if (content is List && content.isNotEmpty) {
     final parts = <String>[];
@@ -26,8 +32,7 @@ String? extractToolDetail(Map<String, dynamic> update) {
       }
     }
     if (parts.isNotEmpty) {
-      final joined = parts.join('\n');
-      return joined.length > 400 ? '${joined.substring(0, 400)}…' : joined;
+      return _truncateChars(parts.join('\n'), maxChars);
     }
   }
   return null;
@@ -57,33 +62,20 @@ List<FileDiffItem> extractToolFileDiffs(Map<String, dynamic> update) {
 
   final rawInput = update['rawInput'];
   if (rawInput is Map) {
-    final path = _firstNonEmptyString(rawInput, const [
-      'Path',
-      'path',
-      'file_path',
-      'TargetFile',
-    ]);
-    final oldText = _firstStringOrNull(rawInput, const [
-      'Target',
-      'old_string',
-      'oldText',
-      'TargetContent',
-    ]);
+    final path = _firstNonEmptyString(
+      rawInput,
+      const ['Path', 'path', 'file_path', 'TargetFile'],
+    );
+    final oldText = _firstStringOrNull(
+      rawInput,
+      const ['Target', 'old_string', 'oldText', 'TargetContent'],
+    );
     final newText = _firstStringOrNull(rawInput, const [
-      'Replacement',
-      'new_string',
-      'newText',
-      'ReplacementContent',
-      'Content',
-      'content',
-      'CodeContent',
+      'Replacement', 'new_string', 'newText',
+      'ReplacementContent', 'Content', 'content', 'CodeContent',
     ]);
     if (oldText != null || newText != null) {
-      diffs.add(FileDiffItem(
-        path: path,
-        oldText: oldText,
-        newText: newText,
-      ));
+      diffs.add(FileDiffItem(path: path, oldText: oldText, newText: newText));
     }
   }
   return diffs;
@@ -283,7 +275,23 @@ ChatFileAttachment? extractUserFileAttachment(dynamic content) {
   );
 }
 
-/// 从 ACP `tool_call` / `tool_call_update` 提取结构化工具详情（Shell/Read/Write/Search/MCP）。
+String? _formatJsonSnippet(Object? raw, {int maxChars = 8000}) {
+  if (raw == null) return null;
+  if (raw is String) {
+    final t = raw.trim();
+    return t.isEmpty ? null : _truncateChars(t, maxChars);
+  }
+  try {
+    final encoded = const JsonEncoder.withIndent('  ').convert(raw);
+    return encoded.isEmpty ? null : _truncateChars(encoded, maxChars);
+  } catch (_) {
+    final text = raw.toString().trim();
+    return text.isEmpty ? null : _truncateChars(text, maxChars);
+  }
+}
+
+/// 从 ACP `tool_call` / `tool_call_update` 提取结构化工具详情（Shell/Read/Write/Search/MCP），
+/// 同时保留最高 8000 字符完整输出与 rawInput/rawOutput JSON 供全屏抽屉展示。
 ToolStructuredDetail? extractStructuredToolDetail(
   Map<String, dynamic> update, {
   ToolStructuredDetail? previous,
@@ -298,9 +306,35 @@ ToolStructuredDetail? extractStructuredToolDetail(
   final rawOutput = update['rawOutput'];
   final inputMap = rawInput is Map ? rawInput : null;
   final outputMap = rawOutput is Map ? rawOutput : null;
+  final rawInputJson = _formatJsonSnippet(rawInput) ?? previous?.rawInputJson;
+  final rawOutputJson =
+      _formatJsonSnippet(rawOutput) ?? previous?.rawOutputJson;
 
   final lowerName = rawName.toLowerCase();
   final lowerTitle = rawTitle.toLowerCase();
+  final contentFullOut = extractToolDetail(update, maxChars: 8000);
+  final contentShortOut = extractToolDetail(update);
+  final rawOutString = rawOutput is String && rawOutput.trim().isNotEmpty
+      ? rawOutput
+      : (outputMap != null
+          ? _firstStringOrNull(
+              outputMap,
+              const ['output', 'stdout', 'stderr', 'result', 'text'],
+            )
+          : null);
+  final mergedFullOut = (contentFullOut != null && contentFullOut.isNotEmpty)
+      ? contentFullOut
+      : ((rawOutString != null && rawOutString.trim().isNotEmpty)
+          ? _truncateChars(rawOutString, 8000)
+          : previous?.fullOutput);
+  final mergedShortOut =
+      (contentShortOut != null && contentShortOut.isNotEmpty)
+          ? contentShortOut
+          : ((rawOutString != null && rawOutString.trim().isNotEmpty)
+              ? _truncateChars(rawOutString, 600)
+              : previous?.output);
+
+  ToolStructuredDetail? matched;
 
   // 1) MCP 工具调用（mcp_<server>_<tool>）
   final mcpCandidate = lowerName.startsWith('mcp_')
@@ -311,11 +345,10 @@ ToolStructuredDetail? extractStructuredToolDetail(
     final sep = rest.indexOf('_');
     final server = sep > 0 ? rest.substring(0, sep) : 'mcp';
     final tool = sep > 0 && sep + 1 < rest.length ? rest.substring(sep + 1) : rest;
-    return ToolStructuredDetail(
+    matched = ToolStructuredDetail(
       type: ToolDetailType.mcp,
       mcpServer: server,
       mcpTool: tool,
-      output: extractToolDetail(update) ?? previous?.output,
     );
   }
 
@@ -323,31 +356,22 @@ ToolStructuredDetail? extractStructuredToolDetail(
   final cmd = inputMap != null
       ? _firstNonEmptyString(inputMap, const ['CommandLine', 'command', 'cmd'])
       : '';
-  if (lowerName == 'run_command' ||
-      kind == 'execute' ||
-      cmd.isNotEmpty ||
-      previous?.type == ToolDetailType.shell) {
+  if (matched == null &&
+      (lowerName == 'run_command' ||
+          kind == 'execute' ||
+          cmd.isNotEmpty ||
+          previous?.type == ToolDetailType.shell)) {
     int? exitCode = previous?.exitCode;
-    String? outText = previous?.output;
     if (outputMap != null) {
       final ec = outputMap['exit_code'] ?? outputMap['exitCode'];
       if (ec is num) exitCode = ec.toInt();
-      final o = outputMap['output'] ?? outputMap['stdout'];
-      if (o is String && o.trim().isNotEmpty) {
-        outText = o.length > 600 ? '${o.substring(0, 600)}…' : o;
-      }
-    }
-    final fallbackOut = extractToolDetail(update);
-    if (fallbackOut != null && fallbackOut.isNotEmpty) {
-      outText = fallbackOut;
     }
     final finalCmd = cmd.isNotEmpty ? cmd : previous?.command;
     if (finalCmd != null && finalCmd.isNotEmpty) {
-      return ToolStructuredDetail(
+      matched = ToolStructuredDetail(
         type: ToolDetailType.shell,
         command: finalCmd,
         exitCode: exitCode,
-        output: outText,
       );
     }
   }
@@ -356,37 +380,41 @@ ToolStructuredDetail? extractStructuredToolDetail(
   final query = inputMap != null
       ? _firstNonEmptyString(inputMap, const ['query', 'Query', 'search_query'])
       : '';
-  if (lowerName == 'search_web' ||
-      (kind == 'search' && query.isNotEmpty) ||
-      (previous?.type == ToolDetailType.search && query.isEmpty)) {
+  if (matched == null &&
+      (lowerName == 'search_web' ||
+          (kind == 'search' && query.isNotEmpty) ||
+          (previous?.type == ToolDetailType.search && query.isEmpty))) {
     final finalQuery = query.isNotEmpty ? query : previous?.query;
     if (finalQuery != null && finalQuery.isNotEmpty) {
-      return ToolStructuredDetail(
-        type: ToolDetailType.search,
-        query: finalQuery,
-        output: extractToolDetail(update) ?? previous?.output,
-      );
+      matched = ToolStructuredDetail(type: ToolDetailType.search, query: finalQuery);
     }
   }
 
-  // 4) 文件写入（write_file）
-  if (lowerName == 'write_file' || previous?.type == ToolDetailType.write) {
+  // 4) 文件写入/编辑（write_file / edit_file / replace_file_content）
+  if (matched == null &&
+      (lowerName == 'write_file' ||
+          lowerName == 'edit_file' ||
+          lowerName == 'replace_file_content' ||
+          lowerName == 'multi_replace_file_content' ||
+          kind == 'edit' ||
+          previous?.type == ToolDetailType.write)) {
     final path = inputMap != null
-        ? _firstNonEmptyString(inputMap, const ['Path', 'path', 'file_path'])
+        ? _firstNonEmptyString(
+            inputMap,
+            const ['Path', 'path', 'file_path', 'TargetFile'],
+          )
         : '';
     final finalPath = path.isNotEmpty ? path : previous?.filePath;
     if (finalPath != null && finalPath.isNotEmpty) {
-      return ToolStructuredDetail(
-        type: ToolDetailType.write,
-        filePath: finalPath,
-      );
+      matched = ToolStructuredDetail(type: ToolDetailType.write, filePath: finalPath);
     }
   }
 
   // 5) 文件读取（read_file / kind == read）
-  if (lowerName == 'read_file' ||
-      kind == 'read' ||
-      previous?.type == ToolDetailType.read) {
+  if (matched == null &&
+      (lowerName == 'read_file' ||
+          kind == 'read' ||
+          previous?.type == ToolDetailType.read)) {
     String path = inputMap != null
         ? _firstNonEmptyString(inputMap, const ['Path', 'path', 'file_path'])
         : '';
@@ -407,7 +435,7 @@ ToolStructuredDetail? extractStructuredToolDetail(
         previous?.endLine;
     final finalPath = path.isNotEmpty ? path : previous?.filePath;
     if (finalPath != null && finalPath.isNotEmpty) {
-      return ToolStructuredDetail(
+      matched = ToolStructuredDetail(
         type: ToolDetailType.read,
         filePath: finalPath,
         startLine: startLine,
@@ -416,7 +444,22 @@ ToolStructuredDetail? extractStructuredToolDetail(
     }
   }
 
-  return previous;
+  if (matched == null) return previous;
+  return ToolStructuredDetail(
+    type: matched.type,
+    command: matched.command,
+    exitCode: matched.exitCode,
+    filePath: matched.filePath,
+    startLine: matched.startLine,
+    endLine: matched.endLine,
+    query: matched.query,
+    mcpServer: matched.mcpServer,
+    mcpTool: matched.mcpTool,
+    output: mergedShortOut,
+    fullOutput: mergedFullOut,
+    rawInputJson: rawInputJson,
+    rawOutputJson: rawOutputJson,
+  );
 }
 
 int? _firstIntOrNull(Map? raw, List<String> keys) {
@@ -597,4 +640,144 @@ String? _findOtherSentinel(List<ElicitationOption> opts, String? otherKey) {
     if (o.value.toLowerCase() == 'other') return o.value;
   }
   return null;
+}
+
+List<String> _splitDiffLines(String? text) {
+  if (text == null || text.isEmpty) return const [];
+  var norm = text.replaceAll('\r\n', '\n');
+  if (norm.endsWith('\n')) {
+    norm = norm.substring(0, norm.length - 1);
+  }
+  return norm.isEmpty ? const [] : norm.split('\n');
+}
+
+/// 计算单段文本变更的新增与删除行数（先剥离公共前后缀，中小片段用 LCS 精确统计）。
+DiffStat computeDiffStat(String? oldText, String? newText) {
+  if (oldText == newText) return const DiffStat();
+  final oldLines = _splitDiffLines(oldText);
+  final newLines = _splitDiffLines(newText);
+  if (oldLines.isEmpty) return DiffStat(added: newLines.length);
+  if (newLines.isEmpty) return DiffStat(removed: oldLines.length);
+
+  var prefix = 0;
+  final minLen = math.min(oldLines.length, newLines.length);
+  while (prefix < minLen && oldLines[prefix] == newLines[prefix]) {
+    prefix++;
+  }
+  var suffix = 0;
+  while (suffix < minLen - prefix &&
+      oldLines[oldLines.length - 1 - suffix] ==
+          newLines[newLines.length - 1 - suffix]) {
+    suffix++;
+  }
+  final m = oldLines.length - prefix - suffix;
+  final n = newLines.length - prefix - suffix;
+  if (m == 0 && n == 0) return const DiffStat();
+  if (m == 0) return DiffStat(added: n);
+  if (n == 0) return DiffStat(removed: m);
+
+  if (m * n <= 160000) {
+    var prev = List<int>.filled(n + 1, 0);
+    var curr = List<int>.filled(n + 1, 0);
+    for (var i = 0; i < m; i++) {
+      final a = oldLines[prefix + i];
+      for (var j = 0; j < n; j++) {
+        curr[j + 1] = a == newLines[prefix + j]
+            ? prev[j] + 1
+            : math.max(prev[j + 1], curr[j]);
+      }
+      final tmp = prev;
+      prev = curr;
+      curr = tmp;
+      curr.fillRange(0, n + 1, 0);
+    }
+    final lcs = prev[n];
+    return DiffStat(added: n - lcs, removed: m - lcs);
+  }
+
+  // 超大文件变更退化为行频次差统计，保证移动端 O(N) 响应不卡顿
+  final freq = <String, int>{};
+  for (var i = 0; i < m; i++) {
+    final line = oldLines[prefix + i];
+    freq[line] = (freq[line] ?? 0) + 1;
+  }
+  var kept = 0;
+  for (var j = 0; j < n; j++) {
+    final line = newLines[prefix + j];
+    final left = freq[line] ?? 0;
+    if (left > 0) {
+      freq[line] = left - 1;
+      kept++;
+    }
+  }
+  return DiffStat(added: n - kept, removed: m - kept);
+}
+
+/// 汇总多个文件 Diff 的总增删行数。
+DiffStat aggregateDiffStat(List<FileDiffItem> diffs) {
+  var added = 0;
+  var removed = 0;
+  for (final d in diffs) {
+    final stat = computeDiffStat(d.oldText, d.newText);
+    added += stat.added;
+    removed += stat.removed;
+  }
+  return DiffStat(added: added, removed: removed);
+}
+
+const _friendlyConnErrorTable = <({
+  List<String> keys,
+  String title,
+  String detail,
+  String suggestion,
+})>[
+  (
+    keys: ['401', 'unauthorized', 'invalid token', 'forbidden', '403', '鉴权', '认证失败'],
+    title: 'Token 鉴权失败（401）',
+    detail: '服务端拒绝了当前连接凭证，可能是 Bearer Token 不匹配或已更换。',
+    suggestion: '请前往「设置」重新核对并填入服务端配置的访问 Token 后重连。',
+  ),
+  (
+    keys: ['bridge_restarted', 'restarting', '重启中', '正在重启', '503', 'service unavailable'],
+    title: '运行时重启中',
+    detail: '服务端桥接进程或 Agent 运行时正在重新初始化，连接将在就绪后恢复。',
+    suggestion: '请稍等 3~5 秒后点击重试，进行中的会话历史会自动对齐同步。',
+  ),
+  (
+    keys: [
+      'connection refused', 'econnrefused', 'was not upgraded',
+      'not upgraded to websocket', '502', '504', 'bad gateway', '桥接', '连接已关闭',
+    ],
+    title: '桥接服务离线或端口未监听',
+    detail: '目标主机网络可达，但桥接端口拒绝连接或未返回 WebSocket 握手响应。',
+    suggestion: '请在主机确认 ACP 桥接服务正在运行，并核对端口号与 ws/wss 协议配置。',
+  ),
+  (
+    keys: [
+      'tailscale', 'timed out', 'timeout', 'failed host lookup',
+      'no route to host', 'network is unreachable', 'enetunreach', 'ehostunreach',
+      'socketexception', 'connection reset', '网络不可达', '超时',
+    ],
+    title: 'Tailscale 或网络不可达',
+    detail: '当前设备无法抵达目标服务器地址，可能是私网隧道未开启或当前网络受限。',
+    suggestion: '请检查手机端 Tailscale 开关与 VPN 连接状态，并确认服务器在线且地址无误。',
+  ),
+];
+
+/// 将底层连接错误解析为用户友好的标题、原因说明与排查建议。
+({String title, String detail, String suggestion}) parseFriendlyConnectionError(
+  String rawError,
+) {
+  final lower = rawError.toLowerCase();
+  for (final rule in _friendlyConnErrorTable) {
+    if (rule.keys.any(lower.contains)) {
+      return (title: rule.title, detail: rule.detail, suggestion: rule.suggestion);
+    }
+  }
+  final detail = rawError.trim();
+  return (
+    title: '连接异常',
+    detail: detail.isEmpty ? '建立或维持服务器连接时发生未知异常。' : detail,
+    suggestion: '请检查网络与服务器配置后点击重试，或在诊断日志中查看原始报错。',
+  );
 }

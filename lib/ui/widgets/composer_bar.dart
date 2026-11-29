@@ -20,6 +20,7 @@ class ComposerBar extends StatelessWidget {
   final VoidCallback onPickImage;
   final VoidCallback? onExpandInput;
   final VoidCallback? onApplyCompact;
+  final VoidCallback? onTapContext;
   final ValueChanged<SlashCommandOption>? onSelectSlashCommand;
   final ValueChanged<String>? onSelectAtFile;
   final List<String>? atFileCandidates;
@@ -48,6 +49,7 @@ class ComposerBar extends StatelessWidget {
     required this.onPickImage,
     this.onExpandInput,
     this.onApplyCompact,
+    this.onTapContext,
     this.onSelectSlashCommand,
     this.onSelectAtFile,
     this.atFileCandidates,
@@ -250,16 +252,26 @@ class ComposerBar extends StatelessWidget {
                 child: ListView(
                   scrollDirection: Axis.horizontal,
                   children: [
-                    if (hasContext) ...[
-                      QuickChip(
-                        icon: Icons.data_usage_rounded,
-                        label: '上下文 $contextPct%',
-                        accentColor: contextAccent,
-                        backgroundColor: contextBg,
-                        onTap: () => _confirmCompact(context, contextPct),
+                    // 常驻环形进度「上下文/额度」胶囊，随时可点开查看上下文占用与官方剩余额度
+                    QuickChip(
+                      leading: SizedBox(
+                        width: 13,
+                        height: 13,
+                        child: CircularProgressIndicator(
+                          value: hasContext ? contextRatio.clamp(0.04, 1.0) : 0.0,
+                          strokeWidth: 2.2,
+                          color: contextAccent ?? theme.colorScheme.primary,
+                          backgroundColor: theme.colorScheme.outlineVariant
+                              .withValues(alpha: 0.45),
+                        ),
                       ),
-                      const SizedBox(width: 5),
-                    ],
+                      label: hasContext ? '上下文 $contextPct%' : '上下文/额度',
+                      accentColor: contextAccent,
+                      backgroundColor: contextBg,
+                      onTap: onTapContext ??
+                          () => _confirmCompact(context, contextPct),
+                    ),
+                    const SizedBox(width: 5),
                     QuickChip(
                       icon: Icons.auto_awesome_outlined,
                       label: controller.currentModelLabel,
@@ -595,6 +607,7 @@ class ComposerBar extends StatelessWidget {
 
 class QuickChip extends StatelessWidget {
   final IconData? icon;
+  final Widget? leading;
   final String label;
   final Color? accentColor;
   final Color? backgroundColor;
@@ -603,6 +616,7 @@ class QuickChip extends StatelessWidget {
   const QuickChip({
     super.key,
     this.icon,
+    this.leading,
     required this.label,
     this.accentColor,
     this.backgroundColor,
@@ -634,7 +648,10 @@ class QuickChip extends StatelessWidget {
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            if (icon != null) ...[
+            if (leading != null) ...[
+              leading!,
+              const SizedBox(width: 5),
+            ] else if (icon != null) ...[
               Icon(icon, size: 14, color: fg),
               const SizedBox(width: 4),
             ],

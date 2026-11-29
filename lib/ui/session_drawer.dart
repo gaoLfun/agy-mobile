@@ -32,6 +32,7 @@ class _SessionDrawerState extends State<SessionDrawer> {
   final TextEditingController _searchCtrl = TextEditingController();
   String _query = '';
   bool _onlyActive = false;
+  bool _showArchived = false;
 
   @override
   void dispose() {
@@ -40,13 +41,46 @@ class _SessionDrawerState extends State<SessionDrawer> {
   }
 
   bool _matchesFilter(AppController ctrl, SessionSummary s) {
+    if (!_showArchived && ctrl.isSessionArchived(s.sessionId)) {
+      return false;
+    }
     if (_onlyActive && !ctrl.isSessionActiveOrRunning(s.sessionId)) {
       return false;
     }
     final q = _query.trim().toLowerCase();
     if (q.isEmpty) return true;
-    return s.title.toLowerCase().contains(q) ||
+    return ctrl.displayTitleFor(s).toLowerCase().contains(q) ||
+        s.title.toLowerCase().contains(q) ||
         s.cwd.toLowerCase().contains(q);
+  }
+
+  void _openSessionActions(
+    BuildContext context,
+    AppController ctrl,
+    SessionSummary item,
+  ) {
+    final title = ctrl.displayTitleFor(item);
+    showSessionActionsSheet(
+      context: context,
+      displayTitle: title,
+      pinned: ctrl.isPinned(item.sessionId),
+      archived: ctrl.isSessionArchived(item.sessionId),
+      onRename: () => unawaited(
+        showRenameSessionDialog(
+          context: context,
+          currentTitle: title,
+          originalTitle: item.title,
+          onSubmit: (alias) => unawaited(
+            ctrl.renameSessionAlias(item.sessionId, alias),
+          ),
+        ),
+      ),
+      onTogglePin: () => unawaited(ctrl.togglePinSession(item.sessionId)),
+      onToggleArchive: () => unawaited(
+        ctrl.toggleArchiveSession(item.sessionId),
+      ),
+      onCloseSession: () => unawaited(_confirmCloseSession(context, ctrl, item)),
+    );
   }
 
   Future<void> _confirmCloseSession(
@@ -58,7 +92,9 @@ class _SessionDrawerState extends State<SessionDrawer> {
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('关闭并移除会话'),
-        content: Text('确定关闭「${item.title}」并从列表移除？\n（将调用官方 ACP session/close 释放服务端内存）'),
+        content: Text(
+          '确定关闭「${ctrl.displayTitleFor(item)}」并从列表移除？\n（将调用官方 ACP session/close 释放服务端内存）',
+        ),
         actions: [
           TextButton(
             onPressed: () => Navigator.of(ctx).pop(false),
@@ -421,6 +457,9 @@ class _SessionDrawerState extends State<SessionDrawer> {
   }) {
     final theme = Theme.of(context);
     final groups = ctrl.groupedSessions;
+    final archivedCount = ctrl.sessions
+        .where((s) => ctrl.isSessionArchived(s.sessionId))
+        .length;
     final hasAnyVisible = groupByProject
         ? groups.any((g) => g.sessions.any((s) => _matchesFilter(ctrl, s)))
         : ctrl.sessions.any((s) => _matchesFilter(ctrl, s));
@@ -435,7 +474,9 @@ class _SessionDrawerState extends State<SessionDrawer> {
               Text(
                 _onlyActive
                     ? '当前没有进行中或待审批的会话'
-                    : (ctrl.isConnected ? '暂无历史会话' : '连接服务器后将显示本机历史会话'),
+                    : (archivedCount > 0 && !_showArchived
+                        ? '当前会话均已归档隐藏'
+                        : (ctrl.isConnected ? '暂无历史会话' : '连接服务器后将显示本机历史会话')),
                 style: theme.textTheme.bodySmall?.copyWith(
                   color: theme.colorScheme.onSurfaceVariant,
                 ),
@@ -446,6 +487,14 @@ class _SessionDrawerState extends State<SessionDrawer> {
                 TextButton(
                   onPressed: () => setState(() => _onlyActive = false),
                   child: const Text('查看全部会话'),
+                ),
+              ],
+              if (archivedCount > 0 && !_showArchived) ...[
+                const SizedBox(height: 8),
+                TextButton.icon(
+                  onPressed: () => setState(() => _showArchived = true),
+                  icon: const Icon(Icons.unarchive_outlined, size: 17),
+                  label: Text('显示已归档 ($archivedCount)'),
                 ),
               ],
             ],
@@ -467,17 +516,18 @@ class _SessionDrawerState extends State<SessionDrawer> {
         children.add(
           DrawerSessionTile(
             item: item,
+            displayTitle: ctrl.displayTitleFor(item),
             subtitle: item.cwd,
             selected: item.sessionId == ctrl.activeSessionId,
             pinned: true,
+            archived: ctrl.isSessionArchived(item.sessionId),
             runStatus: ctrl.sessionStatusOf(item.sessionId),
             onTap: () {
               Navigator.of(context).pop();
               ctrl.selectSession(item.sessionId);
             },
-            onLongPress: () => unawaited(
-              _confirmCloseSession(context, ctrl, item),
-            ),
+            onLongPress: () => _openSessionActions(context, ctrl, item),
+            onMoreActions: () => _openSessionActions(context, ctrl, item),
             onTogglePin: () => ctrl.togglePinSession(item.sessionId),
           ),
         );
@@ -522,17 +572,18 @@ class _SessionDrawerState extends State<SessionDrawer> {
             children.add(
               DrawerSessionTile(
                 item: item,
+                displayTitle: ctrl.displayTitleFor(item),
                 subtitle: _formatTime(item.updatedAt),
                 selected: item.sessionId == ctrl.activeSessionId,
                 pinned: ctrl.isPinned(item.sessionId),
+                archived: ctrl.isSessionArchived(item.sessionId),
                 runStatus: ctrl.sessionStatusOf(item.sessionId),
                 onTap: () {
                   Navigator.of(context).pop();
                   ctrl.selectSession(item.sessionId);
                 },
-                onLongPress: () => unawaited(
-                  _confirmCloseSession(context, ctrl, item),
-                ),
+                onLongPress: () => _openSessionActions(context, ctrl, item),
+                onMoreActions: () => _openSessionActions(context, ctrl, item),
                 onTogglePin: () => ctrl.togglePinSession(item.sessionId),
               ),
             );
@@ -557,21 +608,47 @@ class _SessionDrawerState extends State<SessionDrawer> {
         children.add(
           DrawerSessionTile(
             item: item,
+            displayTitle: ctrl.displayTitleFor(item),
             subtitle: timeStr.isEmpty ? item.cwd : '${item.cwd} · $timeStr',
             selected: item.sessionId == ctrl.activeSessionId,
             pinned: false,
+            archived: ctrl.isSessionArchived(item.sessionId),
             runStatus: ctrl.sessionStatusOf(item.sessionId),
             onTap: () {
               Navigator.of(context).pop();
               ctrl.selectSession(item.sessionId);
             },
-            onLongPress: () => unawaited(
-              _confirmCloseSession(context, ctrl, item),
-            ),
+            onLongPress: () => _openSessionActions(context, ctrl, item),
+            onMoreActions: () => _openSessionActions(context, ctrl, item),
             onTogglePin: () => ctrl.togglePinSession(item.sessionId),
           ),
         );
       }
+    }
+
+    if (archivedCount > 0 || _showArchived) {
+      children.add(
+        Padding(
+          padding: const EdgeInsets.fromLTRB(12, 8, 12, 6),
+          child: OutlinedButton.icon(
+            onPressed: () => setState(() => _showArchived = !_showArchived),
+            style: OutlinedButton.styleFrom(
+              visualDensity: VisualDensity.compact,
+            ),
+            icon: Icon(
+              _showArchived
+                  ? Icons.visibility_off_outlined
+                  : Icons.archive_outlined,
+              size: 16,
+            ),
+            label: Text(
+              _showArchived
+                  ? '隐藏已归档 ($archivedCount)'
+                  : '显示已归档 ($archivedCount)',
+            ),
+          ),
+        ),
+      );
     }
 
     return ListView(
