@@ -1,6 +1,28 @@
+import 'dart:convert';
+
+import 'package:image_picker/image_picker.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/acp_models.dart';
+
+/// 从相册选择图片并编码为 ACP 附件；用户取消返回 null。
+Future<ChatImageAttachment?> pickChatImageAttachment() async {
+  final picker = ImagePicker();
+  final picked = await picker.pickImage(
+    source: ImageSource.gallery,
+    maxWidth: 1600,
+    imageQuality: 85,
+  );
+  if (picked == null) return null;
+  final bytes = await picked.readAsBytes();
+  final lower = picked.name.toLowerCase();
+  final mime = lower.endsWith('.png') ? 'image/png' : 'image/jpeg';
+  return ChatImageAttachment(
+    mimeType: mime,
+    base64Data: base64Encode(bytes),
+    name: picked.name,
+  );
+}
 
 class ConnectionStrip extends StatelessWidget {
   final ConnectionPhase phase;
@@ -192,6 +214,75 @@ class MiniConnectionDot extends StatelessWidget {
       width: 8,
       height: 8,
       decoration: BoxDecoration(color: c, shape: BoxShape.circle),
+    );
+  }
+}
+
+class ChatMoreMenuButton extends StatelessWidget {
+  final bool isConnected;
+  final bool hasActiveSession;
+  final bool hasMessages;
+  final VoidCallback onNewSession;
+  final VoidCallback onReload;
+  final VoidCallback onSearch;
+  final VoidCallback onUsageStats;
+  final VoidCallback onExportMarkdown;
+  final VoidCallback onSettings;
+
+  const ChatMoreMenuButton({
+    super.key,
+    required this.isConnected,
+    required this.hasActiveSession,
+    required this.hasMessages,
+    required this.onNewSession,
+    required this.onReload,
+    required this.onSearch,
+    required this.onUsageStats,
+    required this.onExportMarkdown,
+    required this.onSettings,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return PopupMenuButton<String>(
+      tooltip: '更多操作',
+      icon: const Icon(Icons.more_horiz_rounded),
+      onSelected: (value) {
+        switch (value) {
+          case 'new':
+            onNewSession();
+          case 'reload':
+            onReload();
+          case 'search':
+            onSearch();
+          case 'usage':
+            onUsageStats();
+          case 'export':
+            onExportMarkdown();
+          case 'settings':
+            onSettings();
+        }
+      },
+      itemBuilder: (_) => [
+        PopupMenuItem(
+          value: 'new',
+          enabled: isConnected,
+          child: const Text('新建会话'),
+        ),
+        PopupMenuItem(
+          value: 'reload',
+          enabled: isConnected && hasActiveSession,
+          child: const Text('重新加载历史'),
+        ),
+        const PopupMenuItem(value: 'search', child: Text('搜索对话')),
+        const PopupMenuItem(value: 'usage', child: Text('用量统计')),
+        PopupMenuItem(
+          value: 'export',
+          enabled: hasMessages,
+          child: const Text('导出 Markdown'),
+        ),
+        const PopupMenuItem(value: 'settings', child: Text('连接设置与日志')),
+      ],
     );
   }
 }

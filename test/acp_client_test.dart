@@ -832,4 +832,794 @@ void main() {
       ctrl.dispose();
     });
   });
+
+  group('v0.3.0 核心升级验证', () {
+    test('双缓冲 reloadSessionHistory 失败保留原消息，成功原子替换且附带 _bridgeRefresh', () async {
+      var failLoad = true;
+      late Completer<void> allowSecondLoadFinish;
+      final recordedParams = <Map<String, dynamic>>[];
+
+      final store = MemoryLocalStore(
+        config: const ServerConfig(host: '127.0.0.1:9999'),
+        lastSessionId: 'sess-1',
+        sessions: [
+          SessionSummary(
+            sessionId: 'sess-1',
+            title: '双缓冲会话',
+            cwd: '/root',
+            updatedAt: DateTime.utc(2026, 11, 29, 9, 0),
+          ),
+        ],
+        messages: {
+          'sess-1': [
+            ChatMessage(
+              id: 'cached-1',
+              role: ChatRole.user,
+              text: '旧缓存问题',
+              createdAt: DateTime(2026, 11, 29, 9, 0),
+            ),
+            ChatMessage(
+              id: 'cached-2',
+              role: ChatRole.assistant,
+              text: '旧缓存回答',
+              createdAt: DateTime(2026, 11, 29, 9, 0),
+            ),
+          ],
+        },
+      );
+
+      final ctrl = AppController(
+        store: store,
+        connector: (uri, {required headers}) async {
+          return _FakeWebSocket(
+            onSend: (msg, ws) async {
+              final method = msg['method'] as String?;
+              final id = msg['id'];
+              if (method == 'initialize') {
+                ws.emit({
+                  'jsonrpc': '2.0',
+                  'id': id,
+                  'result': {
+                    'protocolVersion': 1,
+                    'agentInfo': {'name': 'Agy', 'version': '1.5.20'},
+                    'agentCapabilities': {
+                      'loadSession': true,
+                      'sessionCapabilities': {'resume': {}, 'load': {}, 'list': {}},
+                    },
+                  },
+                });
+              } else if (method == 'session/list') {
+                ws.emit({
+                  'jsonrpc': '2.0',
+                  'id': id,
+                  'result': {
+                    'sessions': [
+                      {
+                        'sessionId': 'sess-1',
+                        'title': '双缓冲会话',
+                        'cwd': '/root',
+                        'updatedAt': '2026-11-29T09:00:00.000Z',
+                      },
+                    ],
+                  },
+                });
+              } else if (method == 'session/resume') {
+                ws.emit({
+                  'jsonrpc': '2.0',
+                  'id': id,
+                  'result': {'sessionId': 'sess-1'},
+                });
+              } else if (method == 'session/load') {
+                final params =
+                    (msg['params'] as Map<String, dynamic>?) ?? const {};
+                recordedParams.add(params);
+                if (failLoad) {
+                  // 先吐出半截流式回放再报错，验证 staging 隔离不污染现有界面
+                  ws.emit({
+                    'jsonrpc': '2.0',
+                    'method': 'session/update',
+                    'params': {
+                      'sessionId': 'sess-1',
+                      'update': {
+                        'sessionUpdate': 'agent_message_chunk',
+                        'content': {'type': 'text', 'text': '半截失败脏数据'},
+                      },
+                    },
+                  });
+                  ws.emit({
+                    'jsonrpc': '2.0',
+                    'id': id,
+                    'error': {'code': -32000, 'message': '回放中断'},
+                  });
+                } else {
+                  ws.emit({
+                    'jsonrpc': '2.0',
+                    'method': 'session/update',
+                    'params': {
+                      'sessionId': 'sess-1',
+                      'update': {
+                        'sessionUpdate': 'user_message_chunk',
+                        'content': {'type': 'text', 'text': '最新电脑端提问'},
+                      },
+                    },
+                  });
+                  ws.emit({
+                    'jsonrpc': '2.0',
+                    'method': 'session/update',
+                    'params': {
+                      'sessionId': 'sess-1',
+                      'update': {
+                        'sessionUpdate': 'agent_message_chunk',
+                        'content': {'type': 'text', 'text': '最新电脑端回复'},
+                      },
+                    },
+                  });
+                  await allowSecondLoadFinish.future;
+                  ws.emit({
+                    'jsonrpc': '2.0',
+                    'id': id,
+                    'result': {'sessionId': 'sess-1'},
+                  });
+                }
+              }
+            },
+          );
+        },
+      );
+
+      await ctrl.bootstrap();
+      await Future<void>.delayed(const Duration(milliseconds: 40));
+
+      // 1) 失败时原本地消息毫发无损
+      await ctrl.reloadSessionHistory(null, true);
+      expect(recordedParams.last['_bridgeRefresh'], isTrue);
+      expect(ctrl.activeMessages.map((m) => m.text).toList(), ['旧缓存问题', '旧缓存回答']);
+      expect(ctrl.isLoadingHistory, isFalse);
+
+      // 2) 成功回放期间界面仍显示旧消息（0 白屏），完成后原子替换并持久化
+      failLoad = false;
+      allowSecondLoadFinish = Completer<void>();
+      final reloadFuture = ctrl.reloadSessionHistory(null, true);
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(ctrl.isLoadingHistory, isTrue);
+      expect(ctrl.activeMessages.map((m) => m.text).toList(), ['旧缓存问题', '旧缓存回答']);
+
+      allowSecondLoadFinish.complete();
+      await reloadFuture;
+      expect(ctrl.isLoadingHistory, isFalse);
+      expect(ctrl.activeMessages.map((m) => m.text).toList(), ['最新电脑端提问', '最新电脑端回复']);
+      expect(ctrl.activeMessages.every((m) => !m.isStreaming), isTrue);
+      expect(
+        (await store.loadMessages('sess-1')).map((m) => m.text).toList(),
+        ['最新电脑端提问', '最新电脑端回复'],
+      );
+      ctrl.dispose();
+    });
+
+    test('跨端 updatedAt 变新在 refreshSessions 与 selectSession 时自动后台双缓冲拉新', () async {
+      var remoteTime = '2026-11-29T09:00:00.000Z';
+      final loadParamsBySid = <String, List<Map<String, dynamic>>>{};
+
+      final store = MemoryLocalStore(
+        config: const ServerConfig(host: '127.0.0.1:9999'),
+        lastSessionId: 'sess-1',
+        syncedUpdatedAt: {
+          'sess-1': DateTime.parse('2026-11-29T09:00:00.000Z').millisecondsSinceEpoch,
+          'sess-2': DateTime.parse('2026-11-29T09:00:00.000Z').millisecondsSinceEpoch,
+        },
+        sessions: [
+          SessionSummary(
+            sessionId: 'sess-1',
+            title: '会话1',
+            cwd: '/root',
+            updatedAt: DateTime.parse('2026-11-29T09:00:00.000Z'),
+          ),
+          SessionSummary(
+            sessionId: 'sess-2',
+            title: '会话2',
+            cwd: '/root',
+            updatedAt: DateTime.parse('2026-11-29T09:00:00.000Z'),
+          ),
+        ],
+        messages: {
+          'sess-1': [
+            ChatMessage(
+              id: 's1-m1',
+              role: ChatRole.user,
+              text: 's1 旧消息',
+              createdAt: DateTime(2026, 11, 29, 9, 0),
+            ),
+          ],
+          'sess-2': [
+            ChatMessage(
+              id: 's2-m1',
+              role: ChatRole.user,
+              text: 's2 旧消息',
+              createdAt: DateTime(2026, 11, 29, 9, 0),
+            ),
+          ],
+        },
+      );
+
+      final ctrl = AppController(
+        store: store,
+        connector: (uri, {required headers}) async {
+          return _FakeWebSocket(
+            onSend: (msg, ws) {
+              final method = msg['method'] as String?;
+              final id = msg['id'];
+              if (method == 'initialize') {
+                ws.emit({
+                  'jsonrpc': '2.0',
+                  'id': id,
+                  'result': {
+                    'protocolVersion': 1,
+                    'agentInfo': {'name': 'Agy', 'version': '1.5.20'},
+                    'agentCapabilities': {
+                      'loadSession': true,
+                      'sessionCapabilities': {'resume': {}, 'load': {}, 'list': {}},
+                    },
+                  },
+                });
+              } else if (method == 'session/list') {
+                ws.emit({
+                  'jsonrpc': '2.0',
+                  'id': id,
+                  'result': {
+                    'sessions': [
+                      {
+                        'sessionId': 'sess-1',
+                        'title': '会话1',
+                        'cwd': '/root',
+                        'updatedAt': remoteTime,
+                      },
+                      {
+                        'sessionId': 'sess-2',
+                        'title': '会话2',
+                        'cwd': '/root',
+                        'updatedAt': remoteTime,
+                      },
+                    ],
+                  },
+                });
+              } else if (method == 'session/resume') {
+                final sid = (msg['params'] as Map<String, dynamic>)['sessionId'];
+                ws.emit({
+                  'jsonrpc': '2.0',
+                  'id': id,
+                  'result': {'sessionId': sid},
+                });
+              } else if (method == 'session/load') {
+                final params = msg['params'] as Map<String, dynamic>;
+                final sid = params['sessionId'] as String;
+                loadParamsBySid.putIfAbsent(sid, () => []).add(params);
+                ws.emit({
+                  'jsonrpc': '2.0',
+                  'method': 'session/update',
+                  'params': {
+                    'sessionId': sid,
+                    'update': {
+                      'sessionUpdate': 'agent_message_chunk',
+                      'content': {'type': 'text', 'text': '$sid 电脑端最新消息'},
+                    },
+                  },
+                });
+                ws.emit({
+                  'jsonrpc': '2.0',
+                  'id': id,
+                  'result': {'sessionId': sid},
+                });
+              }
+            },
+          );
+        },
+      );
+
+      await ctrl.bootstrap();
+      await Future<void>.delayed(const Duration(milliseconds: 40));
+      expect(loadParamsBySid, isEmpty);
+
+      // 模拟电脑端新写了消息，服务端 updatedAt 推进
+      remoteTime = '2026-11-29T09:05:00.000Z';
+      await ctrl.refreshSessions();
+      await Future<void>.delayed(const Duration(milliseconds: 40));
+
+      expect(loadParamsBySid['sess-1']?.length, 1);
+      expect(loadParamsBySid['sess-1']?.first['_bridgeRefresh'], isTrue);
+      expect(ctrl.activeMessages.single.text, 'sess-1 电脑端最新消息');
+      expect(
+        (await store.loadSyncedUpdatedAt())['sess-1'],
+        DateTime.parse('2026-11-29T09:05:00.000Z').millisecondsSinceEpoch,
+      );
+
+      // 切换到 sess-2 时同样检测到远端 updatedAt 晚于本地同步时间并触发拉新
+      await ctrl.selectSession('sess-2');
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+      expect(loadParamsBySid['sess-2']?.length, 1);
+      expect(loadParamsBySid['sess-2']?.first['_bridgeRefresh'], isTrue);
+      expect(ctrl.activeMessages.single.text, 'sess-2 电脑端最新消息');
+      ctrl.dispose();
+    });
+
+    test('ToolCall Diff 块解析、合并、SQLite 兼容序列化与 activeSessionDiffs 聚合', () async {
+      // 兼容旧 JSON（无 fileDiffs 字段）
+      final legacyItem = ToolCallItem.fromJson({
+        'toolCallId': 'legacy-1',
+        'title': '旧记录',
+        'status': 'completed',
+      });
+      expect(legacyItem.fileDiffs, isEmpty);
+
+      final store = MemoryLocalStore(
+        config: const ServerConfig(host: '127.0.0.1:9999'),
+        lastSessionId: 'sess-1',
+        sessions: [
+          SessionSummary(
+            sessionId: 'sess-1',
+            title: 'Diff 会话',
+            cwd: '/root',
+            updatedAt: DateTime(2026, 11, 29),
+          ),
+        ],
+      );
+
+      late _FakeWebSocket fakeWs;
+      final ctrl = AppController(
+        store: store,
+        connector: (uri, {required headers}) async {
+          fakeWs = _FakeWebSocket(
+            onSend: (msg, ws) {
+              final method = msg['method'] as String?;
+              final id = msg['id'];
+              if (method == 'initialize') {
+                ws.emit({
+                  'jsonrpc': '2.0',
+                  'id': id,
+                  'result': {
+                    'protocolVersion': 1,
+                    'agentInfo': {'name': 'Agy', 'version': '1.5.20'},
+                    'agentCapabilities': {},
+                  },
+                });
+              } else if (method == 'session/list') {
+                ws.emit({
+                  'jsonrpc': '2.0',
+                  'id': id,
+                  'result': {'sessions': []},
+                });
+              } else if (method == 'session/load') {
+                ws.emit({
+                  'jsonrpc': '2.0',
+                  'method': 'session/update',
+                  'params': {
+                    'sessionId': 'sess-1',
+                    'update': {
+                      'sessionUpdate': 'tool_call',
+                      'toolCallId': 'tc-diff-1',
+                      'title': '编辑核心文件',
+                      'status': 'in_progress',
+                      'content': [
+                        {'type': 'text', 'text': '正在写入'},
+                        {
+                          'type': 'diff',
+                          'path': 'lib/core/a.dart',
+                          'oldText': 'int a = 1;',
+                          'newText': 'int a = 2;',
+                        },
+                      ],
+                    },
+                  },
+                });
+                ws.emit({
+                  'jsonrpc': '2.0',
+                  'method': 'session/update',
+                  'params': {
+                    'sessionId': 'sess-1',
+                    'update': {
+                      'sessionUpdate': 'tool_call_update',
+                      'toolCallId': 'tc-diff-1',
+                      'status': 'completed',
+                      'content': [
+                        {
+                          'type': 'diff',
+                          'path': 'lib/core/a.dart',
+                          'oldText': 'int a = 1;',
+                          'newText': 'int a = 3;',
+                        },
+                        {
+                          'type': 'diff',
+                          'path': 'lib/core/b.dart',
+                          'oldText': null,
+                          'newText': 'class B {}',
+                        },
+                      ],
+                    },
+                  },
+                });
+                ws.emit({
+                  'jsonrpc': '2.0',
+                  'id': id,
+                  'result': {'sessionId': 'sess-1'},
+                });
+              }
+            },
+          );
+          return fakeWs;
+        },
+      );
+
+      await ctrl.bootstrap();
+      await Future<void>.delayed(const Duration(milliseconds: 40));
+
+      final diffs = ctrl.activeSessionDiffs;
+      expect(diffs.length, 2);
+      expect(diffs[0].path, 'lib/core/a.dart');
+      expect(diffs[0].newText, 'int a = 3;');
+      expect(diffs[1].path, 'lib/core/b.dart');
+      expect(diffs[1].oldText, isNull);
+      expect(diffs[1].newText, 'class B {}');
+
+      // 验证 DB Map 往返序列化保留 fileDiffs
+      final roundTrip = ChatMessage.fromDbMap(
+        ctrl.activeMessages.last.toDbMap('sess-1', 0),
+      );
+      expect(roundTrip.toolCalls.single.fileDiffs.length, 2);
+      expect(roundTrip.toolCalls.single.fileDiffs.first.newText, 'int a = 3;');
+      ctrl.dispose();
+    });
+
+    test('QueuedPromptItem 生成中排队、删除取消与按 FIFO 顺序发送', () async {
+      final promptOrder = <String>[];
+      final promptGates = <Completer<void>>[];
+
+      final store = MemoryLocalStore(
+        config: const ServerConfig(host: '127.0.0.1:9999'),
+        lastSessionId: 'sess-1',
+        sessions: [
+          SessionSummary(
+            sessionId: 'sess-1',
+            title: '排队会话',
+            cwd: '/root',
+            updatedAt: DateTime(2026, 11, 29),
+          ),
+        ],
+      );
+
+      final ctrl = AppController(
+        store: store,
+        connector: (uri, {required headers}) async {
+          return _FakeWebSocket(
+            onSend: (msg, ws) async {
+              final method = msg['method'] as String?;
+              final id = msg['id'];
+              if (method == 'initialize') {
+                ws.emit({
+                  'jsonrpc': '2.0',
+                  'id': id,
+                  'result': {
+                    'protocolVersion': 1,
+                    'agentInfo': {'name': 'Agy', 'version': '1.5.20'},
+                    'agentCapabilities': {
+                      'sessionCapabilities': {'resume': {}, 'list': {}},
+                    },
+                  },
+                });
+              } else if (method == 'session/list') {
+                ws.emit({
+                  'jsonrpc': '2.0',
+                  'id': id,
+                  'result': {
+                    'sessions': [
+                      {'sessionId': 'sess-1', 'title': '排队会话', 'cwd': '/root'},
+                    ],
+                  },
+                });
+              } else if (method == 'session/load' ||
+                  method == 'session/resume') {
+                ws.emit({
+                  'jsonrpc': '2.0',
+                  'id': id,
+                  'result': {'sessionId': 'sess-1'},
+                });
+              } else if (method == 'session/prompt') {
+                final prompt = (msg['params'] as Map<String, dynamic>)['prompt']
+                    as List<dynamic>;
+                final text = (prompt.first as Map<String, dynamic>)['text']
+                    as String;
+                promptOrder.add(text);
+                final gate = Completer<void>();
+                promptGates.add(gate);
+                await gate.future;
+                ws.emit({
+                  'jsonrpc': '2.0',
+                  'method': 'session/update',
+                  'params': {
+                    'sessionId': 'sess-1',
+                    'update': {
+                      'sessionUpdate': 'agent_message_chunk',
+                      'content': {'type': 'text', 'text': '收到:$text'},
+                    },
+                  },
+                });
+                ws.emit({
+                  'jsonrpc': '2.0',
+                  'id': id,
+                  'result': {'stopReason': 'end_turn'},
+                });
+              }
+            },
+          );
+        },
+      );
+
+      await ctrl.bootstrap();
+      await Future<void>.delayed(const Duration(milliseconds: 40));
+
+      final firstSend = ctrl.sendMessage('第一条');
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(ctrl.isSending, isTrue);
+
+      await ctrl.sendMessage('第二条');
+      await ctrl.sendMessage('撤销条');
+      await ctrl.sendMessage('第三条');
+      expect(ctrl.queuedPrompts.map((e) => e.text).toList(), [
+        '第二条',
+        '撤销条',
+        '第三条',
+      ]);
+
+      final cancelId = ctrl.queuedPrompts[1].id;
+      ctrl.removeQueuedPrompt(cancelId);
+      expect(ctrl.queuedPrompts.map((e) => e.text).toList(), ['第二条', '第三条']);
+
+      // 放行第一条 -> 自动发第二条 -> 放行第二条 -> 自动发第三条
+      promptGates[0].complete();
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+      expect(promptOrder, ['第一条', '第二条']);
+      promptGates[1].complete();
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+      expect(promptOrder, ['第一条', '第二条', '第三条']);
+      promptGates[2].complete();
+      await firstSend;
+
+      expect(ctrl.isSending, isFalse);
+      expect(ctrl.queuedPrompts, isEmpty);
+      expect(promptOrder, ['第一条', '第二条', '第三条']);
+      ctrl.dispose();
+    });
+
+    test('多服务器档案零丢失迁移、切换、增删与独立 Token 隔离', () async {
+      final connectedHosts = <String>[];
+      final authHeaders = <String>[];
+
+      final store = MemoryLocalStore(
+        config: const ServerConfig(
+          name: '老用户主机',
+          scheme: 'ws',
+          host: '127.0.0.1:9991',
+          defaultCwd: '/root',
+        ),
+        token: 'legacy-secret-token',
+      );
+
+      final ctrl = AppController(
+        store: store,
+        connector: (uri, {required headers}) async {
+          connectedHosts.add(uri.authority);
+          authHeaders.add(headers['Authorization'] ?? '');
+          return _FakeWebSocket(
+            onSend: (msg, ws) {
+              if (msg['method'] == 'initialize') {
+                ws.emit({
+                  'jsonrpc': '2.0',
+                  'id': msg['id'],
+                  'result': {
+                    'protocolVersion': 1,
+                    'agentInfo': {'name': 'Agy', 'version': '1.5.20'},
+                    'agentCapabilities': {},
+                  },
+                });
+              } else if (msg['method'] == 'session/list') {
+                ws.emit({
+                  'jsonrpc': '2.0',
+                  'id': msg['id'],
+                  'result': {'sessions': []},
+                });
+              }
+            },
+          );
+        },
+      );
+
+      await ctrl.bootstrap();
+      await Future<void>.delayed(const Duration(milliseconds: 40));
+
+      // 自动迁移旧配置到 id='default' 档案且继承旧 Token
+      expect(ctrl.serverProfiles.length, 1);
+      expect(ctrl.serverProfiles.first.id, 'default');
+      expect(ctrl.serverProfiles.first.config.name, '老用户主机');
+      expect(ctrl.activeServerId, 'default');
+      expect(ctrl.token, 'legacy-secret-token');
+      expect(connectedHosts, ['127.0.0.1:9991']);
+      expect(authHeaders, ['Bearer legacy-secret-token']);
+
+      // 新增并激活第二台服务器
+      await ctrl.upsertServerProfile(
+        const ServerProfile(
+          id: 'srv-2',
+          config: ServerConfig(
+            name: '云端备机',
+            scheme: 'ws',
+            host: '127.0.0.1:9992',
+            defaultCwd: '/srv',
+          ),
+        ),
+        token: 'token-2',
+        activate: true,
+      );
+      expect(ctrl.serverProfiles.length, 2);
+      expect(ctrl.activeServerId, 'srv-2');
+      expect(ctrl.config.name, '云端备机');
+      expect(connectedHosts.last, '127.0.0.1:9992');
+      expect(authHeaders.last, 'Bearer token-2');
+
+      // 一键切回 default
+      await ctrl.switchServer('default');
+      expect(ctrl.activeServerId, 'default');
+      expect(connectedHosts.last, '127.0.0.1:9991');
+      expect(authHeaders.last, 'Bearer legacy-secret-token');
+
+      // 删除当前 default 后自动切到剩余的 srv-2
+      await ctrl.deleteServerProfile('default');
+      expect(ctrl.serverProfiles.length, 1);
+      expect(ctrl.activeServerId, 'srv-2');
+      expect(connectedHosts.last, '127.0.0.1:9992');
+      ctrl.dispose();
+    });
+
+    test('bridge/stats 用量统计解析、原始帧开关与 Markdown 导出', () async {
+      final statsRequests = <Map<String, dynamic>>[];
+
+      final store = MemoryLocalStore(
+        config: const ServerConfig(host: '127.0.0.1:9999'),
+        lastSessionId: 'sess-1',
+        sessions: [
+          SessionSummary(
+            sessionId: 'sess-1',
+            title: '统计与导出会话',
+            cwd: '/root/workspace/agy-mobile',
+            updatedAt: DateTime.utc(2026, 11, 29, 10, 0),
+          ),
+        ],
+        messages: {
+          'sess-1': [
+            ChatMessage(
+              id: 'u1',
+              role: ChatRole.user,
+              text: '帮我看下统计并导出报告',
+              createdAt: DateTime(2026, 11, 29, 10, 0),
+            ),
+            ChatMessage(
+              id: 'a1',
+              role: ChatRole.assistant,
+              thinking: '核查本地账本与改动文件',
+              toolCalls: const [
+                ToolCallItem(
+                  toolCallId: 'tc1',
+                  title: '读取本地账本',
+                  status: 'completed',
+                  fileDiffs: [
+                    FileDiffItem(
+                      path: 'lib/core/app_controller.dart',
+                      oldText: 'a',
+                      newText: 'b',
+                    ),
+                  ],
+                ),
+              ],
+              text: '已完成统计分析。',
+              createdAt: DateTime(2026, 11, 29, 10, 1),
+            ),
+          ],
+        },
+      );
+
+      final ctrl = AppController(
+        store: store,
+        connector: (uri, {required headers}) async {
+          return _FakeWebSocket(
+            onSend: (msg, ws) {
+              final method = msg['method'] as String?;
+              final id = msg['id'];
+              if (method == 'initialize') {
+                ws.emit({
+                  'jsonrpc': '2.0',
+                  'id': id,
+                  'result': {
+                    'protocolVersion': 1,
+                    'agentInfo': {'name': 'Agy', 'version': '1.5.20'},
+                    'agentCapabilities': {
+                      'sessionCapabilities': {'resume': {}, 'list': {}},
+                    },
+                  },
+                });
+              } else if (method == 'session/list') {
+                ws.emit({
+                  'jsonrpc': '2.0',
+                  'id': id,
+                  'result': {'sessions': []},
+                });
+              } else if (method == 'session/resume') {
+                ws.emit({
+                  'jsonrpc': '2.0',
+                  'id': id,
+                  'result': {'sessionId': 'sess-1'},
+                });
+              } else if (method == 'bridge/stats') {
+                final params = (msg['params'] as Map<String, dynamic>?) ?? {};
+                statsRequests.add(params);
+                ws.emit({
+                  'jsonrpc': '2.0',
+                  'id': id,
+                  'result': {
+                    'range': params['range'] ?? '7d',
+                    'sessionId': params['sessionId'],
+                    'totalTurns': 42,
+                    'inputTokens': 12000,
+                    'cacheReadTokens': 188000,
+                    'outputTokens': 6500,
+                    'cacheHitRate': 0.94,
+                    'sessionCount': 6,
+                    'byModel': [
+                      {
+                        'model': 'gemini-4-neon-high',
+                        'turns': 30,
+                        'inputTokens': 9000,
+                        'cacheReadTokens': 150000,
+                        'outputTokens': 5000,
+                      },
+                    ],
+                    'updatedAt': '2026-11-29T10:05:00.000Z',
+                  },
+                });
+              }
+            },
+          );
+        },
+      );
+
+      await ctrl.bootstrap();
+      await Future<void>.delayed(const Duration(milliseconds: 40));
+
+      // 默认关闭原始流量抓包
+      expect(ctrl.captureRawTraffic, isFalse);
+      expect(ctrl.rawTrafficLogs, isEmpty);
+
+      // 打开抓包后发 bridge/stats 请求，记录 OUT 与 IN 帧
+      ctrl.setCaptureRawTraffic(true);
+      await ctrl.loadUsageStats(range: 'session');
+      expect(statsRequests.last, {'range': 'session', 'sessionId': 'sess-1'});
+      expect(ctrl.usageStats, isNotNull);
+      expect(ctrl.usageStats!.totalTurns, 42);
+      expect(ctrl.usageStats!.cacheHitRate, 0.94);
+      expect(ctrl.usageStats!.byModel.single.model, 'gemini-4-neon-high');
+      expect(ctrl.usageStats!.updatedAt, DateTime.parse('2026-11-29T10:05:00.000Z'));
+
+      expect(ctrl.rawTrafficLogs.any((l) => l.level == 'OUT' && l.message.contains('bridge/stats')), isTrue);
+      expect(ctrl.rawTrafficLogs.any((l) => l.level == 'IN' && l.message.contains('"totalTurns":42')), isTrue);
+
+      ctrl.clearRawTrafficLogs();
+      expect(ctrl.rawTrafficLogs, isEmpty);
+
+      // Markdown 导出
+      final md = ctrl.exportActiveSessionMarkdown();
+      expect(md, contains('# 统计与导出会话'));
+      expect(md, contains('## 目录'));
+      expect(md, contains('第 1 轮 · 用户'));
+      expect(md, contains('第 1 轮 · 助手'));
+      expect(md, contains('读取本地账本'));
+      expect(md, contains('已完成统计分析。'));
+      ctrl.dispose();
+    });
+  });
 }

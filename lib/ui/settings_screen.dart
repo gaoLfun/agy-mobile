@@ -1,11 +1,13 @@
 import 'dart:async';
 
-import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../core/acp_models.dart';
 import '../core/app_controller.dart';
-import 'theme.dart';
+import 'diagnostic_logs_screen.dart';
+import 'widgets/server_profiles_sheet.dart';
+
+export 'diagnostic_logs_screen.dart';
 
 class SettingsScreen extends StatefulWidget {
   final AppController controller;
@@ -22,6 +24,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   late final TextEditingController _tokenCtrl;
   late final TextEditingController _cwdCtrl;
   late String _scheme;
+  String? _syncedServerId;
   bool _obscureToken = true;
   bool _saving = false;
 
@@ -29,10 +32,22 @@ class _SettingsScreenState extends State<SettingsScreen> {
   void initState() {
     super.initState();
     final cfg = widget.controller.config;
+    _syncedServerId = widget.controller.activeServerId;
     _nameCtrl = TextEditingController(text: cfg.name);
     _hostCtrl = TextEditingController(text: cfg.host);
     _tokenCtrl = TextEditingController(text: widget.controller.token);
     _cwdCtrl = TextEditingController(text: cfg.defaultCwd);
+    _scheme = cfg.scheme == 'wss' ? 'wss' : 'ws';
+  }
+
+  void _syncFormIfActiveServerChanged(AppController ctrl) {
+    if (_syncedServerId == ctrl.activeServerId) return;
+    _syncedServerId = ctrl.activeServerId;
+    final cfg = ctrl.config;
+    _nameCtrl.text = cfg.name;
+    _hostCtrl.text = cfg.host;
+    _tokenCtrl.text = ctrl.token;
+    _cwdCtrl.text = cfg.defaultCwd;
     _scheme = cfg.scheme == 'wss' ? 'wss' : 'ws';
   }
 
@@ -103,6 +118,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       listenable: widget.controller,
       builder: (context, _) {
         final ctrl = widget.controller;
+        _syncFormIfActiveServerChanged(ctrl);
         final prefs = ctrl.preferences;
         final tier = ctrl.tierName?.trim() ?? '';
         final segStyle = SegmentedButton.styleFrom(
@@ -240,7 +256,32 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 const SizedBox(height: 12),
                 const Divider(),
                 const SizedBox(height: 12),
-                Text('服务器配置', style: theme.textTheme.titleSmall),
+                Row(
+                  children: [
+                    Text(
+                      '服务器档案 (${ctrl.serverProfiles.length})',
+                      style: theme.textTheme.titleSmall,
+                    ),
+                    const Spacer(),
+                    TextButton.icon(
+                      onPressed: () => showServerProfileEditorSheet(
+                        context: context,
+                        controller: ctrl,
+                      ),
+                      icon: const Icon(Icons.add_rounded, size: 18),
+                      label: const Text('新增服务器'),
+                      style: TextButton.styleFrom(
+                        visualDensity: VisualDensity.compact,
+                      ),
+                    ),
+                  ],
+                ),
+                if (ctrl.serverProfiles.isNotEmpty) ...[
+                  const SizedBox(height: 6),
+                  ServerProfilesCard(controller: ctrl),
+                ],
+                const SizedBox(height: 14),
+                Text('当前服务器连接参数', style: theme.textTheme.titleSmall),
                 const SizedBox(height: 10),
                 TextField(
                   controller: _nameCtrl,
@@ -316,8 +357,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 ListTile(
                   contentPadding: EdgeInsets.zero,
                   leading: const Icon(Icons.terminal_rounded),
-                  title: const Text('连接诊断日志'),
-                  subtitle: const Text('查看最近 200 条连接与协议记录，一键复制排障'),
+                  title: const Text('连接诊断与流量监控'),
+                  subtitle: const Text('查看连接日志与原始 ACP 协议帧，支持抓包与复制排障'),
                   trailing: const Icon(Icons.chevron_right_rounded),
                   onTap: () {
                     Navigator.of(context).push(
@@ -360,75 +401,6 @@ class _SettingsStatusDot extends StatelessWidget {
       width: 10,
       height: 10,
       decoration: BoxDecoration(color: c, shape: BoxShape.circle),
-    );
-  }
-}
-
-class DiagnosticLogsScreen extends StatelessWidget {
-  final AppController controller;
-
-  const DiagnosticLogsScreen({super.key, required this.controller});
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    return ListenableBuilder(
-      listenable: controller,
-      builder: (context, _) {
-        final logs = controller.logs;
-        return Scaffold(
-          appBar: AppBar(
-            title: const Text('连接诊断日志'),
-            actions: [
-              IconButton(
-                tooltip: '复制全部日志',
-                icon: const Icon(Icons.copy_all_rounded),
-                onPressed: logs.isEmpty
-                    ? null
-                    : () {
-                        final all = logs.map((e) => e.format()).join('\n');
-                        Clipboard.setData(ClipboardData(text: all));
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          const SnackBar(content: Text('已复制全部诊断日志')),
-                        );
-                      },
-              ),
-              IconButton(
-                tooltip: '清空日志',
-                icon: const Icon(Icons.delete_outline_rounded),
-                onPressed: logs.isEmpty ? null : controller.clearLogs,
-              ),
-            ],
-          ),
-          body: SafeArea(
-            child: logs.isEmpty
-                ? Center(
-                    child: Text(
-                      '暂无连接日志',
-                      style: theme.textTheme.bodyMedium?.copyWith(
-                        color: theme.colorScheme.onSurfaceVariant,
-                      ),
-                    ),
-                  )
-                : ListView.separated(
-                    padding: const EdgeInsets.all(12),
-                    itemCount: logs.length,
-                    separatorBuilder: (_, _) => const SizedBox(height: 4),
-                    itemBuilder: (_, idx) {
-                      final entry = logs[logs.length - 1 - idx];
-                      return SelectableText(
-                        entry.format(),
-                        style: theme.textTheme.bodySmall?.copyWith(
-                          fontFamily: AgyTheme.monoFont,
-                          fontFamilyFallback: AgyTheme.fontFallback,
-                          fontSize: 12,
-                        ),
-                      );
-                    },
-                  ),
-          ),
-        );
-      },
     );
   }
 }

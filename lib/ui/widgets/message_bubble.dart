@@ -6,11 +6,21 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../core/acp_models.dart';
 import '../theme.dart';
+import 'code_block_builder.dart';
+import 'diff_viewer_sheet.dart';
+import 'tool_call_tile.dart';
 
 class MessageBubble extends StatelessWidget {
   final ChatMessage message;
+  final bool isSearchMatch;
+  final bool isActiveSearchMatch;
 
-  const MessageBubble({super.key, required this.message});
+  const MessageBubble({
+    super.key,
+    required this.message,
+    this.isSearchMatch = false,
+    this.isActiveSearchMatch = false,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -44,21 +54,43 @@ class MessageBubble extends StatelessWidget {
     }
 
     if (message.role == ChatRole.user) {
-      return _UserBubble(message: message);
+      return _UserBubble(
+        message: message,
+        isSearchMatch: isSearchMatch,
+        isActiveSearchMatch: isActiveSearchMatch,
+      );
     }
 
-    return _AssistantBubble(message: message);
+    return _AssistantBubble(
+      message: message,
+      isSearchMatch: isSearchMatch,
+      isActiveSearchMatch: isActiveSearchMatch,
+    );
   }
 }
 
 class _UserBubble extends StatelessWidget {
   final ChatMessage message;
+  final bool isSearchMatch;
+  final bool isActiveSearchMatch;
 
-  const _UserBubble({required this.message});
+  const _UserBubble({
+    required this.message,
+    required this.isSearchMatch,
+    required this.isActiveSearchMatch,
+  });
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final highlightBorder = isActiveSearchMatch
+        ? Border.all(color: theme.colorScheme.tertiary, width: 2.2)
+        : (isSearchMatch
+            ? Border.all(
+                color: theme.colorScheme.primary.withValues(alpha: 0.7),
+                width: 1.5,
+              )
+            : null);
     return Padding(
       padding: const EdgeInsets.fromLTRB(48, 6, 14, 6),
       child: Align(
@@ -67,6 +99,7 @@ class _UserBubble extends StatelessWidget {
           padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
           decoration: BoxDecoration(
             color: theme.colorScheme.primary,
+            border: highlightBorder,
             borderRadius: const BorderRadius.only(
               topLeft: Radius.circular(16),
               topRight: Radius.circular(16),
@@ -119,14 +152,29 @@ class _UserBubble extends StatelessWidget {
 
 class _AssistantBubble extends StatelessWidget {
   final ChatMessage message;
+  final bool isSearchMatch;
+  final bool isActiveSearchMatch;
 
-  const _AssistantBubble({required this.message});
+  const _AssistantBubble({
+    required this.message,
+    required this.isSearchMatch,
+    required this.isActiveSearchMatch,
+  });
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
     final cardBg = isDark ? const Color(0xFF171A21) : Colors.white;
+    final fileDiffs = <FileDiffItem>[
+      for (final tool in message.toolCalls) ...tool.fileDiffs,
+    ];
+    final borderColor = isActiveSearchMatch
+        ? theme.colorScheme.primary
+        : (isSearchMatch
+            ? theme.colorScheme.primary.withValues(alpha: 0.55)
+            : theme.colorScheme.outlineVariant.withValues(alpha: 0.45));
+    final borderWidth = isActiveSearchMatch ? 2.0 : (isSearchMatch ? 1.5 : 1.0);
 
     return Padding(
       padding: const EdgeInsets.fromLTRB(12, 6, 12, 6),
@@ -136,20 +184,28 @@ class _AssistantBubble extends StatelessWidget {
         decoration: BoxDecoration(
           color: cardBg,
           borderRadius: BorderRadius.circular(16),
-          border: Border.all(
-            color: theme.colorScheme.outlineVariant.withValues(alpha: 0.45),
-          ),
+          border: Border.all(color: borderColor, width: borderWidth),
         ),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             if (message.thinking.trim().isNotEmpty) ...[
-              _ThinkingAccordion(thinking: message.thinking.trim()),
+              ThinkingAccordion(thinking: message.thinking.trim()),
               const SizedBox(height: 8),
             ],
             if (message.toolCalls.isNotEmpty) ...[
               for (final tool in message.toolCalls) ...[
-                _ToolCallTile(tool: tool),
+                ToolCallTile(tool: tool),
+                const SizedBox(height: 6),
+              ],
+              if (fileDiffs.isNotEmpty) ...[
+                ChangedFilesPill(
+                  count: fileDiffs.length,
+                  onTap: () => showDiffViewerSheet(
+                    context: context,
+                    diffs: fileDiffs,
+                  ),
+                ),
                 const SizedBox(height: 6),
               ],
               const SizedBox(height: 2),
@@ -158,6 +214,9 @@ class _AssistantBubble extends StatelessWidget {
               MarkdownBody(
                 data: message.text,
                 selectable: true,
+                builders: {
+                  'pre': CodeBlockElementBuilder(),
+                },
                 styleSheet: MarkdownStyleSheet(
                   p: theme.textTheme.bodyMedium?.copyWith(height: 1.55),
                   h1: theme.textTheme.titleLarge?.copyWith(
@@ -181,13 +240,8 @@ class _AssistantBubble extends StatelessWidget {
                     backgroundColor: theme.colorScheme.surfaceContainerHighest
                         .withValues(alpha: 0.6),
                   ),
-                  codeblockDecoration: BoxDecoration(
-                    color: isDark
-                        ? const Color(0xFF0D0F14)
-                        : const Color(0xFFF3F4F6),
-                    borderRadius: BorderRadius.circular(10),
-                  ),
-                  codeblockPadding: const EdgeInsets.all(12),
+                  codeblockDecoration: const BoxDecoration(),
+                  codeblockPadding: EdgeInsets.zero,
                 ),
               )
             else if (message.isStreaming)
@@ -253,164 +307,6 @@ class _AssistantBubble extends StatelessWidget {
             ],
           ],
         ),
-      ),
-    );
-  }
-}
-
-class _ThinkingAccordion extends StatefulWidget {
-  final String thinking;
-
-  const _ThinkingAccordion({required this.thinking});
-
-  @override
-  State<_ThinkingAccordion> createState() => _ThinkingAccordionState();
-}
-
-class _ThinkingAccordionState extends State<_ThinkingAccordion> {
-  bool _expanded = false;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    return Container(
-      decoration: BoxDecoration(
-        color: theme.colorScheme.surfaceContainerHighest.withValues(alpha: 0.45),
-        borderRadius: BorderRadius.circular(10),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          InkWell(
-            borderRadius: BorderRadius.circular(10),
-            onTap: () => setState(() => _expanded = !_expanded),
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-              child: Row(
-                children: [
-                  Icon(
-                    Icons.psychology_alt_outlined,
-                    size: 16,
-                    color: theme.colorScheme.primary,
-                  ),
-                  const SizedBox(width: 6),
-                  Expanded(
-                    child: Text(
-                      '思考过程（${widget.thinking.length} 字）',
-                      style: theme.textTheme.labelMedium?.copyWith(
-                        color: theme.colorScheme.onSurfaceVariant,
-                      ),
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                  ),
-                  Icon(
-                    _expanded ? Icons.expand_less : Icons.expand_more,
-                    size: 18,
-                    color: theme.colorScheme.onSurfaceVariant,
-                  ),
-                ],
-              ),
-            ),
-          ),
-          if (_expanded)
-            Padding(
-              padding: const EdgeInsets.fromLTRB(10, 0, 10, 10),
-              child: SelectableText(
-                widget.thinking,
-                style: theme.textTheme.bodySmall?.copyWith(
-                  color: theme.colorScheme.onSurfaceVariant,
-                  height: 1.45,
-                ),
-              ),
-            ),
-        ],
-      ),
-    );
-  }
-}
-
-class _ToolCallTile extends StatefulWidget {
-  final ToolCallItem tool;
-
-  const _ToolCallTile({required this.tool});
-
-  @override
-  State<_ToolCallTile> createState() => _ToolCallTileState();
-}
-
-class _ToolCallTileState extends State<_ToolCallTile> {
-  bool _expanded = false;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final status = widget.tool.status.toLowerCase();
-    final Color badgeColor;
-    final IconData icon;
-    if (status == 'completed' || status == 'done') {
-      badgeColor = const Color(0xFF16A34A);
-      icon = Icons.check_circle_outline_rounded;
-    } else if (status == 'failed' || status == 'error') {
-      badgeColor = theme.colorScheme.error;
-      icon = Icons.error_outline_rounded;
-    } else {
-      badgeColor = theme.colorScheme.primary;
-      icon = Icons.build_circle_outlined;
-    }
-
-    final hasDetail = (widget.tool.detail ?? '').trim().isNotEmpty;
-    return Container(
-      decoration: BoxDecoration(
-        color: theme.colorScheme.surfaceContainerLow,
-        borderRadius: BorderRadius.circular(10),
-        border: Border.all(
-          color: theme.colorScheme.outlineVariant.withValues(alpha: 0.5),
-        ),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          InkWell(
-            borderRadius: BorderRadius.circular(10),
-            onTap: hasDetail ? () => setState(() => _expanded = !_expanded) : null,
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-              child: Row(
-                children: [
-                  Icon(icon, size: 16, color: badgeColor),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Text(
-                      widget.tool.title,
-                      style: theme.textTheme.labelMedium,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                  ),
-                  if (hasDetail)
-                    Icon(
-                      _expanded ? Icons.expand_less : Icons.expand_more,
-                      size: 16,
-                      color: theme.colorScheme.onSurfaceVariant,
-                    ),
-                ],
-              ),
-            ),
-          ),
-          if (_expanded && hasDetail)
-            Padding(
-              padding: const EdgeInsets.fromLTRB(10, 0, 10, 10),
-              child: SelectableText(
-                widget.tool.detail!,
-                style: theme.textTheme.bodySmall?.copyWith(
-                  fontFamily: AgyTheme.monoFont,
-                  fontFamilyFallback: AgyTheme.fontFallback,
-                  fontSize: 12,
-                  color: theme.colorScheme.onSurfaceVariant,
-                ),
-              ),
-            ),
-        ],
       ),
     );
   }

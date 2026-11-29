@@ -1,13 +1,14 @@
 import 'dart:async';
-import 'dart:convert';
 
-import 'package:image_picker/image_picker.dart';
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../core/acp_models.dart';
 import '../core/app_controller.dart';
 import 'session_drawer.dart';
 import 'settings_screen.dart';
+import 'usage_stats_screen.dart';
+import 'widgets/chat_search_bar.dart';
 import 'widgets/chat_status_views.dart';
 import 'widgets/composer_bar.dart';
 import 'widgets/composer_sheets.dart';
@@ -26,10 +27,15 @@ class ChatScreen extends StatefulWidget {
 class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   final GlobalKey<ScaffoldState> _scaffoldKey = GlobalKey<ScaffoldState>();
   final TextEditingController _inputCtrl = TextEditingController();
+  final TextEditingController _searchCtrl = TextEditingController();
   final ScrollController _scrollCtrl = ScrollController();
   final List<ChatImageAttachment> _pendingImages = [];
+  final Map<String, GlobalKey> _messageKeys = {};
   String? _loadedDraftSessionId;
   bool _showScrollToBottom = false;
+  bool _isSearching = false;
+  String _searchQuery = '';
+  int _activeMatchCursor = 0;
 
   @override
   void initState() {
@@ -46,6 +52,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     widget.controller.removeListener(_onControllerChanged);
     _scrollCtrl.dispose();
     _inputCtrl.dispose();
+    _searchCtrl.dispose();
     super.dispose();
   }
 
@@ -61,9 +68,9 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
 
   void _onControllerChanged() {
     unawaited(_syncDraftIfSessionChanged());
-    if (_scrollCtrl.hasClients && !_showScrollToBottom) {
+    if (_scrollCtrl.hasClients && !_showScrollToBottom && !_isSearching) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (_scrollCtrl.hasClients && !_showScrollToBottom) {
+        if (_scrollCtrl.hasClients && !_showScrollToBottom && !_isSearching) {
           _scrollCtrl.jumpTo(_scrollCtrl.position.maxScrollExtent);
         }
       });
@@ -93,23 +100,9 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
 
   Future<void> _pickImage() async {
     try {
-      final picker = ImagePicker();
-      final picked = await picker.pickImage(
-        source: ImageSource.gallery,
-        maxWidth: 1600,
-        imageQuality: 85,
-      );
-      if (picked == null) return;
-      final bytes = await picked.readAsBytes();
-      final lower = picked.name.toLowerCase();
-      final mime = lower.endsWith('.png') ? 'image/png' : 'image/jpeg';
-      setState(() {
-        _pendingImages.add(ChatImageAttachment(
-          mimeType: mime,
-          base64Data: base64Encode(bytes),
-          name: picked.name,
-        ));
-      });
+      final attachment = await pickChatImageAttachment();
+      if (attachment == null || !mounted) return;
+      setState(() => _pendingImages.add(attachment));
     } catch (e) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
@@ -133,6 +126,46 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
         builder: (_) => SettingsScreen(controller: widget.controller),
       ),
     );
+  }
+
+  void _openUsageStats() {
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => UsageStatsScreen(controller: widget.controller),
+      ),
+    );
+  }
+
+  void _exportMarkdown() {
+    final md = widget.controller.exportActiveSessionMarkdown();
+    if (md.trim().isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('当前会话暂无可导出内容')),
+      );
+      return;
+    }
+    Clipboard.setData(ClipboardData(text: md));
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text('已导出并复制 Markdown 到剪贴板')),
+    );
+  }
+
+  void _scrollToMessage(List<ChatMessage> messages, int msgIndex) {
+    scrollToMatchedMessage(
+      scrollController: _scrollCtrl,
+      messages: messages,
+      msgIndex: msgIndex,
+      messageKeys: _messageKeys,
+      isMounted: () => mounted,
+    );
+  }
+
+  void _stepSearchMatch(List<ChatMessage> messages, int delta) {
+    final matches = matchChatMessageIndices(messages, _searchQuery);
+    if (matches.isEmpty) return;
+    final nextCursor = (_activeMatchCursor + delta) % matches.length;
+    setState(() => _activeMatchCursor = nextCursor);
+    _scrollToMessage(messages, matches[nextCursor]);
   }
 
   void _applySlashCommand(SlashCommandOption cmd) {
@@ -161,12 +194,21 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
         final ctrl = widget.controller;
         final messages = ctrl.activeMessages;
         final perm = ctrl.currentPermission;
+        final searchMatches = _isSearching
+            ? matchChatMessageIndices(messages, _searchQuery)
+            : const <int>[];
+        final clampedCursor = searchMatches.isEmpty
+            ? 0
+            : _activeMatchCursor.clamp(0, searchMatches.length - 1);
+        final activeMatchMsgIdx =
+            searchMatches.isEmpty ? -1 : searchMatches[clampedCursor];
 
         return Scaffold(
           key: _scaffoldKey,
           drawer: SessionDrawer(
             controller: ctrl,
             onOpenSettings: _openSettings,
+            onOpenUsageStats: _openUsageStats,
           ),
           appBar: AppBar(
             leading: IconButton(
@@ -206,35 +248,19 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
               ],
             ),
             actions: [
-              PopupMenuButton<String>(
-                tooltip: '更多操作',
-                icon: const Icon(Icons.more_horiz_rounded),
-                onSelected: (value) {
-                  switch (value) {
-                    case 'new':
-                      ctrl.createNewSession();
-                    case 'reload':
-                      ctrl.reloadSessionHistory();
-                    case 'settings':
-                      _openSettings();
-                  }
-                },
-                itemBuilder: (_) => [
-                  PopupMenuItem(
-                    value: 'new',
-                    enabled: ctrl.isConnected,
-                    child: const Text('新建会话'),
-                  ),
-                  PopupMenuItem(
-                    value: 'reload',
-                    enabled: ctrl.isConnected && ctrl.activeSessionId != null,
-                    child: const Text('重新加载历史'),
-                  ),
-                  const PopupMenuItem(
-                    value: 'settings',
-                    child: Text('连接设置与日志'),
-                  ),
-                ],
+              ChatMoreMenuButton(
+                isConnected: ctrl.isConnected,
+                hasActiveSession: ctrl.activeSessionId != null,
+                hasMessages: messages.isNotEmpty,
+                onNewSession: ctrl.createNewSession,
+                onReload: () => ctrl.reloadSessionHistory(null, true),
+                onSearch: () => setState(() {
+                  _isSearching = true;
+                  _activeMatchCursor = 0;
+                }),
+                onUsageStats: _openUsageStats,
+                onExportMarkdown: _exportMarkdown,
+                onSettings: _openSettings,
               ),
             ],
           ),
@@ -248,6 +274,33 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                   error: ctrl.errorMessage,
                   onRetry: ctrl.connectAndSync,
                 ),
+              if (_isSearching)
+                ChatSearchBar(
+                  controller: _searchCtrl,
+                  query: _searchQuery,
+                  activeMatchIndex: clampedCursor,
+                  totalMatches: searchMatches.length,
+                  onChanged: (v) {
+                    setState(() {
+                      _searchQuery = v;
+                      _activeMatchCursor = 0;
+                    });
+                    final hits = matchChatMessageIndices(messages, v);
+                    if (hits.isNotEmpty) {
+                      _scrollToMessage(messages, hits.first);
+                    }
+                  },
+                  onPrevious: () => _stepSearchMatch(messages, -1),
+                  onNext: () => _stepSearchMatch(messages, 1),
+                  onClose: () {
+                    _searchCtrl.clear();
+                    setState(() {
+                      _isSearching = false;
+                      _searchQuery = '';
+                      _activeMatchCursor = 0;
+                    });
+                  },
+                ),
               Expanded(
                 child: !ctrl.config.isConfigured
                     ? EmptySetupGuide(onOpenSettings: _openSettings)
@@ -259,15 +312,38 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                                   onOpenDrawer: () =>
                                       _scaffoldKey.currentState?.openDrawer(),
                                 )
-                              : ListView.builder(
-                                  controller: _scrollCtrl,
-                                  padding: const EdgeInsets.only(
-                                    top: 8,
-                                    bottom: 16,
+                              : RefreshIndicator(
+                                  onRefresh: () =>
+                                      ctrl.reloadSessionHistory(null, true),
+                                  child: ListView.builder(
+                                    controller: _scrollCtrl,
+                                    physics:
+                                        const AlwaysScrollableScrollPhysics(),
+                                    padding: const EdgeInsets.only(
+                                      top: 8,
+                                      bottom: 16,
+                                    ),
+                                    itemCount: messages.length,
+                                    itemBuilder: (_, i) {
+                                      final msg = messages[i];
+                                      final isMatch = searchMatches.contains(i);
+                                      final isActive = i == activeMatchMsgIdx;
+                                      final key = isMatch
+                                          ? _messageKeys.putIfAbsent(
+                                              msg.id,
+                                              GlobalKey.new,
+                                            )
+                                          : null;
+                                      return KeyedSubtree(
+                                        key: key,
+                                        child: MessageBubble(
+                                          message: msg,
+                                          isSearchMatch: isMatch,
+                                          isActiveSearchMatch: isActive,
+                                        ),
+                                      );
+                                    },
                                   ),
-                                  itemCount: messages.length,
-                                  itemBuilder: (_, i) =>
-                                      MessageBubble(message: messages[i]),
                                 ),
                           if (_showScrollToBottom)
                             Positioned(

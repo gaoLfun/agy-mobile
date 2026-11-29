@@ -29,6 +29,14 @@ abstract class LocalStore {
   Future<void> savePinnedSessionIds(Set<String> ids);
   Future<AppPreferences> loadPreferences();
   Future<void> savePreferences(AppPreferences prefs);
+  Future<List<ServerProfile>> loadServerProfiles();
+  Future<void> saveServerProfiles(List<ServerProfile> profiles);
+  Future<String?> loadActiveServerId();
+  Future<void> saveActiveServerId(String? id);
+  Future<String> loadTokenForServer(String serverId);
+  Future<void> saveTokenForServer(String serverId, String token);
+  Future<Map<String, int>> loadSyncedUpdatedAt();
+  Future<void> saveSyncedUpdatedAt(Map<String, int> map);
 }
 
 class DeviceLocalStore implements LocalStore {
@@ -37,8 +45,12 @@ class DeviceLocalStore implements LocalStore {
   static const _kLastSession = 'agy_last_session_v1';
   static const _kDraftPrefix = 'agy_draft_';
   static const _kTokenKey = 'agy_acp_bearer_token_v1';
+  static const _kServerTokenPrefix = 'agy_acp_bearer_token_v2_';
   static const _kPinnedSessions = 'agy_pinned_sessions_v1';
   static const _kPreferences = 'agy_preferences_v1';
+  static const _kServerProfiles = 'agy_server_profiles_v1';
+  static const _kActiveServerId = 'agy_active_server_id_v1';
+  static const _kSyncedUpdatedAt = 'agy_synced_updated_at_v1';
 
   final FlutterSecureStorage _secureStorage = const FlutterSecureStorage(
     iOptions: IOSOptions(accessibility: KeychainAccessibility.first_unlock),
@@ -50,6 +62,7 @@ class DeviceLocalStore implements LocalStore {
   final Map<String, List<ChatMessage>> _memMessages = {};
   List<SessionSummary> _memSessions = const [];
   String _memWebToken = '';
+  final Map<String, String> _memServerTokens = {};
 
   @override
   Future<void> init() async {
@@ -272,6 +285,122 @@ class DeviceLocalStore implements LocalStore {
   Future<void> savePreferences(AppPreferences prefs) async {
     await _prefs?.setString(_kPreferences, jsonEncode(prefs.toJson()));
   }
+
+  @override
+  Future<List<ServerProfile>> loadServerProfiles() async {
+    final raw = _prefs?.getString(_kServerProfiles);
+    if (raw != null && raw.isNotEmpty) {
+      try {
+        final decoded = jsonDecode(raw);
+        if (decoded is List) {
+          final list = decoded
+              .whereType<Map<String, dynamic>>()
+              .map(ServerProfile.fromJson)
+              .toList();
+          if (list.isNotEmpty) return list;
+        }
+      } catch (_) {}
+    }
+
+    // 零丢失迁移：若首次升级且旧单配置已配置，自动迁移为 id='default' 档案并继承旧 Token
+    final legacy = await loadConfig();
+    if (legacy.isConfigured) {
+      final migrated = [ServerProfile(id: 'default', config: legacy)];
+      await saveServerProfiles(migrated);
+      if ((await loadActiveServerId()) == null) {
+        await saveActiveServerId('default');
+      }
+      final legacyToken = await loadToken();
+      if (legacyToken.isNotEmpty &&
+          (await loadTokenForServer('default')).isEmpty) {
+        await saveTokenForServer('default', legacyToken);
+      }
+      return migrated;
+    }
+    return const [];
+  }
+
+  @override
+  Future<void> saveServerProfiles(List<ServerProfile> profiles) async {
+    await _prefs?.setString(
+      _kServerProfiles,
+      jsonEncode(profiles.map((e) => e.toJson()).toList()),
+    );
+  }
+
+  @override
+  Future<String?> loadActiveServerId() async {
+    final raw = _prefs?.getString(_kActiveServerId);
+    if (raw == null || raw.isEmpty) return null;
+    return raw;
+  }
+
+  @override
+  Future<void> saveActiveServerId(String? id) async {
+    if (id == null || id.isEmpty) {
+      await _prefs?.remove(_kActiveServerId);
+    } else {
+      await _prefs?.setString(_kActiveServerId, id);
+    }
+  }
+
+  @override
+  Future<String> loadTokenForServer(String serverId) async {
+    if (kIsWeb) {
+      final v2 = _memServerTokens[serverId];
+      if (v2 != null && v2.isNotEmpty) return v2;
+      return serverId == 'default' ? _memWebToken : '';
+    }
+    try {
+      final v2 = await _secureStorage.read(key: '$_kServerTokenPrefix$serverId');
+      if (v2 != null && v2.isNotEmpty) return v2;
+    } catch (_) {}
+    if (serverId == 'default') {
+      return loadToken();
+    }
+    return '';
+  }
+
+  @override
+  Future<void> saveTokenForServer(String serverId, String token) async {
+    final clean = token.trim();
+    if (kIsWeb) {
+      if (clean.isEmpty) {
+        _memServerTokens.remove(serverId);
+      } else {
+        _memServerTokens[serverId] = clean;
+      }
+      return;
+    }
+    final key = '$_kServerTokenPrefix$serverId';
+    if (clean.isEmpty) {
+      await _secureStorage.delete(key: key);
+    } else {
+      await _secureStorage.write(key: key, value: clean);
+    }
+  }
+
+  @override
+  Future<Map<String, int>> loadSyncedUpdatedAt() async {
+    final raw = _prefs?.getString(_kSyncedUpdatedAt);
+    if (raw == null || raw.isEmpty) return {};
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is Map<String, dynamic>) {
+        final out = <String, int>{};
+        decoded.forEach((key, value) {
+          if (value is num) out[key] = value.toInt();
+        });
+        return out;
+      }
+    } catch (_) {}
+    return {};
+  }
+
+  @override
+  Future<void> saveSyncedUpdatedAt(Map<String, int> map) async {
+    await _prefs?.setString(_kSyncedUpdatedAt, jsonEncode(map));
+  }
 }
 
 /// 纯内存存储实现（供单元测试与 Golden 金图测试使用）。
@@ -285,6 +414,10 @@ class MemoryLocalStore implements LocalStore {
   final Map<String, String> drafts = {};
   Set<String> pinnedSessionIds;
   AppPreferences preferences;
+  List<ServerProfile> serverProfiles;
+  String? activeServerId;
+  final Map<String, String> serverTokens;
+  Map<String, int> syncedUpdatedAt;
 
   MemoryLocalStore({
     this.config = const ServerConfig(),
@@ -295,10 +428,17 @@ class MemoryLocalStore implements LocalStore {
     Map<String, List<ChatMessage>>? messages,
     Set<String>? pinnedSessionIds,
     AppPreferences? preferences,
+    List<ServerProfile>? serverProfiles,
+    this.activeServerId,
+    Map<String, String>? serverTokens,
+    Map<String, int>? syncedUpdatedAt,
   })  : sessions = sessions ?? [],
         messages = messages ?? {},
         pinnedSessionIds = pinnedSessionIds ?? <String>{},
-        preferences = preferences ?? const AppPreferences();
+        preferences = preferences ?? const AppPreferences(),
+        serverProfiles = serverProfiles ?? [],
+        serverTokens = serverTokens ?? {},
+        syncedUpdatedAt = syncedUpdatedAt ?? {};
 
   @override
   Future<void> init() async {}
@@ -360,4 +500,56 @@ class MemoryLocalStore implements LocalStore {
   @override
   Future<void> savePreferences(AppPreferences prefs) async =>
       preferences = prefs;
+
+  @override
+  Future<List<ServerProfile>> loadServerProfiles() async {
+    if (serverProfiles.isNotEmpty) {
+      return List<ServerProfile>.from(serverProfiles);
+    }
+    if (config.isConfigured) {
+      serverProfiles = [ServerProfile(id: 'default', config: config)];
+      activeServerId ??= 'default';
+      if (token.trim().isNotEmpty &&
+          (serverTokens['default'] ?? '').isEmpty) {
+        serverTokens['default'] = token.trim();
+      }
+      return List<ServerProfile>.from(serverProfiles);
+    }
+    return const [];
+  }
+
+  @override
+  Future<void> saveServerProfiles(List<ServerProfile> profiles) async =>
+      serverProfiles = List<ServerProfile>.from(profiles);
+
+  @override
+  Future<String?> loadActiveServerId() async => activeServerId;
+
+  @override
+  Future<void> saveActiveServerId(String? id) async => activeServerId = id;
+
+  @override
+  Future<String> loadTokenForServer(String serverId) async {
+    final v2 = serverTokens[serverId];
+    if (v2 != null && v2.isNotEmpty) return v2;
+    return serverId == 'default' ? token : '';
+  }
+
+  @override
+  Future<void> saveTokenForServer(String serverId, String t) async {
+    final clean = t.trim();
+    if (clean.isEmpty) {
+      serverTokens.remove(serverId);
+    } else {
+      serverTokens[serverId] = clean;
+    }
+  }
+
+  @override
+  Future<Map<String, int>> loadSyncedUpdatedAt() async =>
+      Map<String, int>.from(syncedUpdatedAt);
+
+  @override
+  Future<void> saveSyncedUpdatedAt(Map<String, int> map) async =>
+      syncedUpdatedAt = Map<String, int>.from(map);
 }

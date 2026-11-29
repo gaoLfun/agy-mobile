@@ -67,29 +67,70 @@ class ServerConfig {
       );
 }
 
+class ServerProfile {
+  final String id;
+  final ServerConfig config;
+
+  const ServerProfile({
+    required this.id,
+    required this.config,
+  });
+
+  ServerProfile copyWith({
+    String? id,
+    ServerConfig? config,
+  }) {
+    return ServerProfile(
+      id: id ?? this.id,
+      config: config ?? this.config,
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'config': config.toJson(),
+      };
+
+  factory ServerProfile.fromJson(Map<String, dynamic> json) {
+    final rawConfig = json['config'];
+    final config = rawConfig is Map<String, dynamic>
+        ? ServerConfig.fromJson(rawConfig)
+        : ServerConfig.fromJson(json);
+    final rawId = (json['id'] as String?)?.trim() ?? '';
+    return ServerProfile(
+      id: rawId.isEmpty ? 'default' : rawId,
+      config: config,
+    );
+  }
+}
+
 class SessionSummary {
   final String sessionId;
   final String title;
   final String cwd;
   final DateTime updatedAt;
+  final bool hasServerUpdatedAt;
 
   const SessionSummary({
     required this.sessionId,
     required this.title,
     required this.cwd,
     required this.updatedAt,
+    this.hasServerUpdatedAt = true,
   });
 
   SessionSummary copyWith({
     String? title,
     String? cwd,
     DateTime? updatedAt,
+    bool? hasServerUpdatedAt,
   }) {
     return SessionSummary(
       sessionId: sessionId,
       title: title ?? this.title,
       cwd: cwd ?? this.cwd,
       updatedAt: updatedAt ?? this.updatedAt,
+      hasServerUpdatedAt: hasServerUpdatedAt ?? this.hasServerUpdatedAt,
     );
   }
 
@@ -112,12 +153,37 @@ class SessionSummary {
 
 enum ChatRole { user, assistant, system }
 
+class FileDiffItem {
+  final String path;
+  final String? oldText;
+  final String? newText;
+
+  const FileDiffItem({
+    required this.path,
+    this.oldText,
+    this.newText,
+  });
+
+  Map<String, dynamic> toJson() => {
+        'path': path,
+        if (oldText != null) 'oldText': oldText,
+        if (newText != null) 'newText': newText,
+      };
+
+  factory FileDiffItem.fromJson(Map<String, dynamic> j) => FileDiffItem(
+        path: (j['path'] as String?) ?? '',
+        oldText: j['oldText'] as String?,
+        newText: j['newText'] as String?,
+      );
+}
+
 class ToolCallItem {
   final String toolCallId;
   final String title;
   final String kind;
   final String status; // pending / in_progress / completed / failed
   final String? detail;
+  final List<FileDiffItem> fileDiffs;
 
   const ToolCallItem({
     required this.toolCallId,
@@ -125,6 +191,7 @@ class ToolCallItem {
     this.kind = '',
     this.status = 'in_progress',
     this.detail,
+    this.fileDiffs = const [],
   });
 
   ToolCallItem copyWith({
@@ -132,6 +199,7 @@ class ToolCallItem {
     String? kind,
     String? status,
     String? detail,
+    List<FileDiffItem>? fileDiffs,
   }) {
     return ToolCallItem(
       toolCallId: toolCallId,
@@ -139,6 +207,7 @@ class ToolCallItem {
       kind: kind ?? this.kind,
       status: status ?? this.status,
       detail: detail ?? this.detail,
+      fileDiffs: fileDiffs ?? this.fileDiffs,
     );
   }
 
@@ -148,15 +217,29 @@ class ToolCallItem {
         'kind': kind,
         'status': status,
         if (detail != null) 'detail': detail,
+        if (fileDiffs.isNotEmpty)
+          'fileDiffs': fileDiffs.map((e) => e.toJson()).toList(),
       };
 
-  factory ToolCallItem.fromJson(Map<String, dynamic> j) => ToolCallItem(
-        toolCallId: (j['toolCallId'] as String?) ?? '',
-        title: (j['title'] as String?) ?? '工具调用',
-        kind: (j['kind'] as String?) ?? '',
-        status: (j['status'] as String?) ?? 'completed',
-        detail: j['detail'] as String?,
-      );
+  factory ToolCallItem.fromJson(Map<String, dynamic> j) {
+    final rawDiffs = j['fileDiffs'];
+    final diffs = rawDiffs is List
+        ? rawDiffs
+            .whereType<Map<String, dynamic>>()
+            .map(FileDiffItem.fromJson)
+            .where((d) =>
+                d.path.isNotEmpty || d.oldText != null || d.newText != null)
+            .toList()
+        : const <FileDiffItem>[];
+    return ToolCallItem(
+      toolCallId: (j['toolCallId'] as String?) ?? '',
+      title: (j['title'] as String?) ?? '工具调用',
+      kind: (j['kind'] as String?) ?? '',
+      status: (j['status'] as String?) ?? 'completed',
+      detail: j['detail'] as String?,
+      fileDiffs: diffs,
+    );
+  }
 }
 
 class ChatImageAttachment {
@@ -420,6 +503,126 @@ class AppPreferences {
       textScale: textScale,
       groupByProject: groupByProject,
       quickPrompts: List.unmodifiable(quickPrompts),
+    );
+  }
+}
+
+class QueuedPromptItem {
+  final String id;
+  final String text;
+  final List<ChatImageAttachment> images;
+  final DateTime? createdAt;
+
+  const QueuedPromptItem({
+    required this.id,
+    required this.text,
+    this.images = const [],
+    this.createdAt,
+  });
+}
+
+class ModelUsageStat {
+  final String model;
+  final int turns;
+  final int inputTokens;
+  final int cacheReadTokens;
+  final int outputTokens;
+
+  const ModelUsageStat({
+    required this.model,
+    required this.turns,
+    required this.inputTokens,
+    required this.cacheReadTokens,
+    required this.outputTokens,
+  });
+
+  int get totalTokens => inputTokens + cacheReadTokens + outputTokens;
+
+  Map<String, dynamic> toJson() => {
+        'model': model,
+        'turns': turns,
+        'inputTokens': inputTokens,
+        'cacheReadTokens': cacheReadTokens,
+        'outputTokens': outputTokens,
+      };
+
+  factory ModelUsageStat.fromJson(Map<String, dynamic> j) => ModelUsageStat(
+        model: (j['model'] as String?) ?? 'unknown',
+        turns: (j['turns'] as num?)?.toInt() ?? 0,
+        inputTokens: (j['inputTokens'] as num?)?.toInt() ?? 0,
+        cacheReadTokens: (j['cacheReadTokens'] as num?)?.toInt() ?? 0,
+        outputTokens: (j['outputTokens'] as num?)?.toInt() ?? 0,
+      );
+}
+
+class UsageStatsReport {
+  final String range;
+  final String? sessionId;
+  final int totalTurns;
+  final int inputTokens;
+  final int cacheReadTokens;
+  final int outputTokens;
+  final double cacheHitRate;
+  final int sessionCount;
+  final List<ModelUsageStat> byModel;
+  final DateTime? updatedAt;
+
+  const UsageStatsReport({
+    required this.range,
+    this.sessionId,
+    required this.totalTurns,
+    required this.inputTokens,
+    required this.cacheReadTokens,
+    required this.outputTokens,
+    required this.cacheHitRate,
+    required this.sessionCount,
+    this.byModel = const [],
+    this.updatedAt,
+  });
+
+  Map<String, dynamic> toJson() => {
+        'range': range,
+        if (sessionId != null) 'sessionId': sessionId,
+        'totalTurns': totalTurns,
+        'inputTokens': inputTokens,
+        'cacheReadTokens': cacheReadTokens,
+        'outputTokens': outputTokens,
+        'cacheHitRate': cacheHitRate,
+        'sessionCount': sessionCount,
+        'byModel': byModel.map((e) => e.toJson()).toList(),
+        if (updatedAt != null) 'updatedAt': updatedAt!.toIso8601String(),
+      };
+
+  factory UsageStatsReport.fromJson(
+    Map<String, dynamic> j, {
+    String fallbackRange = '7d',
+    String? fallbackSessionId,
+  }) {
+    final rawModels = j['byModel'];
+    final byModel = rawModels is List
+        ? rawModels
+            .whereType<Map<String, dynamic>>()
+            .map(ModelUsageStat.fromJson)
+            .toList()
+        : const <ModelUsageStat>[];
+    DateTime? updatedAt;
+    final rawUpdated = j['updatedAt'];
+    if (rawUpdated is String) {
+      updatedAt = DateTime.tryParse(rawUpdated);
+    } else if (rawUpdated is int) {
+      updatedAt = DateTime.fromMillisecondsSinceEpoch(rawUpdated);
+    }
+    return UsageStatsReport(
+      range: (j['range'] as String?) ?? fallbackRange,
+      sessionId: (j['sessionId'] as String?) ?? fallbackSessionId,
+      totalTurns: (j['totalTurns'] as num?)?.toInt() ?? 0,
+      inputTokens: (j['inputTokens'] as num?)?.toInt() ?? 0,
+      cacheReadTokens: (j['cacheReadTokens'] as num?)?.toInt() ?? 0,
+      outputTokens: (j['outputTokens'] as num?)?.toInt() ?? 0,
+      cacheHitRate: (j['cacheHitRate'] as num?)?.toDouble() ?? 0.0,
+      sessionCount: (j['sessionCount'] as num?)?.toInt() ?? 0,
+      byModel: List.unmodifiable(byModel),
+      updatedAt: updatedAt,
     );
   }
 }

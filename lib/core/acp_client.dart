@@ -68,6 +68,7 @@ class AcpClient {
   final void Function(PermissionRequestItem request)? onPermissionRequest;
   final void Function(bool isReconnect, String clientId)? onBridgeEvent;
   final void Function(String reason)? onDisconnected;
+  void Function(String direction, String rawJson)? onRawFrame;
 
   AcpWebSocket? _ws;
   StreamSubscription<String>? _sub;
@@ -82,6 +83,7 @@ class AcpClient {
     this.onPermissionRequest,
     this.onBridgeEvent,
     this.onDisconnected,
+    this.onRawFrame,
   }) : _connector = connector ?? connectPlatformWebSocket;
 
   bool get isConnected => _ws != null;
@@ -170,13 +172,40 @@ class AcpClient {
   Future<AcpSessionMetadata> loadSession({
     required String sessionId,
     required String cwd,
+    bool forceRefresh = false,
   }) async {
-    final res = await sendRequest('session/load', {
+    final params = <String, dynamic>{
       'sessionId': sessionId,
       'cwd': cwd,
       'mcpServers': const <dynamic>[],
-    }, timeout: const Duration(seconds: 45));
+      if (forceRefresh) '_bridgeRefresh': true,
+    };
+    final res = await sendRequest(
+      'session/load',
+      params,
+      timeout: const Duration(seconds: 45),
+    );
     return parseSessionMetadata(res, fallbackSessionId: sessionId);
+  }
+
+  Future<UsageStatsReport> fetchUsageStats({
+    required String range,
+    String? sessionId,
+  }) async {
+    final params = <String, dynamic>{
+      'range': range,
+      if (sessionId != null && sessionId.isNotEmpty) 'sessionId': sessionId,
+    };
+    final res = await sendRequest(
+      'bridge/stats',
+      params,
+      timeout: const Duration(seconds: 15),
+    );
+    return parseUsageStats(
+      res,
+      fallbackRange: range,
+      fallbackSessionId: sessionId,
+    );
   }
 
   Future<Map<String, dynamic>> sendPrompt({
@@ -279,12 +308,15 @@ class AcpClient {
   void _sendRaw(Map<String, dynamic> payload) {
     final ws = _ws;
     if (ws == null) return;
-    ws.send(jsonEncode(payload));
+    final encoded = jsonEncode(payload);
+    onRawFrame?.call('OUT', encoded);
+    ws.send(encoded);
   }
 
   void _handleRawMessage(String raw) {
     final trimmed = raw.trim();
     if (trimmed.isEmpty) return;
+    onRawFrame?.call('IN', trimmed);
     final dynamic decoded;
     try {
       decoded = jsonDecode(trimmed);
@@ -407,16 +439,17 @@ class AcpClient {
       if (sid.isEmpty) continue;
       final title = ((item['title'] as String?) ?? '').trim();
       final cwd = ((item['cwd'] as String?) ?? '/root').trim();
-      DateTime updatedAt = DateTime.now();
+      DateTime? parsedTime;
       final rawTime = item['updatedAt'] ?? item['updateTime'];
       if (rawTime is String) {
-        updatedAt = DateTime.tryParse(rawTime) ?? updatedAt;
+        parsedTime = DateTime.tryParse(rawTime);
       }
       out.add(SessionSummary(
         sessionId: sid,
         title: title.isEmpty ? '未命名会话' : title,
         cwd: cwd.isEmpty ? '/root' : cwd,
-        updatedAt: updatedAt,
+        updatedAt: parsedTime ?? DateTime.now(),
+        hasServerUpdatedAt: parsedTime != null,
       ));
     }
     return out;
@@ -610,4 +643,15 @@ class AcpClient {
       options: opts,
     );
   }
+
+  static UsageStatsReport parseUsageStats(
+    Map<String, dynamic> res, {
+    String fallbackRange = '7d',
+    String? fallbackSessionId,
+  }) =>
+      UsageStatsReport.fromJson(
+        res,
+        fallbackRange: fallbackRange,
+        fallbackSessionId: fallbackSessionId,
+      );
 }

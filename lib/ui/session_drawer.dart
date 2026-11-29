@@ -4,16 +4,20 @@ import 'package:material_ui/material_ui.dart';
 
 import '../core/acp_models.dart';
 import '../core/app_controller.dart';
+import 'usage_stats_screen.dart';
 import 'widgets/drawer_tiles.dart';
+import 'widgets/server_profiles_sheet.dart';
 
 class SessionDrawer extends StatefulWidget {
   final AppController controller;
   final VoidCallback onOpenSettings;
+  final VoidCallback? onOpenUsageStats;
 
   const SessionDrawer({
     super.key,
     required this.controller,
     required this.onOpenSettings,
+    this.onOpenUsageStats,
   });
 
   @override
@@ -66,45 +70,113 @@ class _SessionDrawerState extends State<SessionDrawer> {
         child: Column(
           children: [
             Padding(
-              padding: const EdgeInsets.fromLTRB(16, 12, 10, 8),
+              padding: const EdgeInsets.fromLTRB(12, 10, 6, 8),
               child: Row(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Padding(
-                    padding: const EdgeInsets.only(top: 6),
-                    child: DrawerStatusDot(phase: ctrl.phase),
-                  ),
-                  const SizedBox(width: 10),
                   Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          ctrl.config.isConfigured ? ctrl.config.name : '未配置主机',
-                          style: theme.textTheme.titleMedium?.copyWith(
-                            fontWeight: FontWeight.w600,
-                          ),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
+                    child: InkWell(
+                      borderRadius: BorderRadius.circular(10),
+                      onTap: () => showServerProfilesSheet(
+                        context: context,
+                        controller: ctrl,
+                        onOpenSettings: () {
+                          Navigator.of(context).pop();
+                          widget.onOpenSettings();
+                        },
+                      ),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 4,
+                          vertical: 2,
                         ),
-                        Text(
-                          _phaseText(ctrl.phase),
-                          style: theme.textTheme.bodySmall?.copyWith(
-                            color: theme.colorScheme.onSurfaceVariant,
-                          ),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
+                        child: Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Padding(
+                              padding: const EdgeInsets.only(top: 6),
+                              child: DrawerStatusDot(phase: ctrl.phase),
+                            ),
+                            const SizedBox(width: 9),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Row(
+                                    children: [
+                                      Flexible(
+                                        child: Text(
+                                          ctrl.config.isConfigured
+                                              ? ctrl.config.name
+                                              : '未配置主机',
+                                          style: theme.textTheme.titleMedium
+                                              ?.copyWith(
+                                            fontWeight: FontWeight.w600,
+                                          ),
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                        ),
+                                      ),
+                                      const SizedBox(width: 2),
+                                      Icon(
+                                        Icons.unfold_more_rounded,
+                                        size: 16,
+                                        color:
+                                            theme.colorScheme.onSurfaceVariant,
+                                      ),
+                                    ],
+                                  ),
+                                  Text(
+                                    _phaseText(ctrl.phase),
+                                    style: theme.textTheme.bodySmall?.copyWith(
+                                      color: theme.colorScheme.onSurfaceVariant,
+                                    ),
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                  if (tier.isNotEmpty) ...[
+                                    const SizedBox(height: 5),
+                                    DrawerTierBadge(tierName: tier),
+                                  ],
+                                ],
+                              ),
+                            ),
+                          ],
                         ),
-                        if (tier.isNotEmpty) ...[
-                          const SizedBox(height: 5),
-                          DrawerTierBadge(tierName: tier),
-                        ],
-                      ],
+                      ),
                     ),
                   ),
                   IconButton(
+                    tooltip: '用量统计',
+                    visualDensity: VisualDensity.compact,
+                    constraints: const BoxConstraints(
+                      minWidth: 36,
+                      minHeight: 36,
+                    ),
+                    padding: EdgeInsets.zero,
+                    icon: const Icon(Icons.bar_chart_rounded, size: 21),
+                    onPressed: () {
+                      Navigator.of(context).pop();
+                      if (widget.onOpenUsageStats != null) {
+                        widget.onOpenUsageStats!();
+                      } else {
+                        Navigator.of(context).push(
+                          MaterialPageRoute<void>(
+                            builder: (_) => UsageStatsScreen(controller: ctrl),
+                          ),
+                        );
+                      }
+                    },
+                  ),
+                  IconButton(
                     tooltip: '连接设置',
-                    icon: const Icon(Icons.settings_outlined),
+                    visualDensity: VisualDensity.compact,
+                    constraints: const BoxConstraints(
+                      minWidth: 36,
+                      minHeight: 36,
+                    ),
+                    padding: EdgeInsets.zero,
+                    icon: const Icon(Icons.settings_outlined, size: 21),
                     onPressed: () {
                       Navigator.of(context).pop();
                       widget.onOpenSettings();

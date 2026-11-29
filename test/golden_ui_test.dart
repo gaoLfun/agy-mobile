@@ -6,6 +6,7 @@ import 'package:agy_mobile/core/local_store.dart';
 import 'package:agy_mobile/main.dart';
 import 'package:agy_mobile/ui/settings_screen.dart';
 import 'package:agy_mobile/ui/theme.dart';
+import 'package:agy_mobile/ui/usage_stats_screen.dart';
 import 'package:agy_mobile/ui/widgets/composer_bar.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -120,6 +121,27 @@ void main() {
         host: '100.64.0.1:8795',
         defaultCwd: '/root',
       ),
+      activeServerId: 'default',
+      serverProfiles: const [
+        ServerProfile(
+          id: 'default',
+          config: ServerConfig(
+            name: '主控服务器',
+            scheme: 'ws',
+            host: '100.64.0.1:8795',
+            defaultCwd: '/root',
+          ),
+        ),
+        ServerProfile(
+          id: 'backup',
+          config: ServerConfig(
+            name: '备用开发机',
+            scheme: 'wss',
+            host: '100.64.0.2:8795',
+            defaultCwd: '/root/workspace',
+          ),
+        ),
+      ],
       phase: ConnectionPhase.connected,
       tierName: 'Google AI Ultra',
       thoughtLevels: const [
@@ -196,9 +218,21 @@ void main() {
               ),
               ToolCallItem(
                 toolCallId: 't2',
-                title: '验证子进程环境变量隔离',
+                title: '更新桥接与双缓冲同步配置',
                 status: 'completed',
                 detail: 'SECRET_ENV_LEAK_COUNT=0',
+                fileDiffs: [
+                  FileDiffItem(
+                    path: 'lib/core/session_sync_mixin.dart',
+                    oldText: 'final cache = _messagesBySession[sid];\nclearSession(sid);',
+                    newText: 'final staging = _stagingMessages[sid];\n_messagesBySession[sid] = staging;',
+                  ),
+                  FileDiffItem(
+                    path: 'server.mjs',
+                    oldText: 'const port = 8080;',
+                    newText: 'const port = 8795;\nconst bindHost = "100.64.0.1";',
+                  ),
+                ],
               ),
             ],
             text: '已完成核查，结果如下：\n\n'
@@ -437,7 +471,191 @@ void main() {
     ctrl.dispose();
   });
 
-  testWidgets('themeMode & textScale & drawer pin & prompt crud interactions',
+  testWidgets('10_usage_stats (iPhone 15 390x844 用量统计页)', (tester) async {
+    await setViewport(tester, const Size(390, 844));
+    final ctrl = buildRichController();
+    ctrl.seedForTest(
+      usageStats: UsageStatsReport(
+        range: '7d',
+        totalTurns: 128,
+        inputTokens: 148200,
+        cacheReadTokens: 2410500,
+        outputTokens: 64300,
+        cacheHitRate: 0.942,
+        sessionCount: 14,
+        byModel: const [
+          ModelUsageStat(
+            model: 'gemini-4-neon-high',
+            turns: 72,
+            inputTokens: 86400,
+            cacheReadTokens: 1620000,
+            outputTokens: 39200,
+          ),
+          ModelUsageStat(
+            model: 'gemini-4-hydrogen-high',
+            turns: 44,
+            inputTokens: 48200,
+            cacheReadTokens: 680500,
+            outputTokens: 20100,
+          ),
+          ModelUsageStat(
+            model: 'gemini-3.8-flash-medium',
+            turns: 12,
+            inputTokens: 13600,
+            cacheReadTokens: 110000,
+            outputTokens: 5000,
+          ),
+        ],
+        updatedAt: DateTime(2026, 11, 29, 14, 30),
+      ),
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        debugShowCheckedModeBanner: false,
+        theme: AgyTheme.light(),
+        home: UsageStatsScreen(controller: ctrl),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('94.2%'), findsOneWidget);
+    expect(find.text('纯本地离线账本统计，0 外部接口调用'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    await expectLater(
+      find.byType(MaterialApp),
+      matchesGoldenFile('goldens/10_usage_stats.png'),
+    );
+    ctrl.dispose();
+  });
+
+  testWidgets('11_diff_viewer (iPhone 15 390x844 红绿 Diff 审查弹窗)',
+      (tester) async {
+    await setViewport(tester, const Size(390, 844));
+    final ctrl = buildRichController();
+    await tester.pumpWidget(AgyMobileApp(controller: ctrl));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('变更文件 (2)'));
+    await tester.pumpAndSettle();
+    expect(find.text('变更文件审查 (2)'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    await expectLater(
+      find.byType(AgyMobileApp),
+      matchesGoldenFile('goldens/11_diff_viewer.png'),
+    );
+    ctrl.dispose();
+  });
+
+  testWidgets('12_chat_search_queue (搜索+排队+独立代码块卡片)', (tester) async {
+    await setViewport(tester, const Size(390, 844));
+    final ctrl = buildRichController();
+    ctrl.seedForTest(
+      messagesBySession: {
+        's1': [
+          ChatMessage(
+            id: 'sq1',
+            role: ChatRole.user,
+            text: '请检查 ACP 双缓冲同步逻辑',
+            createdAt: DateTime(2026, 11, 29, 14, 10),
+          ),
+          ChatMessage(
+            id: 'sq2',
+            role: ChatRole.assistant,
+            text: 'ACP 同步已切换为原子替换，示例如下：\n\n'
+                '```dart\nFuture<void> syncBuffer() async {\n  await reloadSessionHistory(null, true);\n}\n```',
+            createdAt: DateTime(2026, 11, 29, 14, 11),
+          ),
+        ],
+      },
+      queuedPrompts: [
+        QueuedPromptItem(
+          id: 'q1',
+          text: '顺便跑一下 flutter analyze 验证零警告',
+          createdAt: DateTime(2026, 11, 29, 14, 12),
+        ),
+        QueuedPromptItem(
+          id: 'q2',
+          text: '更新 13 张真像素金图并核查排版',
+          createdAt: DateTime(2026, 11, 29, 14, 12),
+        ),
+      ],
+    );
+    ctrl.isSending = true;
+    await tester.pumpWidget(AgyMobileApp(controller: ctrl));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byTooltip('更多操作'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('搜索对话'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.widgetWithText(TextField, '搜索当前对话…'), 'ACP');
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.widgetWithText(TextField, '输入指令，切后台不刷新…'),
+      '继续下一轮审查',
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('第 1 / 2 条'), findsOneWidget);
+    expect(find.text('排队中 (2)'), findsOneWidget);
+    expect(find.text('dart'), findsOneWidget);
+    expect(find.byTooltip('排队发送'), findsOneWidget);
+    expect(find.byTooltip('停止生成'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    await expectLater(
+      find.byType(AgyMobileApp),
+      matchesGoldenFile('goldens/12_chat_search_queue.png'),
+    );
+    ctrl.dispose();
+  });
+
+  testWidgets('13_traffic_monitor (iPhone 15 390x844 原始 ACP 帧监控)',
+      (tester) async {
+    await setViewport(tester, const Size(390, 844));
+    final ctrl = buildRichController();
+    ctrl.setCaptureRawTraffic(true);
+    ctrl.seedForTest(
+      rawTrafficLogs: [
+        DiagLogEntry(
+          time: DateTime(2026, 11, 29, 14, 25, 1),
+          level: 'OUT',
+          message:
+              '{"jsonrpc":"2.0","id":7,"method":"bridge/stats","params":{"range":"7d"}}',
+        ),
+        DiagLogEntry(
+          time: DateTime(2026, 11, 29, 14, 25, 2),
+          level: 'IN',
+          message:
+              '{"jsonrpc":"2.0","id":7,"result":{"totalTurns":128,"cacheHitRate":0.942}}',
+        ),
+        DiagLogEntry(
+          time: DateTime(2026, 11, 29, 14, 25, 4),
+          level: 'OUT',
+          message:
+              '{"jsonrpc":"2.0","id":8,"method":"session/load","params":{"sessionId":"s1","_bridgeRefresh":true}}',
+        ),
+      ],
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        debugShowCheckedModeBanner: false,
+        theme: AgyTheme.light(),
+        home: DiagnosticLogsScreen(
+          controller: ctrl,
+          initialShowRawTraffic: true,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('OUT ↑'), findsNWidgets(2));
+    expect(find.text('IN ↓'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    await expectLater(
+      find.byType(MaterialApp),
+      matchesGoldenFile('goldens/13_traffic_monitor.png'),
+    );
+    ctrl.dispose();
+  });
+
+  testWidgets('themeMode & textScale & drawer pin & narrow 375x667 checks',
       (tester) async {
     await setViewport(tester, const Size(390, 844));
     final ctrl = buildRichController(themeMode: 'system', textScale: 1.0);
@@ -458,6 +676,38 @@ void main() {
     await tester.tap(find.byTooltip('取消置顶').first);
     await tester.pumpAndSettle();
     expect(ctrl.isPinned('s1'), isFalse);
+
+    // 窄屏 iPhone SE (375x667) 验证新增页面零溢出
+    await setViewport(tester, const Size(375, 667));
+    ctrl.seedForTest(
+      usageStats: const UsageStatsReport(
+        range: 'today',
+        totalTurns: 19,
+        inputTokens: 12300,
+        cacheReadTokens: 210000,
+        outputTokens: 4800,
+        cacheHitRate: 0.945,
+        sessionCount: 3,
+        byModel: [
+          ModelUsageStat(
+            model: 'gemini-4-neon-high',
+            turns: 19,
+            inputTokens: 12300,
+            cacheReadTokens: 210000,
+            outputTokens: 4800,
+          ),
+        ],
+      ),
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        debugShowCheckedModeBanner: false,
+        theme: AgyTheme.light(),
+        home: UsageStatsScreen(controller: ctrl),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
 
     ctrl.dispose();
   });

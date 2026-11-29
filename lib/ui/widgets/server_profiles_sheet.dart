@@ -1,0 +1,417 @@
+import 'dart:async';
+
+import 'package:material_ui/material_ui.dart';
+
+import '../../core/acp_models.dart';
+import '../../core/app_controller.dart';
+
+/// 设置页内嵌的多服务器档案列表卡片（支持一键切换、编辑与删除）。
+class ServerProfilesCard extends StatelessWidget {
+  final AppController controller;
+
+  const ServerProfilesCard({super.key, required this.controller});
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final profiles = controller.serverProfiles;
+    return Card(
+      margin: EdgeInsets.zero,
+      child: Column(
+        children: [
+          for (var i = 0; i < profiles.length; i++) ...[
+            if (i > 0) const Divider(height: 1),
+            Builder(
+              builder: (context) {
+                final p = profiles[i];
+                final isActive = p.id == controller.activeServerId;
+                return ListTile(
+                  dense: true,
+                  contentPadding: const EdgeInsets.fromLTRB(12, 2, 4, 2),
+                  leading: Icon(
+                    isActive
+                        ? Icons.radio_button_checked_rounded
+                        : Icons.radio_button_unchecked_rounded,
+                    size: 20,
+                    color: isActive
+                        ? theme.colorScheme.primary
+                        : theme.colorScheme.onSurfaceVariant,
+                  ),
+                  title: Text(
+                    p.config.name,
+                    style: theme.textTheme.bodyMedium?.copyWith(
+                      fontWeight: isActive ? FontWeight.w600 : FontWeight.normal,
+                    ),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                  subtitle: Text(
+                    '${p.config.scheme}://${p.config.normalizedHost}',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                  trailing: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      IconButton(
+                        tooltip: '编辑档案',
+                        visualDensity: VisualDensity.compact,
+                        constraints: const BoxConstraints(
+                          minWidth: 32,
+                          minHeight: 32,
+                        ),
+                        padding: EdgeInsets.zero,
+                        icon: const Icon(Icons.edit_outlined, size: 18),
+                        onPressed: () => showServerProfileEditorSheet(
+                          context: context,
+                          controller: controller,
+                          existing: p,
+                        ),
+                      ),
+                      IconButton(
+                        tooltip: '删除档案',
+                        visualDensity: VisualDensity.compact,
+                        constraints: const BoxConstraints(
+                          minWidth: 32,
+                          minHeight: 32,
+                        ),
+                        padding: EdgeInsets.zero,
+                        icon: const Icon(Icons.delete_outline_rounded, size: 18),
+                        onPressed: () =>
+                            unawaited(controller.deleteServerProfile(p.id)),
+                      ),
+                    ],
+                  ),
+                  onTap: isActive
+                      ? null
+                      : () => unawaited(controller.switchServer(p.id)),
+                );
+              },
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+/// 抽屉顶部主机卡片点击弹出的多服务器快速切换弹窗。
+void showServerProfilesSheet({
+  required BuildContext context,
+  required AppController controller,
+  required VoidCallback onOpenSettings,
+}) {
+  showModalBottomSheet<void>(
+    context: context,
+    showDragHandle: true,
+    useSafeArea: true,
+    builder: (ctx) => ListenableBuilder(
+      listenable: controller,
+      builder: (ctx, _) {
+        final theme = Theme.of(ctx);
+        final profiles = controller.serverProfiles;
+        return SafeArea(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+                child: Row(
+                  children: [
+                    Icon(
+                      Icons.dns_outlined,
+                      size: 18,
+                      color: theme.colorScheme.primary,
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        '切换主机档案 (${profiles.length})',
+                        style: theme.textTheme.titleMedium?.copyWith(
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                    TextButton.icon(
+                      onPressed: () {
+                        Navigator.of(ctx).pop();
+                        onOpenSettings();
+                      },
+                      icon: const Icon(Icons.add_rounded, size: 18),
+                      label: const Text('新增/管理'),
+                    ),
+                  ],
+                ),
+              ),
+              const Divider(height: 1),
+              if (profiles.isEmpty)
+                Padding(
+                  padding: const EdgeInsets.all(20),
+                  child: Text(
+                    '暂无已保存的主机档案，请点击右上角「新增/管理」配置。',
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: theme.colorScheme.onSurfaceVariant,
+                    ),
+                  ),
+                )
+              else
+                Flexible(
+                  child: ListView.separated(
+                    shrinkWrap: true,
+                    padding: const EdgeInsets.symmetric(vertical: 6),
+                    itemCount: profiles.length,
+                    separatorBuilder: (_, _) => const Divider(height: 1),
+                    itemBuilder: (_, i) {
+                      final profile = profiles[i];
+                      final isActive = profile.id == controller.activeServerId;
+                      return ListTile(
+                        leading: Icon(
+                          isActive
+                              ? Icons.radio_button_checked_rounded
+                              : Icons.radio_button_unchecked_rounded,
+                          color: isActive
+                              ? theme.colorScheme.primary
+                              : theme.colorScheme.onSurfaceVariant,
+                        ),
+                        title: Text(
+                          profile.config.name,
+                          style: theme.textTheme.bodyMedium?.copyWith(
+                            fontWeight:
+                                isActive ? FontWeight.w600 : FontWeight.normal,
+                          ),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                        subtitle: Text(
+                          '${profile.config.scheme}://${profile.config.normalizedHost}',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                        trailing: isActive
+                            ? Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 8,
+                                  vertical: 3,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: theme.colorScheme.primaryContainer,
+                                  borderRadius: BorderRadius.circular(8),
+                                ),
+                                child: Text(
+                                  '当前',
+                                  style: theme.textTheme.labelSmall?.copyWith(
+                                    color: theme.colorScheme.onPrimaryContainer,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                              )
+                            : null,
+                        onTap: () {
+                          Navigator.of(ctx).pop();
+                          unawaited(controller.switchServer(profile.id));
+                        },
+                      );
+                    },
+                  ),
+                ),
+            ],
+          ),
+        );
+      },
+    ),
+  );
+}
+
+/// 在设置页中新增或编辑单个服务器档案的底部弹窗。
+Future<void> showServerProfileEditorSheet({
+  required BuildContext context,
+  required AppController controller,
+  ServerProfile? existing,
+}) async {
+  final initialToken = existing == null
+      ? ''
+      : await controller.store.loadTokenForServer(existing.id);
+  if (!context.mounted) return;
+  await showModalBottomSheet<void>(
+    context: context,
+    isScrollControlled: true,
+    useSafeArea: true,
+    showDragHandle: true,
+    builder: (ctx) => _ServerProfileEditorBody(
+      controller: controller,
+      existing: existing,
+      initialToken: initialToken,
+    ),
+  );
+}
+
+class _ServerProfileEditorBody extends StatefulWidget {
+  final AppController controller;
+  final ServerProfile? existing;
+  final String initialToken;
+
+  const _ServerProfileEditorBody({
+    required this.controller,
+    required this.existing,
+    required this.initialToken,
+  });
+
+  @override
+  State<_ServerProfileEditorBody> createState() =>
+      _ServerProfileEditorBodyState();
+}
+
+class _ServerProfileEditorBodyState extends State<_ServerProfileEditorBody> {
+  late final TextEditingController _nameCtrl;
+  late final TextEditingController _hostCtrl;
+  late final TextEditingController _tokenCtrl;
+  late final TextEditingController _cwdCtrl;
+  late String _scheme;
+  bool _obscureToken = true;
+  bool _saving = false;
+
+  @override
+  void initState() {
+    super.initState();
+    final cfg = widget.existing?.config ?? const ServerConfig();
+    _nameCtrl = TextEditingController(
+      text: widget.existing == null ? '' : cfg.name,
+    );
+    _hostCtrl = TextEditingController(text: cfg.host);
+    _tokenCtrl = TextEditingController(text: widget.initialToken);
+    _cwdCtrl = TextEditingController(text: cfg.defaultCwd);
+    _scheme = cfg.scheme == 'wss' ? 'wss' : 'ws';
+  }
+
+  @override
+  void dispose() {
+    _nameCtrl.dispose();
+    _hostCtrl.dispose();
+    _tokenCtrl.dispose();
+    _cwdCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _submit() async {
+    final host = _hostCtrl.text.trim();
+    if (host.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('请填写主机地址与端口')),
+      );
+      return;
+    }
+    setState(() => _saving = true);
+    final id = widget.existing?.id ??
+        'srv_${DateTime.now().millisecondsSinceEpoch}';
+    final nextCfg = ServerConfig(
+      name: _nameCtrl.text.trim().isEmpty ? '新主机' : _nameCtrl.text.trim(),
+      scheme: _scheme,
+      host: host,
+      defaultCwd: _cwdCtrl.text.trim().isEmpty ? '/root' : _cwdCtrl.text.trim(),
+    );
+    await widget.controller.upsertServerProfile(
+      ServerProfile(id: id, config: nextCfg),
+      token: _tokenCtrl.text.trim(),
+      activate: true,
+    );
+    if (!mounted) return;
+    setState(() => _saving = false);
+    Navigator.of(context).pop();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Padding(
+      padding: EdgeInsets.fromLTRB(
+        16,
+        0,
+        16,
+        16 + MediaQuery.viewInsetsOf(context).bottom,
+      ),
+      child: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(
+              widget.existing == null ? '新增服务器档案' : '编辑服务器档案',
+              style: theme.textTheme.titleMedium?.copyWith(
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: _nameCtrl,
+              decoration: const InputDecoration(
+                labelText: '显示名称',
+                hintText: '例如：办公节点 / 备用机',
+              ),
+            ),
+            const SizedBox(height: 10),
+            SegmentedButton<String>(
+              segments: const [
+                ButtonSegment(value: 'ws', label: Text('ws（内网直连）')),
+                ButtonSegment(value: 'wss', label: Text('wss（TLS）')),
+              ],
+              selected: {_scheme},
+              onSelectionChanged: (s) => setState(() => _scheme = s.first),
+            ),
+            const SizedBox(height: 10),
+            TextField(
+              controller: _hostCtrl,
+              keyboardType: TextInputType.url,
+              autocorrect: false,
+              decoration: const InputDecoration(
+                labelText: '主机地址与端口',
+                hintText: '例如：100.64.0.1:8795',
+              ),
+            ),
+            const SizedBox(height: 10),
+            TextField(
+              controller: _tokenCtrl,
+              obscureText: _obscureToken,
+              autocorrect: false,
+              decoration: InputDecoration(
+                labelText: 'Bearer Token（钥匙串）',
+                suffixIcon: IconButton(
+                  icon: Icon(
+                    _obscureToken
+                        ? Icons.visibility_outlined
+                        : Icons.visibility_off_outlined,
+                  ),
+                  onPressed: () =>
+                      setState(() => _obscureToken = !_obscureToken),
+                ),
+              ),
+            ),
+            const SizedBox(height: 10),
+            TextField(
+              controller: _cwdCtrl,
+              autocorrect: false,
+              decoration: const InputDecoration(
+                labelText: '默认工作目录',
+                hintText: '/root',
+              ),
+            ),
+            const SizedBox(height: 14),
+            FilledButton.icon(
+              onPressed: _saving ? null : _submit,
+              icon: _saving
+                  ? const SizedBox(
+                      width: 16,
+                      height: 16,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : const Icon(Icons.check_rounded),
+              label: Text(_saving ? '正在保存连接…' : '保存并切换连接'),
+              style: FilledButton.styleFrom(
+                minimumSize: const Size.fromHeight(44),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}

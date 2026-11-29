@@ -42,6 +42,7 @@ class ComposerBar extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
+    final queued = controller.queuedPrompts;
     final thoughtLabel = controller.currentThoughtLevel != null
         ? '深度: ${controller.currentThoughtLabel}'
         : '思考深度';
@@ -62,6 +63,13 @@ class ComposerBar extends StatelessWidget {
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
+              if (queued.isNotEmpty) ...[
+                _QueuedPromptsStrip(
+                  items: queued,
+                  onRemove: controller.removeQueuedPrompt,
+                ),
+                const SizedBox(height: 6),
+              ],
               SizedBox(
                 height: 32,
                 child: ListView(
@@ -173,28 +181,163 @@ class ComposerBar extends StatelessWidget {
                     ),
                   ),
                   const SizedBox(width: 6),
-                  SizedBox(
-                    width: 40,
-                    height: 40,
-                    child: controller.isSending
-                        ? IconButton.filledTonal(
-                            padding: EdgeInsets.zero,
-                            tooltip: '停止生成',
-                            onPressed: onCancel,
-                            icon: const Icon(Icons.stop_rounded, size: 20),
-                          )
-                        : IconButton.filled(
-                            padding: EdgeInsets.zero,
-                            tooltip: '发送',
-                            onPressed: controller.isConnected ? onSend : null,
-                            icon: const Icon(Icons.arrow_upward_rounded, size: 20),
-                          ),
+                  ValueListenableBuilder<TextEditingValue>(
+                    valueListenable: inputController,
+                    builder: (context, value, _) {
+                      final hasContent = value.text.trim().isNotEmpty ||
+                          pendingImages.isNotEmpty;
+                      if (controller.isSending) {
+                        return Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            if (hasContent && controller.isConnected) ...[
+                              SizedBox(
+                                width: 38,
+                                height: 38,
+                                child: IconButton.filledTonal(
+                                  padding: EdgeInsets.zero,
+                                  tooltip: '排队发送',
+                                  onPressed: onSend,
+                                  icon: const Icon(
+                                    Icons.playlist_add_rounded,
+                                    size: 20,
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 4),
+                            ],
+                            SizedBox(
+                              width: 38,
+                              height: 38,
+                              child: IconButton.filledTonal(
+                                padding: EdgeInsets.zero,
+                                tooltip: '停止生成',
+                                style: IconButton.styleFrom(
+                                  backgroundColor:
+                                      theme.colorScheme.errorContainer,
+                                  foregroundColor:
+                                      theme.colorScheme.onErrorContainer,
+                                ),
+                                onPressed: onCancel,
+                                icon: const Icon(Icons.stop_rounded, size: 20),
+                              ),
+                            ),
+                          ],
+                        );
+                      }
+                      return SizedBox(
+                        width: 40,
+                        height: 40,
+                        child: IconButton.filled(
+                          padding: EdgeInsets.zero,
+                          tooltip: '发送',
+                          onPressed: controller.isConnected ? onSend : null,
+                          icon: const Icon(Icons.arrow_upward_rounded, size: 20),
+                        ),
+                      );
+                    },
                   ),
                 ],
               ),
             ],
           ),
         ),
+      ),
+    );
+  }
+}
+
+class _QueuedPromptsStrip extends StatelessWidget {
+  final List<QueuedPromptItem> items;
+  final ValueChanged<String> onRemove;
+
+  const _QueuedPromptsStrip({
+    required this.items,
+    required this.onRemove,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.fromLTRB(10, 6, 6, 6),
+      decoration: BoxDecoration(
+        color: theme.colorScheme.secondaryContainer.withValues(alpha: 0.45),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(
+          color: theme.colorScheme.outlineVariant.withValues(alpha: 0.5),
+          width: 0.6,
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Row(
+            children: [
+              Icon(
+                Icons.schedule_send_outlined,
+                size: 14,
+                color: theme.colorScheme.primary,
+              ),
+              const SizedBox(width: 5),
+              Text(
+                '排队中 (${items.length})',
+                style: theme.textTheme.labelSmall?.copyWith(
+                  fontWeight: FontWeight.w600,
+                  color: theme.colorScheme.primary,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 4),
+          ConstrainedBox(
+            constraints: const BoxConstraints(maxHeight: 80),
+            child: ListView.separated(
+              shrinkWrap: true,
+              padding: EdgeInsets.zero,
+              itemCount: items.length,
+              separatorBuilder: (_, _) => const SizedBox(height: 2),
+              itemBuilder: (_, idx) {
+                final item = items[idx];
+                final label = item.text.trim().isNotEmpty
+                    ? item.text.trim()
+                    : '[图片附件 x${item.images.length}]';
+                return Row(
+                  children: [
+                    Text(
+                      '${idx + 1}.',
+                      style: theme.textTheme.labelSmall?.copyWith(
+                        color: theme.colorScheme.onSurfaceVariant,
+                      ),
+                    ),
+                    const SizedBox(width: 5),
+                    Expanded(
+                      child: Text(
+                        label,
+                        style: theme.textTheme.bodySmall,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                    IconButton(
+                      tooltip: '移除排队消息',
+                      visualDensity: VisualDensity.compact,
+                      constraints: const BoxConstraints(
+                        minWidth: 28,
+                        minHeight: 28,
+                      ),
+                      padding: EdgeInsets.zero,
+                      icon: const Icon(Icons.close_rounded, size: 15),
+                      onPressed: () => onRemove(item.id),
+                    ),
+                  ],
+                );
+              },
+            ),
+          ),
+        ],
       ),
     );
   }
