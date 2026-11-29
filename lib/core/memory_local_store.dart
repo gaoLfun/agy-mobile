@@ -207,6 +207,25 @@ class MemoryLocalStore implements LocalStore {
   }
 
   @override
+  Future<void> deleteSessionData(
+    String sessionId, {
+    String serverId = 'default',
+  }) async {
+    final srv = _normServerId(serverId);
+    if (srv == 'default') {
+      sessions.removeWhere((s) => s.sessionId == sessionId);
+      messages.remove(sessionId);
+      drafts.remove(sessionId);
+      syncedUpdatedAt.remove(sessionId);
+    } else {
+      _sessionsByServer[srv]?.removeWhere((s) => s.sessionId == sessionId);
+      _messagesByServer[srv]?.remove(sessionId);
+      _draftsByServer[srv]?.remove(sessionId);
+      _syncedUpdatedAtByServer[srv]?.remove(sessionId);
+    }
+  }
+
+  @override
   Future<void> clearServerData(String serverId) async {
     final srv = _normServerId(serverId);
     if (srv == 'default') {

@@ -359,18 +359,36 @@ mixin _WorkspaceExtrasMixin on _AppControllerState {
     _queuedPromptsBySession.remove(sessionId);
     _permissionQueue.removeWhere((p) => p.sessionId == sessionId);
     _messagesBySession.remove(sessionId);
+    _syncedSessionUpdatedAt.remove(sessionId);
+    _sessionAdditionalDirs.remove(sessionId);
+    final nextRemoteRun = Set<String>.from(remoteRunningSessionIds)
+      ..remove(sessionId);
+    remoteRunningSessionIds = Set.unmodifiable(nextRemoteRun);
+    final nextRemoteWait = Set<String>.from(remoteWaitingApprovalSessionIds)
+      ..remove(sessionId);
+    remoteWaitingApprovalSessionIds = Set.unmodifiable(nextRemoteWait);
     sessions = sessions.where((s) => s.sessionId != sessionId).toList();
     if (pinnedSessionIds.contains(sessionId)) {
       final nextPins = Set<String>.from(pinnedSessionIds)..remove(sessionId);
       pinnedSessionIds = Set.unmodifiable(nextPins);
       unawaited(store.savePinnedSessionIds(nextPins, serverId: _currentServerId));
     }
+    unawaited(store.deleteSessionData(sessionId, serverId: _currentServerId));
     unawaited(store.saveSessions(sessions, serverId: _currentServerId));
     if (activeSessionId == sessionId) {
-      activeSessionId = sessions.isNotEmpty ? sessions.first.sessionId : null;
+      if (sessions.isNotEmpty) {
+        final nextSid = sessions.first.sessionId;
+        activeSessionId = null;
+        _notifySafe();
+        await selectSession(nextSid);
+        return;
+      }
+      activeSessionId = null;
       activeContextTokens = 0;
+      workspaceFiles = const [];
+      _workspaceFilesCwd = null;
       unawaited(
-        store.saveLastSessionId(activeSessionId, serverId: _currentServerId),
+        store.saveLastSessionId(null, serverId: _currentServerId),
       );
     }
     _notifySafe();

@@ -6,6 +6,7 @@ import 'package:agy_mobile/core/acp_models.dart';
 import 'package:agy_mobile/core/acp_parsers.dart';
 import 'package:agy_mobile/core/app_controller.dart';
 import 'package:agy_mobile/core/local_store.dart';
+import 'package:agy_mobile/core/native_bridge.dart';
 import 'package:agy_mobile/core/ws_transport.dart';
 import 'package:agy_mobile/ui/widgets/composer_bar.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -4579,6 +4580,199 @@ void main() {
       expect(
         applyAtFileSuggestion('请检查 @comp', 'lib/ui/widgets/composer_bar.dart'),
         '请检查 @lib/ui/widgets/composer_bar.dart ',
+      );
+    });
+  });
+
+  group('v0.8.7 安全加固、关会话清库切换、附件总预算与光标 @ 联想回归', () {
+    test('关闭当前活跃会话自动清库并完整切到下一会话（加载历史+刷新工作区索引）', () async {
+      final resumedIds = <String>[];
+      final store = MemoryLocalStore(
+        config: const ServerConfig(host: '127.0.0.1:8795'),
+        lastSessionId: 's-cur',
+        syncedUpdatedAt: {'s-cur': 1000, 's-next': 2000},
+        sessions: [
+          SessionSummary(
+            sessionId: 's-cur',
+            title: '当前要关的会话',
+            cwd: '/root/workspace/proj-a',
+            updatedAt: DateTime(2026, 11, 29, 12, 0),
+          ),
+          SessionSummary(
+            sessionId: 's-next',
+            title: '下一个保留会话',
+            cwd: '/root/workspace/proj-b',
+            updatedAt: DateTime(2026, 11, 29, 11, 0),
+          ),
+        ],
+        messages: {
+          's-cur': [
+            ChatMessage(
+              id: 'm-a',
+              role: ChatRole.user,
+              text: '旧消息 A',
+              createdAt: DateTime(2026, 11, 29, 12, 0),
+            ),
+          ],
+          's-next': [
+            ChatMessage(
+              id: 'm-b',
+              role: ChatRole.user,
+              text: '保留消息 B',
+              createdAt: DateTime(2026, 11, 29, 11, 0),
+            ),
+          ],
+        },
+      );
+      final ctrl = AppController(
+        store: store,
+        notifier: _FakeLocalNotifier(),
+        connector: (uri, {required headers}) async {
+          return _FakeWebSocket(
+            onSend: (msg, sock) {
+              final id = msg['id'];
+              final method = msg['method'] as String?;
+              final params = (msg['params'] as Map<String, dynamic>?) ?? const {};
+              if (method == 'initialize') {
+                sock.emit({
+                  'jsonrpc': '2.0',
+                  'id': id,
+                  'result': {
+                    'agentInfo': {'name': 'Agy', 'version': '1.5.20'},
+                    'agentCapabilities': {
+                      'sessionCapabilities': {'list': {}, 'resume': {}, 'close': {}},
+                    },
+                  },
+                });
+              } else if (method == 'session/list') {
+                sock.emit({
+                  'jsonrpc': '2.0',
+                  'id': id,
+                  'result': {
+                    'sessions': [
+                      {'sessionId': 's-cur', 'title': '当前要关的会话', 'cwd': '/root/workspace/proj-a'},
+                      {'sessionId': 's-next', 'title': '下一个保留会话', 'cwd': '/root/workspace/proj-b'},
+                    ],
+                  },
+                });
+              } else if (method == 'session/resume') {
+                resumedIds.add(params['sessionId'].toString());
+                sock.emit({'jsonrpc': '2.0', 'id': id, 'result': {}});
+              } else if (method == 'bridge/list_files') {
+                final cwd = params['cwd']?.toString() ?? '';
+                sock.emit({
+                  'jsonrpc': '2.0',
+                  'id': id,
+                  'result': {
+                    'cwd': cwd,
+                    'files': cwd.contains('proj-b') ? ['b_main.dart'] : ['a_main.dart'],
+                  },
+                });
+              } else {
+                sock.emit({'jsonrpc': '2.0', 'id': id, 'result': {}});
+              }
+            },
+          );
+        },
+      );
+
+      await store.saveDraft('s-cur', '未发草稿');
+      await ctrl.bootstrap();
+      await Future<void>.delayed(const Duration(milliseconds: 40));
+      expect(ctrl.activeSessionId, 's-cur');
+
+      await ctrl.closeSession('s-cur');
+      await Future<void>.delayed(const Duration(milliseconds: 40));
+
+      // 已彻底清库，且自动切到 s-next 并加载了 s-next 的消息、resume 和工作区文件
+      expect(await store.loadMessages('s-cur'), isEmpty);
+      expect(await store.loadDraft('s-cur'), isEmpty);
+      expect((await store.loadSyncedUpdatedAt()).containsKey('s-cur'), isFalse);
+      expect(ctrl.activeSessionId, 's-next');
+      expect(ctrl.activeMessages.single.text, '保留消息 B');
+      expect(resumedIds.contains('s-next'), isTrue);
+      expect(ctrl.workspaceFiles, ['b_main.dart']);
+      ctrl.dispose();
+    });
+
+    test('待发图片与文件累计附件预算校验拦截 >5 个文件或 >10MB 负载', () {
+      final sixFiles = List.generate(
+        6,
+        (i) => ChatFileAttachment(
+          name: 'f$i.txt',
+          mimeType: 'text/plain',
+          sizeBytes: 100,
+          textContent: 'ok',
+        ),
+      );
+      expect(
+        checkPendingAttachmentBudget(
+          existingImages: const [],
+          existingFiles: const [],
+          addingFiles: sixFiles,
+        ),
+        contains('最多附加 5 个文件'),
+      );
+
+      const bigExisting = ChatFileAttachment(
+        name: 'a.bin',
+        mimeType: 'application/octet-stream',
+        sizeBytes: 6 * 1024 * 1024,
+        base64Data: 'AAAA',
+      );
+      const bigAdding = ChatFileAttachment(
+        name: 'b.bin',
+        mimeType: 'application/octet-stream',
+        sizeBytes: 5 * 1024 * 1024,
+        base64Data: 'BBBB',
+      );
+      expect(
+        checkPendingAttachmentBudget(
+          existingImages: const [],
+          existingFiles: const [bigExisting],
+          addingFiles: const [bigAdding],
+        ),
+        contains('超出单条消息 10MB 上限'),
+      );
+
+      expect(
+        checkPendingAttachmentBudget(
+          existingImages: const [],
+          existingFiles: const [bigExisting],
+          addingFiles: const [
+            ChatFileAttachment(
+              name: 'small.txt',
+              mimeType: 'text/plain',
+              sizeBytes: 1024,
+              textContent: 'hi',
+            ),
+          ],
+        ),
+        isNull,
+      );
+    });
+
+    test('光标中间位置 @ 联想提取与精准替换保留前后文及光标位置', () {
+      const files = [
+        'lib/core/native_bridge.dart',
+        'lib/ui/chat_screen.dart',
+      ];
+      const text = '请帮我核查 @nat 以及后面的逻辑';
+      const cursor = 10; // 紧跟在 "@nat" 之后
+      expect(extractAtQuery(text, cursorOffset: cursor), 'nat');
+      expect(
+        matchAtFileSuggestions(text, files, cursorOffset: cursor),
+        ['lib/core/native_bridge.dart'],
+      );
+      final res = applyAtFileSuggestionWithCursor(
+        text,
+        'lib/core/native_bridge.dart',
+        cursorOffset: cursor,
+      );
+      expect(res.text, '请帮我核查 @lib/core/native_bridge.dart  以及后面的逻辑');
+      expect(
+        res.text.substring(0, res.cursorOffset),
+        '请帮我核查 @lib/core/native_bridge.dart ',
       );
     });
   });

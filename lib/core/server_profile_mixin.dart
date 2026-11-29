@@ -99,6 +99,7 @@ mixin _ServerProfileMixin on _AppControllerState {
     bridgeNotifyConfig = const BridgeNotifyConfig();
     workspaceFiles = const [];
     _workspaceFilesCwd = null;
+    _sessionAdditionalDirs.clear();
     errorMessage = null;
     phase = ConnectionPhase.disconnected;
     _notifySafe();
@@ -199,6 +200,7 @@ mixin _ServerProfileMixin on _AppControllerState {
     bridgeNotifyConfig = const BridgeNotifyConfig();
     workspaceFiles = const [];
     _workspaceFilesCwd = null;
+    _sessionAdditionalDirs.clear();
     errorMessage = null;
     await store.saveActiveServerId(null);
     await store.saveConfig(config);

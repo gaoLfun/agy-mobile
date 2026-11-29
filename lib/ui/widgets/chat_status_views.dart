@@ -1,12 +1,11 @@
-import 'dart:convert';
-
 import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/acp_models.dart';
+import '../../core/native_bridge.dart';
 
-const MethodChannel _nativeChannel = MethodChannel('com.gaolfun.agymobile/native');
+export '../../core/native_bridge.dart';
 
 /// 处理 Markdown 链接点击：http/https 唤起系统浏览器，file:// 复制路径。
 Future<void> handleMarkdownLinkTap(
@@ -37,11 +36,7 @@ Future<void> handleMarkdownLinkTap(
       if (externalOpener != null) {
         opened = await externalOpener(raw);
       } else {
-        opened = await _nativeChannel.invokeMethod<bool>(
-              'openUrl',
-              {'url': raw},
-            ) ??
-            false;
+        opened = await openExternalUrlNative(raw);
       }
     } catch (_) {
       opened = false;
@@ -132,126 +127,6 @@ Future<ImageSource?> showImageSourcePickerSheet(BuildContext context) {
         ],
       ),
     ),
-  );
-}
-
-const Set<String> _textFileExts = {
-  'txt', 'md', 'markdown', 'json', 'yaml', 'yml', 'toml', 'xml', 'csv', 'tsv',
-  'html', 'htm', 'css', 'scss', 'js', 'mjs', 'cjs', 'ts', 'tsx', 'jsx',
-  'dart', 'py', 'rb', 'go', 'rs', 'java', 'kt', 'swift', 'c', 'h', 'cpp', 'hpp',
-  'sh', 'bash', 'zsh', 'sql', 'ini', 'conf', 'cfg', 'env', 'log', 'diff',
-  'patch', 'dockerfile', 'gitignore', 'gradle', 'properties',
-};
-
-ChatFileAttachment? _parseNativeFileMap(Map<dynamic, dynamic> raw) {
-  final name = (raw['name'] as String?)?.trim() ?? 'file';
-  final mimeType =
-      (raw['mimeType'] as String?)?.trim() ?? 'application/octet-stream';
-  final b64 = (raw['base64'] as String?) ?? '';
-  if (b64.isEmpty) return null;
-  final bytes = base64Decode(b64);
-  final sizeBytes = (raw['size'] as num?)?.toInt() ?? bytes.length;
-  final ext = name.contains('.') ? name.split('.').last.toLowerCase() : '';
-  final looksText = mimeType.startsWith('text/') ||
-      mimeType == 'application/json' ||
-      mimeType == 'application/xml' ||
-      _textFileExts.contains(ext);
-
-  String? decodedText;
-  if (looksText && bytes.length <= 2 * 1024 * 1024 && !bytes.contains(0)) {
-    try {
-      decodedText = utf8.decode(bytes);
-    } catch (_) {
-      decodedText = null;
-    }
-  }
-  return ChatFileAttachment(
-    name: name,
-    mimeType: mimeType,
-    sizeBytes: sizeBytes,
-    textContent: decodedText,
-    base64Data: decodedText == null ? b64 : null,
-  );
-}
-
-/// 调起原生系统文件选择器（支持一次多选）并构造 ACP 标准文件附件。
-Future<List<ChatFileAttachment>> pickChatFileAttachments({
-  Future<dynamic> Function()? nativePicker,
-}) async {
-  final raw = nativePicker != null
-      ? await nativePicker()
-      : await _nativeChannel.invokeMethod<dynamic>('pickFile');
-  if (raw == null) return const [];
-  final out = <ChatFileAttachment>[];
-  if (raw is List) {
-    for (final item in raw) {
-      if (item is Map) {
-        final parsed = _parseNativeFileMap(item);
-        if (parsed != null) out.add(parsed);
-      }
-    }
-  } else if (raw is Map) {
-    final parsed = _parseNativeFileMap(raw);
-    if (parsed != null) out.add(parsed);
-  }
-  return out;
-}
-
-/// 保留单文件便捷方法兼容。
-Future<ChatFileAttachment?> pickChatFileAttachment({
-  Future<Map<dynamic, dynamic>?> Function()? nativePicker,
-}) async {
-  final list = await pickChatFileAttachments(nativePicker: nativePicker);
-  return list.isEmpty ? null : list.first;
-}
-
-/// 绑定原生 iOS 端侧语音听写回调（onVoiceResult / onVoiceError）。
-void setNativeVoiceCallbacks({
-  void Function(String text, bool isFinal)? onResult,
-  void Function(String error)? onError,
-}) {
-  if (onResult == null && onError == null) {
-    _nativeChannel.setMethodCallHandler(null);
-    return;
-  }
-  _nativeChannel.setMethodCallHandler((call) async {
-    if (call.method == 'onVoiceResult' && call.arguments is Map) {
-      final args = call.arguments as Map;
-      final text = (args['text'] as String?) ?? '';
-      final isFinal = args['isFinal'] == true;
-      onResult?.call(text, isFinal);
-    } else if (call.method == 'onVoiceError') {
-      onError?.call('${call.arguments ?? '语音识别中断'}');
-    }
-  });
-}
-
-Future<bool> startNativeVoiceInput() async {
-  return await _nativeChannel.invokeMethod<bool>('startVoiceInput') ?? false;
-}
-
-Future<void> stopNativeVoiceInput() async {
-  await _nativeChannel.invokeMethod<bool>('stopVoiceInput');
-}
-
-/// 从相册或相机选择图片并编码为 ACP 附件；用户取消返回 null。
-Future<ChatImageAttachment?> pickChatImageAttachment({
-  ImageSource source = ImageSource.gallery,
-}) async {
-  final picker = ImagePicker();
-  final picked = await picker.pickImage(
-    source: source,
-    maxWidth: 1600,
-    imageQuality: 85,
-  );
-  if (picked == null) return null;
-  final bytes = await picked.readAsBytes();
-  final lower = picked.name.toLowerCase();
-  final mime = lower.endsWith('.png') ? 'image/png' : 'image/jpeg';
-  return ChatImageAttachment(
-    mimeType: mime,
-    base64Data: base64Encode(bytes),
-    name: picked.name,
   );
 }
 
@@ -556,11 +431,12 @@ class ChatMoreMenuButton extends StatelessWidget {
   }
 }
 
-/// 点击聊天顶栏标题弹出的会话信息卡片：展示完整标题、完整工作目录（可复制）与消息条数。
+/// 点击聊天顶栏标题弹出的会话信息卡片：展示完整标题、完整工作目录（可复制）、关联目录与消息条数。
 void showSessionInfoSheet({
   required BuildContext context,
   required SessionSummary session,
   required int messageCount,
+  List<String> additionalDirectories = const [],
 }) {
   showModalBottomSheet<void>(
     context: context,
@@ -624,6 +500,41 @@ void showSessionInfoSheet({
                   ],
                 ),
               ),
+              if (additionalDirectories.isNotEmpty) ...[
+                const SizedBox(height: 8),
+                Text(
+                  '已关联目录 (${additionalDirectories.length})',
+                  style: theme.textTheme.labelSmall?.copyWith(
+                    color: theme.colorScheme.onSurfaceVariant,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                const SizedBox(height: 4),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: [
+                    for (final extra in additionalDirectories)
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 4,
+                        ),
+                        decoration: BoxDecoration(
+                          color: theme.colorScheme.primaryContainer
+                              .withValues(alpha: 0.45),
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                        child: Text(
+                          extra,
+                          style: theme.textTheme.labelSmall?.copyWith(
+                            color: theme.colorScheme.onPrimaryContainer,
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+              ],
               const SizedBox(height: 10),
               Text(
                 '本地已载入 $messageCount 条消息 · 会话 ID：${session.sessionId}',

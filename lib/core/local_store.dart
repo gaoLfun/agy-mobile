@@ -51,6 +51,10 @@ abstract class LocalStore {
     String serverId = 'default',
   });
   Future<void> clearServerData(String serverId);
+  Future<void> deleteSessionData(
+    String sessionId, {
+    String serverId = 'default',
+  });
   Future<Set<String>> loadPinnedSessionIds({String serverId = 'default'});
   Future<void> savePinnedSessionIds(
     Set<String> ids, {
@@ -478,6 +482,36 @@ class DeviceLocalStore implements LocalStore {
       await _prefs?.remove(key);
     } else {
       await _prefs?.setString(key, draft);
+    }
+  }
+
+  @override
+  Future<void> deleteSessionData(
+    String sessionId, {
+    String serverId = 'default',
+  }) async {
+    final srv = _normServerId(serverId);
+    _memMessagesByServer[srv]?.remove(sessionId);
+    _memSessionsByServer[srv]?.removeWhere((s) => s.sessionId == sessionId);
+    final db = _db;
+    if (db != null) {
+      await db.transaction((txn) async {
+        await txn.delete(
+          'messages',
+          where: 'server_id = ? AND session_id = ?',
+          whereArgs: [srv, sessionId],
+        );
+        await txn.delete(
+          'sessions',
+          where: 'server_id = ? AND session_id = ?',
+          whereArgs: [srv, sessionId],
+        );
+      });
+    }
+    await _prefs?.remove(_draftKey(sessionId, srv));
+    final synced = await loadSyncedUpdatedAt(serverId: srv);
+    if (synced.remove(sessionId) != null) {
+      await saveSyncedUpdatedAt(synced, serverId: srv);
     }
   }
 

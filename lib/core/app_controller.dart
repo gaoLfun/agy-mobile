@@ -90,6 +90,12 @@ abstract class _AppControllerState extends ChangeNotifier {
   BridgeNotifyConfig bridgeNotifyConfig = const BridgeNotifyConfig();
   List<String> workspaceFiles = const [];
   String? _workspaceFilesCwd;
+  final Map<String, List<String>> _sessionAdditionalDirs = {};
+
+  List<String> additionalDirsFor(String? sessionId) {
+    if (sessionId == null || sessionId.isEmpty) return const [];
+    return List.unmodifiable(_sessionAdditionalDirs[sessionId] ?? const []);
+  }
 
   final Set<String> _sendingSessionIds = {};
   final Set<String> _localPromptInFlight = {};
@@ -194,6 +200,7 @@ abstract class _AppControllerState extends ChangeNotifier {
   }
 
   Future<void> connectAndSync();
+  Future<void> selectSession(String sessionId);
   Future<void> refreshSessions({bool allowAutoSync = true});
   Future<void> reloadSessionHistory([
     String? explicitSessionId,

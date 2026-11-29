@@ -117,3 +117,45 @@ class ChatMessageListView extends StatelessWidget {
     );
   }
 }
+
+/// 聊天列表右下角「回到底部最新消息」浮动按钮。
+class ScrollToBottomFab extends StatelessWidget {
+  final VoidCallback onTap;
+
+  const ScrollToBottomFab({super.key, required this.onTap});
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Positioned(
+      right: 14,
+      bottom: 12,
+      child: Material(
+        color: theme.brightness == Brightness.dark
+            ? const Color(0xFF1E2430)
+            : Colors.white,
+        elevation: 3,
+        shadowColor: Colors.black.withValues(alpha: 0.18),
+        shape: CircleBorder(
+          side: BorderSide(
+            color: theme.colorScheme.outlineVariant.withValues(alpha: 0.7),
+            width: 0.8,
+          ),
+        ),
+        child: InkWell(
+          customBorder: const CircleBorder(),
+          onTap: onTap,
+          child: SizedBox(
+            width: 38,
+            height: 38,
+            child: Icon(
+              Icons.arrow_downward_rounded,
+              size: 20,
+              color: theme.colorScheme.onSurface,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}

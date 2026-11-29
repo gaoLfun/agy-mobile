@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/acp_models.dart';
@@ -331,6 +332,30 @@ class _ServerProfileEditorBodyState extends State<_ServerProfileEditorBody> {
     super.dispose();
   }
 
+  Future<void> _importFromClipboard() async {
+    final data = await Clipboard.getData(Clipboard.kTextPlain);
+    if (!mounted) return;
+    final bundle = parseServerImportLink(data?.text ?? '');
+    if (bundle == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('剪贴板未识别到 agy://connect?... 或 JSON 配置串'),
+        ),
+      );
+      return;
+    }
+    setState(() {
+      _nameCtrl.text = bundle.config.name;
+      _scheme = bundle.config.scheme;
+      _hostCtrl.text = bundle.config.host;
+      _tokenCtrl.text = bundle.token;
+      _cwdCtrl.text = bundle.config.defaultCwd;
+    });
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text('已填入「${bundle.config.name}」，点击保存即可连接')),
+    );
+  }
+
   Future<void> _submit() async {
     final host = _hostCtrl.text.trim();
     if (host.isEmpty) {
@@ -383,11 +408,26 @@ class _ServerProfileEditorBodyState extends State<_ServerProfileEditorBody> {
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Text(
-              widget.existing == null ? '新增服务器档案' : '编辑服务器档案',
-              style: theme.textTheme.titleMedium?.copyWith(
-                fontWeight: FontWeight.w600,
-              ),
+            Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    widget.existing == null ? '新增服务器档案' : '编辑服务器档案',
+                    style: theme.textTheme.titleMedium?.copyWith(
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+                TextButton.icon(
+                  onPressed: _saving ? null : _importFromClipboard,
+                  style: TextButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                    padding: const EdgeInsets.symmetric(horizontal: 8),
+                  ),
+                  icon: const Icon(Icons.assignment_returned_outlined, size: 16),
+                  label: const Text('剪贴板导入'),
+                ),
+              ],
             ),
             const SizedBox(height: 12),
             TextField(
@@ -461,6 +501,73 @@ class _ServerProfileEditorBodyState extends State<_ServerProfileEditorBody> {
           ],
         ),
       ),
+    );
+  }
+}
+
+/// 响应系统唤起 Deep Link（agy://connect?...）：弹出确认框，经用户确认后再写入档案并连接。
+Future<void> showDeepLinkImportDialog({
+  required BuildContext context,
+  required AppController controller,
+  required String rawUrl,
+}) async {
+  final bundle = parseServerImportLink(rawUrl);
+  if (bundle == null || !context.mounted) return;
+  final cfg = bundle.config;
+  final hasToken = bundle.token.trim().isNotEmpty;
+  final choice = await showDialog<String>(
+    context: context,
+    builder: (ctx) => AlertDialog(
+      title: const Text('导入服务器连接配置'),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text('名称：${cfg.name}'),
+          const SizedBox(height: 4),
+          Text('地址：${cfg.scheme}://${cfg.normalizedHost}'),
+          const SizedBox(height: 4),
+          Text('默认目录：${cfg.defaultCwd}'),
+          const SizedBox(height: 4),
+          Text('Token：${hasToken ? '已包含（将存入系统钥匙串）' : '未包含'}'),
+        ],
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(ctx).pop(),
+          child: const Text('取消'),
+        ),
+        if (controller.config.isConfigured)
+          OutlinedButton(
+            onPressed: () => Navigator.of(ctx).pop('new'),
+            child: const Text('存为新档案'),
+          ),
+        FilledButton(
+          onPressed: () => Navigator.of(ctx).pop('apply'),
+          child: Text(controller.config.isConfigured ? '覆盖当前并连接' : '导入并连接'),
+        ),
+      ],
+    ),
+  );
+  if (choice == null || !context.mounted) return;
+  if (choice == 'new') {
+    await controller.upsertServerProfile(
+      ServerProfile(
+        id: 'srv_${DateTime.now().millisecondsSinceEpoch}',
+        config: cfg,
+      ),
+      token: bundle.token,
+      activate: true,
+    );
+  } else {
+    await controller.saveServerAndConnect(
+      nextConfig: cfg,
+      nextToken: bundle.token,
+    );
+  }
+  if (context.mounted) {
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text('已导入并切换到「${cfg.name}」')),
     );
   }
 }

@@ -128,10 +128,47 @@ class _SettingsScreenState extends State<SettingsScreen> {
       host: host,
       defaultCwd: _cwdCtrl.text.trim().isEmpty ? '/root' : _cwdCtrl.text.trim(),
     );
-    final link = encodeServerImportLink(cfg, _tokenCtrl.text.trim());
-    Clipboard.setData(ClipboardData(text: link));
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('已复制一键配置串（含 Token，请妥善保管）')),
+    final token = _tokenCtrl.text.trim();
+    showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      builder: (ctx) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              leading: const Icon(Icons.link_rounded),
+              title: const Text('仅复制地址配置（不含 Token）'),
+              subtitle: const Text('适合发给他人或避免明文凭据进入通用剪贴板'),
+              onTap: () {
+                final link = encodeServerImportLink(cfg, '');
+                Clipboard.setData(ClipboardData(text: link));
+                Navigator.of(ctx).pop();
+                ScaffoldMessenger.of(context).showSnackBar(
+                  const SnackBar(content: Text('已复制配置串（不含 Token）')),
+                );
+              },
+            ),
+            ListTile(
+              leading: Icon(
+                Icons.vpn_key_outlined,
+                color: Theme.of(ctx).colorScheme.tertiary,
+              ),
+              title: const Text('复制完整配置（含明文 Token）'),
+              subtitle: const Text('含当前 Bearer Token，可用于本人新设备一键直连'),
+              onTap: () {
+                final link = encodeServerImportLink(cfg, token);
+                Clipboard.setData(ClipboardData(text: link));
+                Navigator.of(ctx).pop();
+                ScaffoldMessenger.of(context).showSnackBar(
+                  const SnackBar(content: Text('已复制完整配置串（含 Token，请妥善保管）')),
+                );
+              },
+            ),
+            const SizedBox(height: 6),
+          ],
+        ),
+      ),
     );
   }
 

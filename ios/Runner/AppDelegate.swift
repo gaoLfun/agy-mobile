@@ -6,11 +6,18 @@ import UniformTypeIdentifiers
 import UserNotifications
 
 @main
-@objc class AppDelegate: FlutterAppDelegate, FlutterImplicitEngineDelegate, UIDocumentPickerDelegate {
+@objc class AppDelegate: FlutterAppDelegate,
+  FlutterImplicitEngineDelegate,
+  UIDocumentPickerDelegate,
+  UIAdaptivePresentationControllerDelegate
+{
+  static weak var shared: AppDelegate?
+
   private var backgroundTaskID: UIBackgroundTaskIdentifier = .invalid
   private var lifecycleObservers: [NSObjectProtocol] = []
   private var nativeChannel: FlutterMethodChannel?
   private var pendingFilePickResult: FlutterResult?
+  private var pendingDeepLinkUrl: String?
   private let maxUploadBytes = 10 * 1024 * 1024
   private let maxUploadFiles = 5
 
@@ -18,6 +25,7 @@ import UserNotifications
   private var audioEngine: AVAudioEngine?
   private var speechRequest: SFSpeechAudioBufferRecognitionRequest?
   private var speechTask: SFSpeechRecognitionTask?
+  private var voiceSessionSeq: Int = 0
 
   private func endBackgroundTaskIfNeeded(_ application: UIApplication) {
     if backgroundTaskID != .invalid {
@@ -35,7 +43,7 @@ import UserNotifications
   }
 
   deinit {
-    stopVoiceEngine()
+    stopVoiceEngine(notifyFlutter: false)
     for obs in lifecycleObservers {
       NotificationCenter.default.removeObserver(obs)
     }
@@ -46,11 +54,15 @@ import UserNotifications
     _ application: UIApplication,
     didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?
   ) -> Bool {
+    AppDelegate.shared = self
     if #available(iOS 10.0, *) {
       UNUserNotificationCenter.current().delegate = self as? UNUserNotificationCenterDelegate
     }
+    if let launchUrl = launchOptions?[.url] as? URL {
+      handleIncomingDeepLink(launchUrl)
+    }
     // UIScene 模式下 AppDelegate.applicationDidEnterBackground 不会被调用，
-    // 改用 NotificationCenter 监听确保 iOS 13+ 切后台均能申请 30s 宽限任务。
+    // 改用 NotificationCenter 监听确保 iOS 13+ 切后台均能申请 30s 宽限任务并复位语音态。
     let center = NotificationCenter.default
     lifecycleObservers.append(
       center.addObserver(
@@ -58,7 +70,7 @@ import UserNotifications
         object: nil,
         queue: .main
       ) { [weak self] _ in
-        self?.stopVoiceEngine()
+        self?.stopVoiceEngine(notifyFlutter: true)
         self?.beginBackgroundGraceTask(UIApplication.shared)
       }
     )
@@ -71,7 +83,41 @@ import UserNotifications
         self?.endBackgroundTaskIfNeeded(UIApplication.shared)
       }
     )
+    lifecycleObservers.append(
+      center.addObserver(
+        forName: AVAudioSession.interruptionNotification,
+        object: nil,
+        queue: .main
+      ) { [weak self] note in
+        guard let rawType = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
+              let type = AVAudioSession.InterruptionType(rawValue: rawType),
+              type == .began else { return }
+        self?.stopVoiceEngine(notifyFlutter: true)
+      }
+    )
     return super.application(application, didFinishLaunchingWithOptions: launchOptions)
+  }
+
+  override func application(
+    _ app: UIApplication,
+    open url: URL,
+    options: [UIApplication.OpenURLOptionsKey: Any] = [:]
+  ) -> Bool {
+    if url.scheme?.lowercased() == "agy" {
+      handleIncomingDeepLink(url)
+      return true
+    }
+    return super.application(app, open: url, options: options)
+  }
+
+  func handleIncomingDeepLink(_ url: URL) {
+    guard url.scheme?.lowercased() == "agy" else { return }
+    let raw = url.absoluteString
+    DispatchQueue.main.async { [weak self] in
+      guard let self = self else { return }
+      self.pendingDeepLinkUrl = raw
+      self.nativeChannel?.invokeMethod("onDeepLink", arguments: raw)
+    }
   }
 
   func didInitializeImplicitFlutterEngine(_ engineBridge: FlutterImplicitEngineBridge) {
@@ -108,8 +154,14 @@ import UserNotifications
           }
         case "stopVoiceInput":
           DispatchQueue.main.async {
-            self?.stopVoiceEngine()
+            self?.finishVoiceInputGracefully()
             result(true)
+          }
+        case "getInitialDeepLink":
+          DispatchQueue.main.async {
+            let link = self?.pendingDeepLinkUrl
+            self?.pendingDeepLinkUrl = nil
+            result(link)
           }
         default:
           result(false)
@@ -142,7 +194,13 @@ import UserNotifications
     let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.item], asCopy: true)
     picker.allowsMultipleSelection = true
     picker.delegate = self
+    picker.presentationController?.delegate = self
     presenter.present(picker, animated: true)
+  }
+
+  func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
+    pendingFilePickResult?(nil)
+    pendingFilePickResult = nil
   }
 
   func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
@@ -151,53 +209,95 @@ import UserNotifications
   }
 
   func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
-    guard let callback = pendingFilePickResult else { return }
+    guard let callback = pendingFilePickResult else {
+      for u in urls { try? FileManager.default.removeItem(at: u) }
+      return
+    }
     pendingFilePickResult = nil
     guard !urls.isEmpty else {
       callback(nil)
       return
     }
-    let selected = Array(urls.prefix(maxUploadFiles))
-    var payloads: [[String: Any]] = []
-    var totalBytes = 0
-    for url in selected {
-      defer { try? FileManager.default.removeItem(at: url) }
-      do {
-        let data = try Data(contentsOf: url)
-        totalBytes += data.count
-        if data.count > maxUploadBytes || totalBytes > maxUploadBytes {
-          callback(
-            FlutterError(
-              code: "FILE_TOO_LARGE",
-              message: "单次上传文件总大小超过 10MB 限制，请压缩或分批上传",
-              details: nil
+    let limitFiles = maxUploadFiles
+    let limitBytes = maxUploadBytes
+    // 后台线程读盘与 Base64 编码，避免大文件阻塞主线程 UI；无论成功或提前报错均清光全部临时副本。
+    DispatchQueue.global(qos: .userInitiated).async {
+      defer {
+        for u in urls {
+          try? FileManager.default.removeItem(at: u)
+        }
+      }
+      let selected = Array(urls.prefix(limitFiles))
+      var payloads: [[String: Any]] = []
+      var totalBytes = 0
+      for url in selected {
+        do {
+          let data = try Data(contentsOf: url)
+          totalBytes += data.count
+          if data.count > limitBytes || totalBytes > limitBytes {
+            DispatchQueue.main.async {
+              callback(
+                FlutterError(
+                  code: "FILE_TOO_LARGE",
+                  message: "单次上传文件总大小超过 10MB 限制，请压缩或分批上传",
+                  details: nil
+                )
+              )
+            }
+            return
+          }
+          let mime = UTType(filenameExtension: url.pathExtension)?.preferredMIMEType
+            ?? "application/octet-stream"
+          payloads.append([
+            "name": url.lastPathComponent,
+            "mimeType": mime,
+            "size": data.count,
+            "base64": data.base64EncodedString(),
+          ])
+        } catch {
+          DispatchQueue.main.async {
+            callback(
+              FlutterError(
+                code: "READ_FAILED",
+                message: "读取文件失败：\(error.localizedDescription)",
+                details: nil
+              )
             )
-          )
+          }
           return
         }
-        let mime = UTType(filenameExtension: url.pathExtension)?.preferredMIMEType
-          ?? "application/octet-stream"
-        payloads.append([
-          "name": url.lastPathComponent,
-          "mimeType": mime,
-          "size": data.count,
-          "base64": data.base64EncodedString(),
-        ])
-      } catch {
-        callback(
-          FlutterError(
-            code: "READ_FAILED",
-            message: "读取文件失败：\(error.localizedDescription)",
-            details: nil
-          )
-        )
-        return
+      }
+      DispatchQueue.main.async {
+        callback(payloads)
       }
     }
-    callback(payloads)
   }
 
-  private func stopVoiceEngine() {
+  private func finishVoiceInputGracefully() {
+    let seq = voiceSessionSeq
+    if let engine = audioEngine {
+      if engine.isRunning {
+        engine.stop()
+      }
+      engine.inputNode.removeTap(onBus: 0)
+      audioEngine = nil
+    }
+    speechRequest?.endAudio()
+    speechTask?.finish()
+    if speechTask == nil {
+      stopVoiceEngine(notifyFlutter: true)
+      return
+    }
+    // 给系统端侧识别 350ms 吐出最后半句终态，超时强制清理并同步复位 Flutter 态
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
+      guard let self = self, self.voiceSessionSeq == seq else { return }
+      self.stopVoiceEngine(notifyFlutter: true)
+    }
+  }
+
+  private func stopVoiceEngine(notifyFlutter: Bool) {
+    let wasActive = audioEngine != nil || speechTask != nil || speechRequest != nil
+    voiceSessionSeq &+= 1
     speechRequest?.endAudio()
     speechTask?.cancel()
     speechTask = nil
@@ -210,31 +310,46 @@ import UserNotifications
       audioEngine = nil
     }
     try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+    if notifyFlutter && wasActive {
+      nativeChannel?.invokeMethod("onVoiceStopped", arguments: nil)
+    }
   }
 
   private func startVoiceInput(result: @escaping FlutterResult) {
-    stopVoiceEngine()
+    stopVoiceEngine(notifyFlutter: false)
+    let seq = voiceSessionSeq
     SFSpeechRecognizer.requestAuthorization { [weak self] authStatus in
       DispatchQueue.main.async {
-        guard let self = self else { return }
+        guard let self = self, self.voiceSessionSeq == seq else {
+          result(false)
+          return
+        }
         guard authStatus == .authorized else {
           result(FlutterError(code: "SPEECH_DENIED", message: "请在系统设置中允许语音识别权限", details: nil))
           return
         }
         AVAudioSession.sharedInstance().requestRecordPermission { granted in
           DispatchQueue.main.async {
+            guard self.voiceSessionSeq == seq else {
+              result(false)
+              return
+            }
             guard granted else {
               result(FlutterError(code: "MIC_DENIED", message: "请在系统设置中允许麦克风权限", details: nil))
               return
             }
-            self.beginSpeechSession(result: result)
+            self.beginSpeechSession(seq: seq, result: result)
           }
         }
       }
     }
   }
 
-  private func beginSpeechSession(result: @escaping FlutterResult) {
+  private func beginSpeechSession(seq: Int, result: @escaping FlutterResult) {
+    guard voiceSessionSeq == seq else {
+      result(false)
+      return
+    }
     guard let recognizer = SFSpeechRecognizer(locale: Locale(identifier: "zh-CN"))
             ?? SFSpeechRecognizer(),
           recognizer.isAvailable else {
@@ -257,7 +372,7 @@ import UserNotifications
       let inputNode = engine.inputNode
       let format = inputNode.outputFormat(forBus: 0)
       guard format.sampleRate > 0 else {
-        stopVoiceEngine()
+        stopVoiceEngine(notifyFlutter: false)
         result(FlutterError(code: "AUDIO_FORMAT", message: "无法初始化麦克风音频格式", details: nil))
         return
       }
@@ -271,14 +386,14 @@ import UserNotifications
 
       speechTask = recognizer.recognitionTask(with: request) { [weak self] speechRes, err in
         DispatchQueue.main.async {
-          guard let self = self else { return }
+          guard let self = self, self.voiceSessionSeq == seq else { return }
           if let res = speechRes {
             self.nativeChannel?.invokeMethod("onVoiceResult", arguments: [
               "text": res.bestTranscription.formattedString,
               "isFinal": res.isFinal,
             ])
             if res.isFinal {
-              self.stopVoiceEngine()
+              self.stopVoiceEngine(notifyFlutter: true)
             }
           } else if let err = err {
             let nsErr = err as NSError
@@ -286,13 +401,13 @@ import UserNotifications
             if nsErr.code != 216 && nsErr.code != 203 {
               self.nativeChannel?.invokeMethod("onVoiceError", arguments: err.localizedDescription)
             }
-            self.stopVoiceEngine()
+            self.stopVoiceEngine(notifyFlutter: true)
           }
         }
       }
       result(true)
     } catch {
-      stopVoiceEngine()
+      stopVoiceEngine(notifyFlutter: false)
       result(FlutterError(code: "SPEECH_START_FAILED", message: "启动语音听写失败：\(error.localizedDescription)", details: nil))
     }
   }

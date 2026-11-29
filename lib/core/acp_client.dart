@@ -143,7 +143,7 @@ class AcpClient {
     final res = await sendRequest('initialize', {
       'protocolVersion': 1,
       'clientCapabilities': <String, dynamic>{},
-      'clientInfo': {'name': 'agy-mobile', 'version': '0.8.6'},
+      'clientInfo': {'name': 'agy-mobile', 'version': '0.8.7'},
     });
     return parseInitializeResult(res);
   }

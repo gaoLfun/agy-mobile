@@ -1264,4 +1264,178 @@ void main() {
     expect(tester.takeException(), isNull);
     ctrl.dispose();
   });
+
+  testWidgets('v0.8.7 语音状态条与切后台/切会话自动停麦、Deep Link 弹窗、安全分享分层、新增服导入与多目录详情回归', (
+    tester,
+  ) async {
+    await setTestViewport(tester, const Size(390, 844));
+    final fakeWs = RetryFakeWebSocket();
+    final ctrl = AppController(
+      store: MemoryLocalStore(),
+      notifier: NoopLocalNotifier(),
+      connector: (_, {required headers}) async => fakeWs,
+    );
+    ctrl.seedForTest(
+      config: const ServerConfig(
+        name: '主控服务器',
+        scheme: 'ws',
+        host: '100.64.0.1:8795',
+        defaultCwd: '/root/workspace/agy-mobile',
+      ),
+      sessions: [
+        SessionSummary(
+          sessionId: 's1',
+          title: '会话 A',
+          cwd: '/root/workspace/agy-mobile',
+          updatedAt: DateTime(2026, 11, 29, 15, 20),
+        ),
+        SessionSummary(
+          sessionId: 's2',
+          title: '会话 B',
+          cwd: '/root/workspace/demo-service',
+          updatedAt: DateTime(2026, 11, 29, 15, 10),
+        ),
+      ],
+      activeSessionId: 's1',
+    );
+    await ctrl.connectAndSync();
+
+    // 1) 创建带关联目录的新会话，点顶栏标题展示已关联目录
+    await ctrl.createNewSession(
+      cwd: '/root/workspace/agy-mobile',
+      additionalDirectories: const ['/root/workspace/agy-acp-bridge'],
+    );
+    var stopVoiceCalls = 0;
+    const nativeCh = MethodChannel('com.gaolfun.agymobile/native');
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      nativeCh,
+      (call) async {
+        if (call.method == 'startVoiceInput') return true;
+        if (call.method == 'stopVoiceInput') {
+          stopVoiceCalls++;
+          return true;
+        }
+        if (call.method == 'getInitialDeepLink') return null;
+        return null;
+      },
+    );
+    addTearDown(() {
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        nativeCh,
+        null,
+      );
+    });
+
+    await tester.pumpWidget(AgyMobileApp(controller: ctrl));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('新对话'));
+    await tester.pumpAndSettle();
+    expect(find.text('已关联目录 (1)'), findsOneWidget);
+    expect(find.text('/root/workspace/agy-acp-bridge'), findsOneWidget);
+    Navigator.of(tester.element(find.text('已关联目录 (1)'))).pop();
+    await tester.pumpAndSettle();
+
+    // 2) 开启语音显示脉冲状态条，收到原生 onVoiceStopped 后自动复位隐藏状态条
+    await tester.tap(find.byTooltip('语音输入'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('正在中文端侧听写'), findsOneWidget);
+
+    const codec = StandardMethodCodec();
+    await tester.binding.defaultBinaryMessenger.handlePlatformMessage(
+      nativeCh.name,
+      codec.encodeMethodCall(const MethodCall('onVoiceStopped')),
+      (_) {},
+    );
+    await tester.pumpAndSettle();
+    expect(find.textContaining('正在中文端侧听写'), findsNothing);
+
+    // 3) 再次开启语音后切会话，自动触发 stopVoiceInput 并隐藏状态条防串台
+    await tester.tap(find.byTooltip('语音输入'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('正在中文端侧听写'), findsOneWidget);
+    await ctrl.selectSession('s2');
+    await tester.pumpAndSettle();
+    expect(stopVoiceCalls, greaterThanOrEqualTo(1));
+    expect(find.textContaining('正在中文端侧听写'), findsNothing);
+
+    // 4) 收到系统 onDeepLink 唤起确认导入弹窗
+    final deepLink = encodeServerImportLink(
+      const ServerConfig(
+        name: '深链节点',
+        scheme: 'wss',
+        host: '100.64.8.8:8795',
+        defaultCwd: '/srv/deep',
+      ),
+      'tok-deep-1',
+    );
+    await tester.binding.defaultBinaryMessenger.handlePlatformMessage(
+      nativeCh.name,
+      codec.encodeMethodCall(MethodCall('onDeepLink', deepLink)),
+      (_) {},
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('导入服务器连接配置'), findsOneWidget);
+    expect(find.textContaining('100.64.8.8:8795'), findsOneWidget);
+    await tester.tap(find.text('取消'));
+    await tester.pumpAndSettle();
+
+    // 5) SettingsScreen 分享分层（不含 Token 复制）与新增服务器弹窗剪贴板导入
+    String? copiedText;
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      SystemChannels.platform,
+      (call) async {
+        if (call.method == 'Clipboard.setData' && call.arguments is Map) {
+          copiedText = (call.arguments as Map)['text'] as String?;
+          return null;
+        }
+        if (call.method == 'Clipboard.getData') {
+          return <String, dynamic>{'text': deepLink};
+        }
+        return null;
+      },
+    );
+    addTearDown(() {
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        SystemChannels.platform,
+        null,
+      );
+    });
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AgyTheme.light(),
+        home: SettingsScreen(controller: ctrl),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.scrollUntilVisible(
+      find.byTooltip('复制一键配置串'),
+      200,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.tap(find.byTooltip('复制一键配置串'));
+    await tester.pumpAndSettle();
+    expect(find.text('仅复制地址配置（不含 Token）'), findsOneWidget);
+    expect(find.text('复制完整配置（含明文 Token）'), findsOneWidget);
+    await tester.tap(find.text('仅复制地址配置（不含 Token）'));
+    await tester.pumpAndSettle();
+    expect(copiedText, isNotNull);
+    expect(copiedText!.contains('token='), isFalse);
+
+    // 打开新增服务器档案弹窗 -> 点「剪贴板导入」自动填入主机与目录
+    await tester.scrollUntilVisible(
+      find.text('新增服务器'),
+      -200,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.tap(find.text('新增服务器'));
+    await tester.pumpAndSettle();
+    expect(find.text('新增服务器档案'), findsOneWidget);
+    await tester.tap(find.text('剪贴板导入').last);
+    await tester.pumpAndSettle();
+    expect(find.text('100.64.8.8:8795'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    ctrl.dispose();
+  });
 }

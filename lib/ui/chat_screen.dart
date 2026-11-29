@@ -17,7 +17,10 @@ import 'widgets/composer_bar.dart';
 import 'widgets/composer_sheets.dart';
 import 'widgets/expanded_composer_sheet.dart';
 import 'widgets/permission_sheet.dart';
+import 'widgets/server_profiles_sheet.dart';
 import 'widgets/workspace_inspector_sheet.dart';
+
+part 'chat_screen_actions.dart';
 
 class ChatScreen extends StatefulWidget {
   final AppController controller;
@@ -49,6 +52,9 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   Timer? _highlightTimer;
   bool _isVoiceListening = false;
   String _voiceBaseText = '';
+  Timer? _atSearchTimer;
+  List<String>? _atRemoteFiles;
+  String _lastAtRemoteQuery = '';
 
   @override
   void initState() {
@@ -59,7 +65,10 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     setNativeVoiceCallbacks(
       onResult: _handleVoiceResult,
       onError: _handleVoiceError,
+      onStopped: _handleVoiceStopped,
     );
+    setNativeDeepLinkCallback(_handleDeepLink);
+    unawaited(_checkInitialDeepLink());
     unawaited(_syncSessionStateIfChanged());
   }
 
@@ -69,6 +78,8 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       unawaited(stopNativeVoiceInput());
     }
     setNativeVoiceCallbacks();
+    setNativeDeepLinkCallback(null);
+    _atSearchTimer?.cancel();
     _highlightTimer?.cancel();
     WidgetsBinding.instance.removeObserver(this);
     widget.controller.removeListener(_onControllerChanged);
@@ -79,58 +90,8 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     super.dispose();
   }
 
-  void _handleVoiceResult(String recognized, bool isFinal) {
-    if (!mounted) return;
-    final clean = recognized.trim();
-    if (clean.isNotEmpty) {
-      final combined = _voiceBaseText.trim().isEmpty
-          ? clean
-          : '${_voiceBaseText.trimRight()} $clean';
-      _fillInput(combined);
-    }
-    if (isFinal && _isVoiceListening) {
-      setState(() => _isVoiceListening = false);
-    }
-  }
-
-  void _handleVoiceError(String err) {
-    if (!mounted) return;
-    if (_isVoiceListening) {
-      setState(() => _isVoiceListening = false);
-    }
-    if (err.trim().isNotEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('语音听写：$err')),
-      );
-    }
-  }
-
-  Future<void> _toggleVoiceInput() async {
-    if (_isVoiceListening) {
-      await stopNativeVoiceInput();
-      if (mounted) setState(() => _isVoiceListening = false);
-      return;
-    }
-    _voiceBaseText = _inputCtrl.text;
-    try {
-      final ok = await startNativeVoiceInput();
-      if (!mounted) return;
-      if (ok) {
-        if (widget.controller.preferences.hapticEnabled) {
-          HapticFeedback.lightImpact();
-        }
-        setState(() => _isVoiceListening = true);
-      } else {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('当前平台暂不支持原生端侧语音听写')),
-        );
-      }
-    } on PlatformException catch (e) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(e.message ?? '无法启动语音听写：${e.code}')),
-      );
-    }
+  void _updateUi(VoidCallback fn) {
+    if (mounted) setState(fn);
   }
 
   String _currentSessionKey() {
@@ -234,9 +195,16 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     if (hadSearch) {
       _searchCtrl.clear();
     }
+    if (_isVoiceListening) {
+      unawaited(stopNativeVoiceInput());
+    }
+    _atSearchTimer?.cancel();
+    _atRemoteFiles = null;
+    _lastAtRemoteQuery = '';
     _messageKeys.clear();
     if (mounted) {
       setState(() {
+        _isVoiceListening = false;
         _pendingImages
           ..clear()
           ..addAll(restoredImages);
@@ -309,42 +277,6 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     _scrollToMessage(messages, idx);
   }
 
-  Future<void> _pickAttachment() async {
-    final action = await showAttachmentPickerSheet(context);
-    if (action == null || !mounted) return;
-    if (action == ChatAttachmentAction.file) {
-      try {
-        final files = await pickChatFileAttachments();
-        if (files.isEmpty || !mounted) return;
-        setState(() => _pendingFiles.addAll(files));
-      } on PlatformException catch (e) {
-        if (!mounted) return;
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(e.message ?? '选择文件失败：${e.code}')),
-        );
-      } catch (e) {
-        if (!mounted) return;
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('选择文件失败：$e')),
-        );
-      }
-      return;
-    }
-    final source = action == ChatAttachmentAction.camera
-        ? ImageSource.camera
-        : ImageSource.gallery;
-    try {
-      final attachment = await pickChatImageAttachment(source: source);
-      if (attachment == null || !mounted) return;
-      setState(() => _pendingImages.add(attachment));
-    } catch (e) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('获取图片失败：$e')),
-      );
-    }
-  }
-
   Future<void> _send() async {
     if (_isVoiceListening) {
       unawaited(stopNativeVoiceInput());
@@ -367,48 +299,6 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     });
     _scrollToLatest();
     await widget.controller.sendMessage(text, images: imgs, files: files);
-  }
-
-  void _openSettings() => Navigator.of(context).push(
-        MaterialPageRoute<void>(
-          builder: (_) => SettingsScreen(controller: widget.controller),
-        ),
-      );
-
-  void _openUsageStats() => Navigator.of(context).push(
-        MaterialPageRoute<void>(
-          builder: (_) => UsageStatsScreen(controller: widget.controller),
-        ),
-      );
-
-  Future<void> _openBookmarks() async {
-    final jumped = await Navigator.of(context).push<BookmarkedMessage>(
-      MaterialPageRoute<BookmarkedMessage>(
-        builder: (_) => BookmarksScreen(controller: widget.controller),
-      ),
-    );
-    if (!mounted || jumped == null) return;
-    _pendingJumpBookmark = jumped;
-    if (widget.controller.activeSessionId == jumped.sessionId) {
-      _tryConsumePendingBookmarkJump();
-    } else {
-      await widget.controller.selectSession(jumped.sessionId);
-      if (mounted) _tryConsumePendingBookmarkJump();
-    }
-  }
-
-  void _exportMarkdown() {
-    final md = widget.controller.exportActiveSessionMarkdown();
-    if (md.trim().isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('当前会话暂无可导出内容')),
-      );
-      return;
-    }
-    Clipboard.setData(ClipboardData(text: md));
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('已导出并复制 Markdown 到剪贴板')),
-    );
   }
 
   List<int> _findSearchMatches(List<ChatMessage> messages, String query) {
@@ -452,8 +342,60 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   }
 
   void _applyAtFile(String filePath) {
-    final next = applyAtFileSuggestion(_inputCtrl.text, filePath);
-    _fillInput(next, focus: true);
+    final sel = _inputCtrl.selection;
+    final cursor = sel.isValid ? sel.baseOffset : _inputCtrl.text.length;
+    final res = applyAtFileSuggestionWithCursor(
+      _inputCtrl.text,
+      filePath,
+      cursorOffset: cursor,
+    );
+    _atSearchTimer?.cancel();
+    if (_atRemoteFiles != null) {
+      setState(() {
+        _atRemoteFiles = null;
+        _lastAtRemoteQuery = '';
+      });
+    }
+    _inputCtrl.value = TextEditingValue(
+      text: res.text,
+      selection: TextSelection.collapsed(offset: res.cursorOffset),
+    );
+    unawaited(widget.controller.saveDraftForActive(res.text));
+    _inputFocusNode.requestFocus();
+  }
+
+  void _onInputTextChanged(String v) {
+    unawaited(widget.controller.saveDraftForActive(v));
+    final sel = _inputCtrl.selection;
+    final cursor = sel.isValid ? sel.baseOffset : v.length;
+    final q = extractAtQuery(v, cursorOffset: cursor);
+    if (q == null || q.isEmpty) {
+      _atSearchTimer?.cancel();
+      if (_atRemoteFiles != null || _lastAtRemoteQuery.isNotEmpty) {
+        setState(() {
+          _atRemoteFiles = null;
+          _lastAtRemoteQuery = '';
+        });
+      }
+      return;
+    }
+    if (!widget.controller.isConnected || q == _lastAtRemoteQuery) return;
+    _atSearchTimer?.cancel();
+    _atSearchTimer = Timer(const Duration(milliseconds: 180), () async {
+      final hits = await widget.controller.searchWorkspaceFiles(q);
+      if (!mounted) return;
+      final curQ = extractAtQuery(
+        _inputCtrl.text,
+        cursorOffset: _inputCtrl.selection.isValid
+            ? _inputCtrl.selection.baseOffset
+            : _inputCtrl.text.length,
+      );
+      if (curQ != q) return;
+      setState(() {
+        _lastAtRemoteQuery = q;
+        _atRemoteFiles = hits;
+      });
+    });
   }
 
   void _openWorkspaceInspector() {
@@ -545,6 +487,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                       context: context,
                       session: ctrl.activeSession!,
                       messageCount: messages.length,
+                      additionalDirectories: ctrl.additionalDirsFor(activeSid),
                     ),
             onOpenWorkspace: _openWorkspaceInspector,
             onSearch: () => setState(() {
@@ -639,42 +582,8 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                                   },
                                 ),
                           if (_showScrollToBottom)
-                            Positioned(
-                              right: 14,
-                              bottom: 12,
-                              child: Material(
-                                color: Theme.of(context).brightness ==
-                                        Brightness.dark
-                                    ? const Color(0xFF1E2430)
-                                    : Colors.white,
-                                elevation: 3,
-                                shadowColor:
-                                    Colors.black.withValues(alpha: 0.18),
-                                shape: CircleBorder(
-                                  side: BorderSide(
-                                    color: Theme.of(context)
-                                        .colorScheme
-                                        .outlineVariant
-                                        .withValues(alpha: 0.7),
-                                    width: 0.8,
-                                  ),
-                                ),
-                                child: InkWell(
-                                  customBorder: const CircleBorder(),
-                                  onTap: () => _scrollToLatest(animate: true),
-                                  child: SizedBox(
-                                    width: 38,
-                                    height: 38,
-                                    child: Icon(
-                                      Icons.arrow_downward_rounded,
-                                      size: 20,
-                                      color: Theme.of(context)
-                                          .colorScheme
-                                          .onSurface,
-                                    ),
-                                  ),
-                                ),
-                              ),
+                            ScrollToBottomFab(
+                              onTap: () => _scrollToLatest(animate: true),
                             ),
                         ],
                       ),
@@ -717,6 +626,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                 onSelectSlashCommand: (cmd) =>
                     _fillInput('/${cmd.name} ', focus: true),
                 onSelectAtFile: _applyAtFile,
+                atFileCandidates: _atRemoteFiles,
                 isVoiceListening: _isVoiceListening,
                 onToggleVoice: _toggleVoiceInput,
                 onSend: _send,
@@ -772,8 +682,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                   controller: ctrl,
                   onSelectPrompt: _insertQuickPrompt,
                 ),
-                onInputChanged: (v) =>
-                    unawaited(ctrl.saveDraftForActive(v)),
+                onInputChanged: _onInputTextChanged,
               ),
             ],
           ),

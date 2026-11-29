@@ -185,6 +185,7 @@ mixin _SessionSyncMixin on _AppControllerState {
     }
   }
 
+  @override
   Future<void> selectSession(String sessionId) async {
     if (activeSessionId == sessionId) return;
     activeSessionId = sessionId;
@@ -270,6 +271,13 @@ mixin _SessionSyncMixin on _AppControllerState {
       }
       activeContextTokens = 0;
       activeContextLimit = 1000000;
+      final cleanExtra = additionalDirectories
+          .map((e) => e.trim())
+          .where((e) => e.isNotEmpty)
+          .toList();
+      if (cleanExtra.isNotEmpty) {
+        _sessionAdditionalDirs[meta.sessionId] = cleanExtra;
+      }
       _messagesBySession[meta.sessionId] = [];
       _materializedSessions.add(meta.sessionId);
       _applyMetadata(meta, targetSessionId: meta.sessionId);
@@ -282,6 +290,7 @@ mixin _SessionSyncMixin on _AppControllerState {
         meta.sessionId,
         serverId: _currentServerId,
       ));
+      unawaited(refreshWorkspaceFiles());
       _notifySafe();
     } catch (e) {
       _addLog('ERROR', '新建会话失败: $e');
