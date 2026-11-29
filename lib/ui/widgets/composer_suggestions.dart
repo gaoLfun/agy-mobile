@@ -2,16 +2,20 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../core/acp_models.dart';
 
-/// 当输入框以 `/` 开头且未输入空格/换行时，返回匹配的斜杠命令联想（前缀优先）。
+/// 识别行首或正文空格后的 `/query` 命令/技能提及（前缀优先，内置命令与技能统一联想）。
 List<SlashCommandOption> matchSlashSuggestions(
   String rawInput,
-  List<SlashCommandOption> all,
-) {
-  if (!rawInput.startsWith('/')) return const [];
-  if (rawInput.contains(' ') || rawInput.contains('\n')) return const [];
-  final q = rawInput.substring(1).trim().toLowerCase();
+  List<SlashCommandOption> all, {
+  int? cursorOffset,
+}) {
+  if (all.isEmpty) return const [];
+  final end = _safeCursor(rawInput, cursorOffset);
+  final before = rawInput.substring(0, end);
+  final match = RegExp(r'(?:^|\s)/([^\s/]*)$').firstMatch(before);
+  if (match == null) return const [];
+  final q = (match.group(1) ?? '').trim().toLowerCase();
   if (q.isEmpty) {
-    return all.take(5).toList(growable: false);
+    return all.take(6).toList(growable: false);
   }
   final prefix = <SlashCommandOption>[];
   final contains = <SlashCommandOption>[];
@@ -23,7 +27,27 @@ List<SlashCommandOption> matchSlashSuggestions(
       contains.add(cmd);
     }
   }
-  return [...prefix, ...contains].take(5).toList(growable: false);
+  return [...prefix, ...contains].take(6).toList(growable: false);
+}
+
+/// 将光标处（或行首）的 `/xxx` 替换为 `/name `，保留正文前后内容并返回新光标位置。
+({String text, int cursorOffset}) applySlashSuggestionWithCursor(
+  String rawInput,
+  String commandName, {
+  int? cursorOffset,
+}) {
+  final end = _safeCursor(rawInput, cursorOffset);
+  final before = rawInput.substring(0, end);
+  final after = rawInput.substring(end);
+  final match = RegExp(r'(^|\s)/([^\s/]*)$').firstMatch(before);
+  if (match == null) {
+    final head = '/$commandName ';
+    return (text: '$head$rawInput', cursorOffset: head.length);
+  }
+  final leadingSpace = match.group(1) ?? '';
+  final prefix = before.substring(0, match.start);
+  final replacedHead = '$prefix$leadingSpace/$commandName ';
+  return (text: '$replacedHead$after', cursorOffset: replacedHead.length);
 }
 
 int _safeCursor(String rawInput, int? cursorOffset) {
@@ -211,11 +235,40 @@ class SlashSuggestPanel extends StatelessWidget {
               padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
               child: Row(
                 children: [
-                  Text(
-                    '/${cmd.name}',
-                    style: theme.textTheme.labelMedium?.copyWith(
-                      color: theme.colorScheme.primary,
-                      fontWeight: FontWeight.w600,
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 5,
+                      vertical: 1.5,
+                    ),
+                    decoration: BoxDecoration(
+                      color: (cmd.isBuiltIn
+                              ? theme.colorScheme.primary
+                              : theme.colorScheme.tertiary)
+                          .withValues(alpha: 0.14),
+                      borderRadius: BorderRadius.circular(5),
+                    ),
+                    child: Text(
+                      cmd.isBuiltIn ? '命令' : '技能',
+                      style: theme.textTheme.labelSmall?.copyWith(
+                        fontSize: 10,
+                        fontWeight: FontWeight.w600,
+                        color: cmd.isBuiltIn
+                            ? theme.colorScheme.primary
+                            : theme.colorScheme.tertiary,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                  ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 148),
+                    child: Text(
+                      '/${cmd.name}',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.labelMedium?.copyWith(
+                        color: theme.colorScheme.primary,
+                        fontWeight: FontWeight.w600,
+                      ),
                     ),
                   ),
                   if (cmd.description.trim().isNotEmpty) ...[

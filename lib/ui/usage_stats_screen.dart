@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 
 import '../core/app_controller.dart';
+import 'widgets/account_quota_card.dart';
 import 'widgets/usage_stats_cards.dart';
 
 /// 纯本地离线用量统计页：展示 4 档时间窗口、2x2 KPI 网格与按模型用量分布。
@@ -196,6 +197,16 @@ class _UsageStatsScreenState extends State<UsageStatsScreen> {
                       formatTokens: _formatTokens,
                     ),
                 ],
+                const SizedBox(height: 16),
+                AccountQuotaCard(
+                  report: ctrl.accountQuota,
+                  isLoading: ctrl.isLoadingQuota,
+                  error: ctrl.quotaError,
+                  isConnected: ctrl.isConnected,
+                  onRefresh: () => unawaited(
+                    ctrl.loadAccountQuota(force: ctrl.accountQuota != null),
+                  ),
+                ),
                 const SizedBox(height: 16),
                 Container(
                   padding: const EdgeInsets.symmetric(

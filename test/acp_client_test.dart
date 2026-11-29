@@ -4776,4 +4776,557 @@ void main() {
       );
     });
   });
+
+  group('v0.9.0 ACP 协议补齐、Elicitation、软免审、插话、结构化工具与官方配额回归', () {
+    test('session_info_update / config_option_update / usage_update / plan 全量通知解析', () async {
+      final store = MemoryLocalStore(
+        config: const ServerConfig(host: '127.0.0.1:9999'),
+        lastSessionId: 'sess-1',
+        sessions: [
+          SessionSummary(
+            sessionId: 'sess-1',
+            title: '新对话',
+            cwd: '/root',
+            updatedAt: DateTime(2026, 11, 29),
+          ),
+        ],
+      );
+      late _FakeWebSocket fakeWs;
+      final ctrl = AppController(
+        store: store,
+        connector: (uri, {required headers}) async {
+          fakeWs = _FakeWebSocket(
+            onSend: (msg, ws) {
+              final method = msg['method'] as String?;
+              final id = msg['id'];
+              if (method == 'initialize') {
+                ws.emit({
+                  'jsonrpc': '2.0',
+                  'id': id,
+                  'result': {
+                    'protocolVersion': 1,
+                    'agentInfo': {'name': 'Agy', 'version': '1.5.20'},
+                    'agentCapabilities': {
+                      'sessionCapabilities': {'resume': {}, 'list': {}},
+                    },
+                  },
+                });
+              } else if (method == 'session/list') {
+                ws.emit({
+                  'jsonrpc': '2.0',
+                  'id': id,
+                  'result': {
+                    'sessions': [
+                      {'sessionId': 'sess-1', 'title': '新对话', 'cwd': '/root'},
+                    ],
+                  },
+                });
+              } else if (method == 'session/resume' || method == 'session/load') {
+                ws.emit({
+                  'jsonrpc': '2.0',
+                  'id': id,
+                  'result': {'sessionId': 'sess-1'},
+                });
+              }
+            },
+          );
+          return fakeWs;
+        },
+      );
+
+      await ctrl.bootstrap();
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+
+      // 1) session_info_update 实时更新会话标题
+      fakeWs.emit({
+        'jsonrpc': '2.0',
+        'method': 'session/update',
+        'params': {
+          'sessionId': 'sess-1',
+          'update': {
+            'sessionUpdate': 'session_info_update',
+            'title': '自动生成的新标题',
+          },
+        },
+      });
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+      expect(ctrl.activeSession?.title, '自动生成的新标题');
+
+      // 2) config_option_update 切到无思考档位模型后自动清空思考深度
+      fakeWs.emit({
+        'jsonrpc': '2.0',
+        'method': 'session/update',
+        'params': {
+          'sessionId': 'sess-1',
+          'update': {
+            'sessionUpdate': 'config_option_update',
+            'configOptions': [
+              {
+                'id': 'model',
+                'category': 'model',
+                'currentValue': 'gemini-4-neon',
+                'options': [
+                  {'value': 'gemini-4-neon', 'name': 'Neon'},
+                  {'value': 'orchestrator', 'name': 'Orchestrator'},
+                ],
+              },
+              {
+                'id': 'thought_level',
+                'category': 'thought_level',
+                'currentValue': 'xhigh',
+                'options': [
+                  {'value': 'high', 'name': 'High'},
+                  {'value': 'xhigh', 'name': 'XHigh'},
+                ],
+              },
+            ],
+          },
+        },
+      });
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+      expect(ctrl.currentModelId, 'gemini-4-neon');
+      expect(ctrl.currentThoughtLevel, 'xhigh');
+      expect(ctrl.availableThoughtLevels.length, 2);
+
+      fakeWs.emit({
+        'jsonrpc': '2.0',
+        'method': 'session/update',
+        'params': {
+          'sessionId': 'sess-1',
+          'update': {
+            'sessionUpdate': 'config_option_update',
+            'configOptions': [
+              {
+                'id': 'model',
+                'category': 'model',
+                'currentValue': 'orchestrator',
+                'options': [
+                  {'value': 'gemini-4-neon', 'name': 'Neon'},
+                  {'value': 'orchestrator', 'name': 'Orchestrator'},
+                ],
+              },
+            ],
+          },
+        },
+      });
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+      expect(ctrl.currentModelId, 'orchestrator');
+      expect(ctrl.availableThoughtLevels, isEmpty);
+      expect(ctrl.currentThoughtLevel, isNull);
+
+      // 3) usage_update 实时刷新上下文占用
+      fakeWs.emit({
+        'jsonrpc': '2.0',
+        'method': 'session/update',
+        'params': {
+          'sessionId': 'sess-1',
+          'update': {
+            'sessionUpdate': 'usage_update',
+            'used': 245000,
+            'size': 1000000,
+          },
+        },
+      });
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+      expect(ctrl.activeContextTokens, 245000);
+      expect(ctrl.activeContextLimit, 1000000);
+
+      // 4) plan 实时更新任务清单
+      fakeWs.emit({
+        'jsonrpc': '2.0',
+        'method': 'session/update',
+        'params': {
+          'sessionId': 'sess-1',
+          'update': {
+            'sessionUpdate': 'plan',
+            'entries': [
+              {'content': '分析协议', 'status': 'completed'},
+              {'content': '补全测试', 'status': 'in_progress'},
+            ],
+          },
+        },
+      });
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+      expect(ctrl.activePlanSteps.length, 2);
+      expect(ctrl.activePlanSteps.first.isCompleted, isTrue);
+      expect(ctrl.activePlanSteps.last.isInProgress, isTrue);
+      ctrl.dispose();
+    });
+
+    test('session/load 200ms 非阻塞尾包吸收窗捕获晚到历史片段并自动落盘', () async {
+      final store = MemoryLocalStore(
+        config: const ServerConfig(host: '127.0.0.1:9999'),
+        lastSessionId: 'sess-1',
+        sessions: [
+          SessionSummary(
+            sessionId: 'sess-1',
+            title: '尾包测试',
+            cwd: '/root',
+            updatedAt: DateTime(2026, 11, 29),
+          ),
+        ],
+      );
+      final ctrl = AppController(
+        store: store,
+        connector: (uri, {required headers}) async {
+          return _FakeWebSocket(
+            onSend: (msg, ws) {
+              final method = msg['method'] as String?;
+              final id = msg['id'];
+              if (method == 'initialize') {
+                ws.emit({
+                  'jsonrpc': '2.0',
+                  'id': id,
+                  'result': {
+                    'protocolVersion': 1,
+                    'agentInfo': {'name': 'Agy', 'version': '1.5.20'},
+                    'agentCapabilities': {'loadSession': true},
+                  },
+                });
+              } else if (method == 'session/list') {
+                ws.emit({
+                  'jsonrpc': '2.0',
+                  'id': id,
+                  'result': {
+                    'sessions': [
+                      {'sessionId': 'sess-1', 'title': '尾包测试', 'cwd': '/root'},
+                    ],
+                  },
+                });
+              } else if (method == 'session/load') {
+                ws.emit({
+                  'jsonrpc': '2.0',
+                  'method': 'session/update',
+                  'params': {
+                    'sessionId': 'sess-1',
+                    'update': {
+                      'sessionUpdate': 'agent_message_chunk',
+                      'content': {'type': 'text', 'text': '前半段历史'},
+                    },
+                  },
+                });
+                ws.emit({
+                  'jsonrpc': '2.0',
+                  'id': id,
+                  'result': {'sessionId': 'sess-1'},
+                });
+                // 模拟 session/load 回包 40ms 后才到达的尾包历史
+                Future<void>.delayed(const Duration(milliseconds: 40), () {
+                  ws.emit({
+                    'jsonrpc': '2.0',
+                    'method': 'session/update',
+                    'params': {
+                      'sessionId': 'sess-1',
+                      'update': {
+                        'sessionUpdate': 'agent_message_chunk',
+                        'content': {'type': 'text', 'text': '晚到的尾包'},
+                      },
+                    },
+                  });
+                });
+              }
+            },
+          );
+        },
+      );
+      ctrl.loadReplayQuietPeriod = const Duration(milliseconds: 120);
+
+      await ctrl.bootstrap();
+      await Future<void>.delayed(const Duration(milliseconds: 220));
+
+      final saved = await store.loadMessages('sess-1');
+      expect(saved.map((m) => m.text).join(), contains('前半段历史'));
+      expect(saved.map((m) => m.text).join(), contains('晚到的尾包'));
+      expect(ctrl.activeMessages.every((m) => !m.isStreaming), isTrue);
+      ctrl.dispose();
+    });
+
+    test('会话级流层软免审自动放行普通工具 allow_once 但严守不误放行 interaction_ 选择题', () async {
+      final sentReplies = <Map<String, dynamic>>[];
+      late _FakeWebSocket fakeWs;
+      final store = MemoryLocalStore(
+        config: const ServerConfig(host: '127.0.0.1:9999'),
+        lastSessionId: 'sess-1',
+        sessions: [
+          SessionSummary(
+            sessionId: 'sess-1',
+            title: '免审测试',
+            cwd: '/root',
+            updatedAt: DateTime(2026, 11, 29),
+          ),
+        ],
+      );
+      final ctrl = AppController(
+        store: store,
+        connector: (uri, {required headers}) async {
+          fakeWs = _FakeWebSocket(
+            onSend: (msg, ws) {
+              final method = msg['method'] as String?;
+              final id = msg['id'];
+              if (method == null && id != null) {
+                sentReplies.add(msg);
+                return;
+              }
+              if (method == 'initialize') {
+                ws.emit({
+                  'jsonrpc': '2.0',
+                  'id': id,
+                  'result': {
+                    'protocolVersion': 1,
+                    'agentInfo': {'name': 'Agy', 'version': '1.5.20'},
+                    'agentCapabilities': {
+                      'sessionCapabilities': {'resume': {}, 'list': {}},
+                    },
+                  },
+                });
+              } else if (method == 'session/list') {
+                ws.emit({
+                  'jsonrpc': '2.0',
+                  'id': id,
+                  'result': {
+                    'sessions': [
+                      {'sessionId': 'sess-1', 'title': '免审测试', 'cwd': '/root'},
+                    ],
+                  },
+                });
+              } else if (method == 'session/resume' || method == 'session/load') {
+                ws.emit({
+                  'jsonrpc': '2.0',
+                  'id': id,
+                  'result': {'sessionId': 'sess-1'},
+                });
+              }
+            },
+          );
+          return fakeWs;
+        },
+      );
+
+      await ctrl.bootstrap();
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+
+      ctrl.toggleSessionAutoApprove();
+      expect(ctrl.activeSessionAutoApprove, isTrue);
+
+      // 1) 普通工具审批 -> 自动回 allow_once，不入队列
+      fakeWs.emit({
+        'jsonrpc': '2.0',
+        'id': 8801,
+        'method': 'session/request_permission',
+        'params': {
+          'sessionId': 'sess-1',
+          'toolCall': {'toolCallId': 'tc-shell-1', 'title': '运行测试'},
+          'options': [
+            {'optionId': 'opt_allow', 'name': 'Allow', 'kind': 'allow_once'},
+            {'optionId': 'opt_deny', 'name': 'Deny', 'kind': 'reject_once'},
+          ],
+        },
+      });
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+      expect(ctrl.currentPermission, isNull);
+      expect(sentReplies.single['id'], 8801);
+      expect(
+        (sentReplies.single['result'] as Map)['outcome'],
+        {'outcome': 'selected', 'optionId': 'opt_allow'},
+      );
+
+      // 2) interaction_ 选择题 -> 绝不自动放行，必须留给用户手动选择
+      fakeWs.emit({
+        'jsonrpc': '2.0',
+        'id': 8802,
+        'method': 'session/request_permission',
+        'params': {
+          'sessionId': 'sess-1',
+          'toolCall': {'toolCallId': 'interaction_q1', 'title': '选择部署环境'},
+          'options': [
+            {'optionId': 'staging', 'name': '测试环境', 'kind': 'allow_once'},
+            {'optionId': 'prod', 'name': '生产环境', 'kind': 'allow_once'},
+          ],
+        },
+      });
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+      expect(ctrl.currentPermission, isNotNull);
+      expect(ctrl.currentPermission!.isUserQuestion, isTrue);
+      expect(sentReplies.length, 1);
+      ctrl.dispose();
+    });
+
+    test('Elicitation 问答表单解析与回传 + 结构化工具提取 + 斜杠正文联想 + 运行中插话 + 官方配额', () async {
+      // 1) 结构化工具详情解析
+      final shell = extractStructuredToolDetail({
+        'name': 'run_command',
+        'kind': 'execute',
+        'rawInput': {'CommandLine': 'flutter test'},
+        'rawOutput': {'exit_code': 0, 'output': 'All tests passed'},
+      });
+      expect(shell?.type, ToolDetailType.shell);
+      expect(shell?.command, 'flutter test');
+      expect(shell?.exitCode, 0);
+
+      final read = extractStructuredToolDetail({
+        'name': 'read_file',
+        'kind': 'read',
+        'rawInput': {'Path': '/root/a.dart', 'StartLine': 10, 'EndLine': 50},
+      });
+      expect(read?.type, ToolDetailType.read);
+      expect(read?.startLine, 10);
+      expect(read?.endLine, 50);
+
+      final mcp = extractStructuredToolDetail({'name': 'mcp_kb_bm_search'});
+      expect(mcp?.type, ToolDetailType.mcp);
+      expect(mcp?.mcpServer, 'kb');
+      expect(mcp?.mcpTool, 'bm_search');
+
+      // 2) 内置命令 vs 技能分类与正文空格后 / 替换
+      const cmds = [
+        SlashCommandOption(name: 'plan', description: '规划'),
+        SlashCommandOption(name: 'delivery-gate', description: '质检技能'),
+      ];
+      expect(cmds[0].isBuiltIn, isTrue);
+      expect(cmds[1].isBuiltIn, isFalse);
+      final slashHits = matchSlashSuggestions(
+        '请帮我跑一下 /del',
+        cmds,
+        cursorOffset: '请帮我跑一下 /del'.length,
+      );
+      expect(slashHits.map((e) => e.name).toList(), ['delivery-gate']);
+      final applied = applySlashSuggestionWithCursor(
+        '请帮我跑一下 /del 检查代码',
+        'delivery-gate',
+        cursorOffset: '请帮我跑一下 /del'.length,
+      );
+      expect(applied.text, '请帮我跑一下 /delivery-gate  检查代码');
+
+      // 3) Elicitation 表单解析、回传 + 运行中插话 + bridge/quota
+      final sentFrames = <Map<String, dynamic>>[];
+      late _FakeWebSocket fakeWs;
+      final store = MemoryLocalStore(
+        config: const ServerConfig(host: '127.0.0.1:9999'),
+        lastSessionId: 'sess-1',
+        sessions: [
+          SessionSummary(
+            sessionId: 'sess-1',
+            title: '交互测试',
+            cwd: '/root',
+            updatedAt: DateTime(2026, 11, 29),
+          ),
+        ],
+      );
+      final ctrl = AppController(
+        store: store,
+        connector: (uri, {required headers}) async {
+          fakeWs = _FakeWebSocket(
+            onSend: (msg, ws) {
+              sentFrames.add(msg);
+              final method = msg['method'] as String?;
+              final id = msg['id'];
+              if (method == 'initialize') {
+                ws.emit({
+                  'jsonrpc': '2.0',
+                  'id': id,
+                  'result': {
+                    'protocolVersion': 1,
+                    'agentInfo': {'name': 'Agy', 'version': '1.5.20'},
+                    'agentCapabilities': {
+                      'sessionCapabilities': {'resume': {}, 'list': {}},
+                    },
+                  },
+                });
+              } else if (method == 'session/list') {
+                ws.emit({
+                  'jsonrpc': '2.0',
+                  'id': id,
+                  'result': {
+                    'sessions': [
+                      {'sessionId': 'sess-1', 'title': '交互测试', 'cwd': '/root'},
+                    ],
+                  },
+                });
+              } else if (method == 'session/resume' || method == 'session/load') {
+                ws.emit({
+                  'jsonrpc': '2.0',
+                  'id': id,
+                  'result': {'sessionId': 'sess-1'},
+                });
+              } else if (method == 'bridge/quota') {
+                ws.emit({
+                  'jsonrpc': '2.0',
+                  'id': id,
+                  'result': {
+                    'items': [
+                      {
+                        'pool': 'Gemini Models',
+                        'window': 'Five Hour Limit Remaining',
+                        'remainingPct': 96,
+                        'resetAt': '2026-11-29T21:17:23.000Z',
+                      },
+                    ],
+                    'fetchedAt': '2026-11-29T17:00:00.000Z',
+                    'cached': false,
+                  },
+                });
+              } else if (method == 'session/prompt') {
+                ws.emit({
+                  'jsonrpc': '2.0',
+                  'id': id,
+                  'result': {'stopReason': 'end_turn'},
+                });
+              }
+            },
+          );
+          return fakeWs;
+        },
+      );
+
+      await ctrl.bootstrap();
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+
+      // Elicitation 请求 -> 提交答案
+      fakeWs.emit({
+        'jsonrpc': '2.0',
+        'id': 9901,
+        'method': 'elicitation/create',
+        'params': {
+          'sessionId': 'sess-1',
+          'message': '请选择目标方案',
+          'requestedSchema': {
+            'type': 'object',
+            'required': ['plan'],
+            'properties': {
+              'plan': {
+                'title': '方案',
+                'oneOf': [
+                  {'const': 'a', 'title': '方案 A'},
+                  {'const': 'b', 'title': '方案 B'},
+                ],
+              },
+            },
+          },
+        },
+      });
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+      expect(ctrl.currentElicitation, isNotNull);
+      expect(ctrl.currentElicitation!.fields.single.options.length, 2);
+      ctrl.answerElicitation(ctrl.currentElicitation!, {'plan': 'a'});
+      expect(ctrl.currentElicitation, isNull);
+      final elReply = sentFrames.lastWhere((m) => m['id'] == 9901);
+      expect((elReply['result'] as Map)['action'], 'accept');
+      expect((elReply['result'] as Map)['content'], {'plan': 'a'});
+
+      // 运行中直接插话（不入队列）
+      ctrl.isSending = true;
+      await ctrl.steerActiveTurn('改用方案 B');
+      expect(ctrl.queuedPrompts, isEmpty);
+      expect(
+        sentFrames.any((m) => m['method'] == 'session/prompt'),
+        isTrue,
+      );
+
+      // 按需查询官方配额
+      await ctrl.loadAccountQuota(force: true);
+      expect(ctrl.accountQuota?.items.length, 1);
+      expect(ctrl.accountQuota?.items.single.remainingPct, 96);
+      ctrl.dispose();
+    });
+  });
 }

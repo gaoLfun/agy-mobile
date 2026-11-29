@@ -92,10 +92,72 @@ class ToolCallTile extends StatefulWidget {
 class _ToolCallTileState extends State<ToolCallTile> {
   bool _expanded = false;
 
+  String _structuredHeadline(ToolStructuredDetail s) {
+    switch (s.type) {
+      case ToolDetailType.shell:
+        final firstLine = (s.command ?? '').split('\n').first.trim();
+        return firstLine.isNotEmpty ? firstLine : widget.tool.title;
+      case ToolDetailType.read:
+        final path = s.filePath ?? '';
+        final base = path.contains('/') ? path.split('/').last : path;
+        final range = s.startLine != null
+            ? (s.endLine != null ? ' L${s.startLine}-${s.endLine}' : ' L${s.startLine}+')
+            : '';
+        return base.isNotEmpty ? '读取 $base$range' : widget.tool.title;
+      case ToolDetailType.write:
+        final path = s.filePath ?? '';
+        final base = path.contains('/') ? path.split('/').last : path;
+        return base.isNotEmpty ? '写入 $base' : widget.tool.title;
+      case ToolDetailType.search:
+        final q = (s.query ?? '').trim();
+        return q.isNotEmpty ? '搜索: $q' : widget.tool.title;
+      case ToolDetailType.mcp:
+        final srv = (s.mcpServer ?? 'mcp').trim();
+        final tool = (s.mcpTool ?? '').trim();
+        return tool.isNotEmpty ? '$srv · $tool' : widget.tool.title;
+    }
+  }
+
+  String _structuredTag(ToolStructuredDetail s) {
+    switch (s.type) {
+      case ToolDetailType.shell:
+        return s.exitCode != null ? 'exit ${s.exitCode}' : 'CMD';
+      case ToolDetailType.read:
+        return 'READ';
+      case ToolDetailType.write:
+        return 'WRITE';
+      case ToolDetailType.search:
+        return 'WEB';
+      case ToolDetailType.mcp:
+        return 'MCP';
+    }
+  }
+
+  String _effectiveDetailText() {
+    final s = widget.tool.structured;
+    if (s == null) return (widget.tool.detail ?? '').trim();
+    final buf = <String>[];
+    if (s.type == ToolDetailType.shell && (s.command ?? '').trim().isNotEmpty) {
+      buf.add('\$ ${s.command!.trim()}');
+    } else if ((s.type == ToolDetailType.read || s.type == ToolDetailType.write) &&
+        (s.filePath ?? '').trim().isNotEmpty) {
+      final range = s.startLine != null
+          ? ':${s.startLine}${s.endLine != null ? '-${s.endLine}' : ''}'
+          : '';
+      buf.add('${s.filePath!.trim()}$range');
+    } else if (s.type == ToolDetailType.search && (s.query ?? '').trim().isNotEmpty) {
+      buf.add('Query: ${s.query!.trim()}');
+    }
+    final out = (s.output ?? widget.tool.detail ?? '').trim();
+    if (out.isNotEmpty) buf.add(out);
+    return buf.join('\n\n');
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final status = widget.tool.status.toLowerCase();
+    final structured = widget.tool.structured;
     final Color badgeColor;
     final IconData icon;
     if (status == 'completed' || status == 'done') {
@@ -109,7 +171,22 @@ class _ToolCallTileState extends State<ToolCallTile> {
       icon = Icons.build_circle_outlined;
     }
 
-    final hasDetail = (widget.tool.detail ?? '').trim().isNotEmpty;
+    final detailText = _effectiveDetailText();
+    final hasDetail = detailText.isNotEmpty;
+    final headline = structured != null
+        ? _structuredHeadline(structured)
+        : widget.tool.title;
+    final tagText = structured != null ? _structuredTag(structured) : null;
+    final isErrorExit =
+        structured?.type == ToolDetailType.shell &&
+        structured?.exitCode != null &&
+        structured!.exitCode != 0;
+    final isOkExit =
+        structured?.type == ToolDetailType.shell && structured?.exitCode == 0;
+    final tagColor = isErrorExit
+        ? theme.colorScheme.error
+        : (isOkExit ? const Color(0xFF16A34A) : theme.colorScheme.primary);
+
     return Container(
       decoration: BoxDecoration(
         color: theme.colorScheme.surfaceContainerLow,
@@ -130,10 +207,39 @@ class _ToolCallTileState extends State<ToolCallTile> {
                 children: [
                   Icon(icon, size: 16, color: badgeColor),
                   const SizedBox(width: 8),
+                  if (tagText != null) ...[
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 5,
+                        vertical: 1.5,
+                      ),
+                      decoration: BoxDecoration(
+                        color: tagColor.withValues(alpha: 0.14),
+                        borderRadius: BorderRadius.circular(5),
+                      ),
+                      child: Text(
+                        tagText,
+                        style: theme.textTheme.labelSmall?.copyWith(
+                          color: tagColor,
+                          fontSize: 10,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                  ],
                   Expanded(
                     child: Text(
-                      widget.tool.title,
-                      style: theme.textTheme.labelMedium,
+                      headline,
+                      style: theme.textTheme.labelMedium?.copyWith(
+                        fontFamily: structured?.type == ToolDetailType.shell
+                            ? AgyTheme.monoFont
+                            : null,
+                        fontFamilyFallback:
+                            structured?.type == ToolDetailType.shell
+                                ? AgyTheme.fontFallback
+                                : null,
+                      ),
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                     ),
@@ -164,7 +270,7 @@ class _ToolCallTileState extends State<ToolCallTile> {
                         child: SizedBox(
                           width: double.infinity,
                           child: SelectableText(
-                            widget.tool.detail!,
+                            detailText,
                             style: theme.textTheme.bodySmall?.copyWith(
                               fontFamily: AgyTheme.monoFont,
                               fontFamilyFallback: AgyTheme.fontFallback,
@@ -188,7 +294,7 @@ class _ToolCallTileState extends State<ToolCallTile> {
                             HapticFeedback.selectionClick();
                           }
                           Clipboard.setData(
-                            ClipboardData(text: widget.tool.detail!),
+                            ClipboardData(text: detailText),
                           );
                           ScaffoldMessenger.of(context).showSnackBar(
                             const SnackBar(

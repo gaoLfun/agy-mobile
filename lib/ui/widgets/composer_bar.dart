@@ -26,10 +26,12 @@ class ComposerBar extends StatelessWidget {
   final bool isVoiceListening;
   final VoidCallback? onToggleVoice;
   final VoidCallback onSend;
+  final VoidCallback? onSteer;
   final VoidCallback onCancel;
   final VoidCallback onTapModel;
   final VoidCallback onTapThought;
   final VoidCallback onTapMode;
+  final VoidCallback? onToggleAutoApprove;
   final VoidCallback onTapAllCommands;
   final VoidCallback onTapQuickPrompts;
   final ValueChanged<String> onInputChanged;
@@ -52,10 +54,12 @@ class ComposerBar extends StatelessWidget {
     this.isVoiceListening = false,
     this.onToggleVoice,
     required this.onSend,
+    this.onSteer,
     required this.onCancel,
     required this.onTapModel,
     required this.onTapThought,
     required this.onTapMode,
+    this.onToggleAutoApprove,
     required this.onTapAllCommands,
     required this.onTapQuickPrompts,
     required this.onInputChanged,
@@ -200,9 +204,13 @@ class ComposerBar extends StatelessWidget {
                   valueListenable: inputController,
                   builder: (context, value, _) {
                     if (onSelectSlashCommand != null) {
+                      final cursor = value.selection.isValid
+                          ? value.selection.baseOffset
+                          : value.text.length;
                       final matches = matchSlashSuggestions(
                         value.text,
                         controller.slashCommands,
+                        cursorOffset: cursor,
                       );
                       if (matches.isNotEmpty) {
                         return Padding(
@@ -257,12 +265,16 @@ class ComposerBar extends StatelessWidget {
                       label: controller.currentModelLabel,
                       onTap: onTapModel,
                     ),
-                    const SizedBox(width: 5),
-                    QuickChip(
-                      icon: Icons.psychology_outlined,
-                      label: thoughtLabel,
-                      onTap: onTapThought,
-                    ),
+                    if (!(controller.availableModels.isNotEmpty &&
+                        controller.availableThoughtLevels.isEmpty &&
+                        controller.currentThoughtLevel == null)) ...[
+                      const SizedBox(width: 5),
+                      QuickChip(
+                        icon: Icons.psychology_outlined,
+                        label: thoughtLabel,
+                        onTap: onTapThought,
+                      ),
+                    ],
                     const SizedBox(width: 5),
                     QuickChip(
                       icon: Icons.tune_rounded,
@@ -281,6 +293,29 @@ class ComposerBar extends StatelessWidget {
                       label: '常用语',
                       onTap: onTapQuickPrompts,
                     ),
+                    if (onToggleAutoApprove != null &&
+                        controller.activeSessionId != null) ...[
+                      const SizedBox(width: 5),
+                      QuickChip(
+                        icon: controller.activeSessionAutoApprove
+                            ? Icons.bolt_rounded
+                            : Icons.shield_outlined,
+                        label: controller.activeSessionAutoApprove
+                            ? '免审中'
+                            : '会话免审',
+                        accentColor: controller.activeSessionAutoApprove
+                            ? (isDark
+                                ? const Color(0xFFFBBF24)
+                                : const Color(0xFFB45309))
+                            : null,
+                        backgroundColor: controller.activeSessionAutoApprove
+                            ? const Color(0xFFF59E0B).withValues(
+                                alpha: isDark ? 0.22 : 0.16,
+                              )
+                            : null,
+                        onTap: onToggleAutoApprove!,
+                      ),
+                    ],
                   ],
                 ),
               ),
@@ -483,8 +518,24 @@ class ComposerBar extends StatelessWidget {
                           mainAxisSize: MainAxisSize.min,
                           children: [
                             if (hasContent && controller.isConnected) ...[
+                              if (onSteer != null) ...[
+                                SizedBox(
+                                  width: 36,
+                                  height: 38,
+                                  child: IconButton.filled(
+                                    padding: EdgeInsets.zero,
+                                    tooltip: '立即插话纠偏',
+                                    onPressed: onSteer,
+                                    icon: const Icon(
+                                      Icons.bolt_rounded,
+                                      size: 19,
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(width: 4),
+                              ],
                               SizedBox(
-                                width: 38,
+                                width: 36,
                                 height: 38,
                                 child: IconButton.filledTonal(
                                   padding: EdgeInsets.zero,
@@ -492,7 +543,7 @@ class ComposerBar extends StatelessWidget {
                                   onPressed: onSend,
                                   icon: const Icon(
                                     Icons.playlist_add_rounded,
-                                    size: 20,
+                                    size: 19,
                                   ),
                                 ),
                               ),

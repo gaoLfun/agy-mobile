@@ -126,14 +126,16 @@ class PermissionBanner extends StatelessWidget {
           Row(
             children: [
               Icon(
-                Icons.verified_user_outlined,
+                request.isUserQuestion
+                    ? Icons.quiz_outlined
+                    : Icons.verified_user_outlined,
                 size: 18,
                 color: theme.colorScheme.onTertiaryContainer,
               ),
               const SizedBox(width: 6),
               Expanded(
                 child: Text(
-                  '权限审批：${request.title}',
+                  '${request.isUserQuestion ? '请回答问题：' : '权限审批：'}${request.title}',
                   style: theme.textTheme.titleSmall?.copyWith(
                     color: theme.colorScheme.onTertiaryContainer,
                     fontWeight: FontWeight.w600,

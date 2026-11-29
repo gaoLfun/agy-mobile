@@ -282,3 +282,319 @@ ChatFileAttachment? extractUserFileAttachment(dynamic content) {
     base64Data: blob,
   );
 }
+
+/// 从 ACP `tool_call` / `tool_call_update` 提取结构化工具详情（Shell/Read/Write/Search/MCP）。
+ToolStructuredDetail? extractStructuredToolDetail(
+  Map<String, dynamic> update, {
+  ToolStructuredDetail? previous,
+}) {
+  final rawName = ((update['name'] as String?) ??
+          (update['toolName'] as String?) ??
+          '')
+      .trim();
+  final rawTitle = ((update['title'] as String?) ?? '').trim();
+  final kind = ((update['kind'] as String?) ?? '').trim().toLowerCase();
+  final rawInput = update['rawInput'];
+  final rawOutput = update['rawOutput'];
+  final inputMap = rawInput is Map ? rawInput : null;
+  final outputMap = rawOutput is Map ? rawOutput : null;
+
+  final lowerName = rawName.toLowerCase();
+  final lowerTitle = rawTitle.toLowerCase();
+
+  // 1) MCP 工具调用（mcp_<server>_<tool>）
+  final mcpCandidate = lowerName.startsWith('mcp_')
+      ? rawName
+      : (lowerTitle.startsWith('mcp_') ? rawTitle : '');
+  if (mcpCandidate.isNotEmpty) {
+    final rest = mcpCandidate.substring(4);
+    final sep = rest.indexOf('_');
+    final server = sep > 0 ? rest.substring(0, sep) : 'mcp';
+    final tool = sep > 0 && sep + 1 < rest.length ? rest.substring(sep + 1) : rest;
+    return ToolStructuredDetail(
+      type: ToolDetailType.mcp,
+      mcpServer: server,
+      mcpTool: tool,
+      output: extractToolDetail(update) ?? previous?.output,
+    );
+  }
+
+  // 2) Shell 命令执行（run_command / execute）
+  final cmd = inputMap != null
+      ? _firstNonEmptyString(inputMap, const ['CommandLine', 'command', 'cmd'])
+      : '';
+  if (lowerName == 'run_command' ||
+      kind == 'execute' ||
+      cmd.isNotEmpty ||
+      previous?.type == ToolDetailType.shell) {
+    int? exitCode = previous?.exitCode;
+    String? outText = previous?.output;
+    if (outputMap != null) {
+      final ec = outputMap['exit_code'] ?? outputMap['exitCode'];
+      if (ec is num) exitCode = ec.toInt();
+      final o = outputMap['output'] ?? outputMap['stdout'];
+      if (o is String && o.trim().isNotEmpty) {
+        outText = o.length > 600 ? '${o.substring(0, 600)}…' : o;
+      }
+    }
+    final fallbackOut = extractToolDetail(update);
+    if (fallbackOut != null && fallbackOut.isNotEmpty) {
+      outText = fallbackOut;
+    }
+    final finalCmd = cmd.isNotEmpty ? cmd : previous?.command;
+    if (finalCmd != null && finalCmd.isNotEmpty) {
+      return ToolStructuredDetail(
+        type: ToolDetailType.shell,
+        command: finalCmd,
+        exitCode: exitCode,
+        output: outText,
+      );
+    }
+  }
+
+  // 3) 网页搜索（search_web）
+  final query = inputMap != null
+      ? _firstNonEmptyString(inputMap, const ['query', 'Query', 'search_query'])
+      : '';
+  if (lowerName == 'search_web' ||
+      (kind == 'search' && query.isNotEmpty) ||
+      (previous?.type == ToolDetailType.search && query.isEmpty)) {
+    final finalQuery = query.isNotEmpty ? query : previous?.query;
+    if (finalQuery != null && finalQuery.isNotEmpty) {
+      return ToolStructuredDetail(
+        type: ToolDetailType.search,
+        query: finalQuery,
+        output: extractToolDetail(update) ?? previous?.output,
+      );
+    }
+  }
+
+  // 4) 文件写入（write_file）
+  if (lowerName == 'write_file' || previous?.type == ToolDetailType.write) {
+    final path = inputMap != null
+        ? _firstNonEmptyString(inputMap, const ['Path', 'path', 'file_path'])
+        : '';
+    final finalPath = path.isNotEmpty ? path : previous?.filePath;
+    if (finalPath != null && finalPath.isNotEmpty) {
+      return ToolStructuredDetail(
+        type: ToolDetailType.write,
+        filePath: finalPath,
+      );
+    }
+  }
+
+  // 5) 文件读取（read_file / kind == read）
+  if (lowerName == 'read_file' ||
+      kind == 'read' ||
+      previous?.type == ToolDetailType.read) {
+    String path = inputMap != null
+        ? _firstNonEmptyString(inputMap, const ['Path', 'path', 'file_path'])
+        : '';
+    if (path.isEmpty) {
+      final locs = update['locations'];
+      if (locs is List && locs.isNotEmpty) {
+        final first = locs.first;
+        if (first is String) {
+          path = first.trim();
+        } else if (first is Map && first['path'] is String) {
+          path = (first['path'] as String).trim();
+        }
+      }
+    }
+    final startLine = _firstIntOrNull(inputMap, const ['StartLine', 'startLine', 'offset']) ??
+        previous?.startLine;
+    final endLine = _firstIntOrNull(inputMap, const ['EndLine', 'endLine']) ??
+        previous?.endLine;
+    final finalPath = path.isNotEmpty ? path : previous?.filePath;
+    if (finalPath != null && finalPath.isNotEmpty) {
+      return ToolStructuredDetail(
+        type: ToolDetailType.read,
+        filePath: finalPath,
+        startLine: startLine,
+        endLine: endLine,
+      );
+    }
+  }
+
+  return previous;
+}
+
+int? _firstIntOrNull(Map? raw, List<String> keys) {
+  if (raw == null) return null;
+  for (final k in keys) {
+    final v = raw[k];
+    if (v is num) return v.toInt();
+  }
+  return null;
+}
+
+/// 解析 ACP `session/update` 的 `plan` 通知为步骤清单。
+List<PlanStepItem> parsePlanSteps(Map<String, dynamic> update) {
+  final raw = update['entries'] ?? update['steps'] ?? update['plan'];
+  if (raw is! List) return const [];
+  final out = <PlanStepItem>[];
+  for (final item in raw) {
+    if (item is! Map<String, dynamic>) continue;
+    final content = ((item['content'] as String?) ??
+            (item['title'] as String?) ??
+            '')
+        .trim();
+    if (content.isEmpty) continue;
+    final status =
+        ((item['status'] as String?) ?? 'pending').trim().toLowerCase();
+    final priority =
+        ((item['priority'] as String?) ?? 'medium').trim().toLowerCase();
+    out.add(PlanStepItem(content: content, status: status, priority: priority));
+  }
+  return List.unmodifiable(out);
+}
+
+/// 解析 ACP `elicitation/create` 表单请求（支持单选、多选、布尔、文本及 `_other` 自定义补充）。
+ElicitationRequestItem parseElicitationRequest(
+  Object rpcId,
+  Map<String, dynamic> params,
+) {
+  final sessionId = (params['sessionId'] as String?) ?? '';
+  final message = ((params['message'] as String?) ??
+          (params['title'] as String?) ??
+          '请回答以下问题')
+      .trim();
+  final schema = params['requestedSchema'] ?? params['schema'];
+  final fields = <ElicitationField>[];
+
+  if (schema is Map<String, dynamic>) {
+    final props = schema['properties'];
+    final reqList = schema['required'];
+    final requiredKeys = reqList is List
+        ? reqList.whereType<String>().toSet()
+        : const <String>{};
+
+    if (props is Map<String, dynamic>) {
+      // 识别 `<key>_other` 伴随文本字段，与主选项合并展示
+      final otherPairedKeys = <String>{};
+      for (final k in props.keys) {
+        if (k.endsWith('_other')) {
+          final base = k.substring(0, k.length - '_other'.length);
+          if (props.containsKey(base)) {
+            otherPairedKeys.add(k);
+          }
+        }
+      }
+
+      for (final entry in props.entries) {
+        if (otherPairedKeys.contains(entry.key)) continue;
+        final prop = entry.value;
+        if (prop is! Map<String, dynamic>) continue;
+        final key = entry.key;
+        final title = ((prop['title'] as String?) ?? key).trim();
+        final desc = ((prop['description'] as String?) ?? '').trim();
+        final isReq = requiredKeys.contains(key);
+        final otherKey = props.containsKey('${key}_other') ? '${key}_other' : null;
+        final rawType = (prop['type'] as String?) ?? 'string';
+        final defaultVal = prop['default']?.toString();
+
+        if (rawType == 'boolean') {
+          fields.add(ElicitationField(
+            key: key,
+            title: title,
+            description: desc,
+            type: ElicitationFieldType.boolean,
+            required: isReq,
+            defaultValue: defaultVal,
+          ));
+          continue;
+        }
+
+        if (rawType == 'array') {
+          final items = prop['items'];
+          final opts = items is Map<String, dynamic>
+              ? _extractChoiceOptions(items)
+              : const <ElicitationOption>[];
+          if (opts.isNotEmpty) {
+            fields.add(ElicitationField(
+              key: key,
+              title: title,
+              description: desc,
+              type: ElicitationFieldType.multiChoice,
+              required: isReq,
+              options: opts,
+              otherKey: otherKey,
+              otherSentinel: _findOtherSentinel(opts, otherKey),
+            ));
+            continue;
+          }
+        }
+
+        final choiceOpts = _extractChoiceOptions(prop);
+        if (choiceOpts.isNotEmpty) {
+          fields.add(ElicitationField(
+            key: key,
+            title: title,
+            description: desc,
+            type: ElicitationFieldType.singleChoice,
+            required: isReq,
+            options: choiceOpts,
+            otherKey: otherKey,
+            otherSentinel: _findOtherSentinel(choiceOpts, otherKey),
+            defaultValue: defaultVal,
+          ));
+        } else {
+          fields.add(ElicitationField(
+            key: key,
+            title: title,
+            description: desc,
+            type: ElicitationFieldType.text,
+            required: isReq,
+            defaultValue: defaultVal,
+          ));
+        }
+      }
+    }
+  }
+
+  return ElicitationRequestItem(
+    rpcId: rpcId,
+    sessionId: sessionId,
+    message: message.isEmpty ? '请回答以下问题' : message,
+    fields: List.unmodifiable(fields),
+  );
+}
+
+List<ElicitationOption> _extractChoiceOptions(Map<String, dynamic> prop) {
+  final rawUnion = prop['oneOf'] ?? prop['anyOf'];
+  if (rawUnion is List && rawUnion.isNotEmpty) {
+    final out = <ElicitationOption>[];
+    for (final item in rawUnion) {
+      if (item is! Map<String, dynamic>) continue;
+      final val = item['const']?.toString() ?? '';
+      if (val.isEmpty) continue;
+      final label = ((item['title'] as String?) ?? val).trim();
+      final desc = ((item['description'] as String?) ?? '').trim();
+      out.add(ElicitationOption(value: val, label: label, description: desc));
+    }
+    if (out.isNotEmpty) return List.unmodifiable(out);
+  }
+  final rawEnum = prop['enum'];
+  if (rawEnum is List && rawEnum.isNotEmpty) {
+    final names = prop['enumNames'] is List ? prop['enumNames'] as List : null;
+    final out = <ElicitationOption>[];
+    for (var i = 0; i < rawEnum.length; i++) {
+      final val = rawEnum[i]?.toString() ?? '';
+      if (val.isEmpty) continue;
+      final label = (names != null && i < names.length && names[i] is String)
+          ? (names[i] as String).trim()
+          : val;
+      out.add(ElicitationOption(value: val, label: label.isEmpty ? val : label));
+    }
+    if (out.isNotEmpty) return List.unmodifiable(out);
+  }
+  return const [];
+}
+
+String? _findOtherSentinel(List<ElicitationOption> opts, String? otherKey) {
+  if (otherKey == null) return null;
+  for (final o in opts) {
+    if (o.value.toLowerCase() == 'other') return o.value;
+  }
+  return null;
+}

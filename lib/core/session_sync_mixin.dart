@@ -332,6 +332,7 @@ mixin _SessionSyncMixin on _AppControllerState {
   }) async {
     final cwd = _cwdFor(sid);
     isLoadingHistory = true;
+    _cancelLoadTailWindow(sid);
     _stagingMessages[sid] = <ChatMessage>[];
     _notifySafe();
     try {
@@ -349,8 +350,11 @@ mixin _SessionSyncMixin on _AppControllerState {
       _recordSyncedUpdatedAt(sid);
       unawaited(store.saveMessages(sid, staged, serverId: _currentServerId));
       unawaited(_refreshActiveContextUsage(sid));
+      // 开启 200ms 非阻塞尾包吸收窗，捕获回包后晚到的历史通知并自动补落盘
+      _armLoadTailWindow(sid);
     } catch (e) {
       _stagingMessages.remove(sid);
+      _cancelLoadTailWindow(sid);
       _addLog('WARN', '加载历史失败: $e');
     } finally {
       isLoadingHistory = false;
@@ -406,143 +410,16 @@ mixin _SessionSyncMixin on _AppControllerState {
     if (meta.currentModeId != null) currentModeId = meta.currentModeId;
     if (meta.thoughtLevels.isNotEmpty) {
       availableThoughtLevels = meta.thoughtLevels;
-    }
-    if (meta.currentThoughtLevel != null) {
+      currentThoughtLevel = meta.currentThoughtLevel;
+    } else if (meta.thoughtConfigOptionId == null && meta.models.isNotEmpty) {
+      // 该模型/会话未声明思考档位时清空旧缓存，避免跨模型串档
+      availableThoughtLevels = const [];
+      currentThoughtLevel = null;
+    } else if (meta.currentThoughtLevel != null) {
       currentThoughtLevel = meta.currentThoughtLevel;
     }
     if (meta.thoughtConfigOptionId != null) {
       _thoughtConfigOptionId = meta.thoughtConfigOptionId;
-    }
-  }
-
-  void _handleSessionUpdate(Map<String, dynamic> params) {
-    final sid = (params['sessionId'] as String?) ?? activeSessionId;
-    final update = params['update'];
-    if (sid == null || update is! Map<String, dynamic>) return;
-    final kind = (update['sessionUpdate'] as String?) ?? '';
-    final isStaging = _stagingMessages.containsKey(sid);
-    if (!isStaging &&
-        !_sendingSessionIds.contains(sid) &&
-        !_localPromptInFlight.contains(sid) &&
-        (kind == 'user_message_chunk' ||
-            kind == 'agent_thought_chunk' ||
-            kind == 'agent_message_chunk' ||
-            kind == 'tool_call')) {
-      _turnNotifiedSessions.remove(sid);
-    }
-    final list = isStaging
-        ? _stagingMessages[sid]!
-        : _messagesBySession.putIfAbsent(sid, () => []);
-
-    switch (kind) {
-      case 'user_message_chunk':
-        final rawContent = update['content'];
-        final text = extractTextContent(rawContent);
-        final img = extractUserImageAttachment(rawContent);
-        final file = extractUserFileAttachment(rawContent);
-        if (text.isEmpty && img == null && file == null) return;
-        if (list.isNotEmpty &&
-            list.last.role == ChatRole.user &&
-            list.last.isStreaming) {
-          final prev = list.last;
-          list[list.length - 1] = prev.copyWith(
-            text: text.isNotEmpty ? prev.text + text : prev.text,
-            images: img != null ? [...prev.images, img] : prev.images,
-            files: file != null ? [...prev.files, file] : prev.files,
-          );
-        } else {
-          list.add(ChatMessage(
-            id: 'h-u-${_msgSeq++}',
-            role: ChatRole.user,
-            text: text,
-            images: img != null ? [img] : const [],
-            files: file != null ? [file] : const [],
-            createdAt: DateTime.now(),
-            isStreaming: true,
-          ));
-        }
-        break;
-
-      case 'agent_thought_chunk':
-        final delta = extractTextContent(update['content']);
-        if (delta.isEmpty) return;
-        final last = _ensureStreamingAssistant(list);
-        list[list.length - 1] = last.copyWith(thinking: last.thinking + delta);
-        break;
-
-      case 'agent_message_chunk':
-        final delta = extractTextContent(update['content']);
-        if (delta.isEmpty) return;
-        final last = _ensureStreamingAssistant(list);
-        list[list.length - 1] = last.copyWith(text: last.text + delta);
-        break;
-
-      case 'tool_call':
-      case 'tool_call_update':
-        final tid = (update['toolCallId'] as String?) ?? 'tc-${_msgSeq++}';
-        final title = (update['title'] as String?) ?? '';
-        final toolKind = (update['kind'] as String?) ?? '';
-        final status = (update['status'] as String?) ?? 'in_progress';
-        final detail = extractToolDetail(update);
-        final parsedDiffs = extractToolFileDiffs(update);
-        final last = _ensureStreamingAssistant(list);
-        final tools = List<ToolCallItem>.from(last.toolCalls);
-        final idx = tools.indexWhere((t) => t.toolCallId == tid);
-        if (idx >= 0) {
-          tools[idx] = tools[idx].copyWith(
-            title: title.isNotEmpty ? title : null,
-            kind: toolKind.isNotEmpty ? toolKind : null,
-            status: status,
-            detail: detail ?? tools[idx].detail,
-            fileDiffs: mergeFileDiffs(tools[idx].fileDiffs, parsedDiffs),
-          );
-        } else {
-          tools.add(ToolCallItem(
-            toolCallId: tid,
-            title: title.isNotEmpty ? title : '工具调用',
-            kind: toolKind,
-            status: status,
-            detail: detail,
-            fileDiffs: List.unmodifiable(parsedDiffs),
-          ));
-        }
-        list[list.length - 1] = last.copyWith(toolCalls: tools);
-        break;
-
-      case 'available_commands_update':
-        final cmds = update['availableCommands'];
-        if (cmds is List && cmds.isNotEmpty) {
-          final parsed = <SlashCommandOption>[];
-          for (final c in cmds) {
-            if (c is Map<String, dynamic> &&
-                (c['name'] as String?)?.isNotEmpty == true) {
-              parsed.add(SlashCommandOption(
-                name: c['name'] as String,
-                description: (c['description'] as String?) ?? '',
-              ));
-            }
-          }
-          if (parsed.isNotEmpty) slashCommands = parsed;
-        }
-        break;
-
-      case 'current_mode_update':
-        final mid = update['currentModeId'] as String?;
-        if (mid != null && sid == activeSessionId) {
-          currentModeId = mid;
-        }
-        break;
-
-      default:
-        return;
-    }
-
-    if (!isStaging && sid == activeSessionId) {
-      if (kind == 'agent_message_chunk' || kind == 'agent_thought_chunk') {
-        _scheduleStreamNotify();
-      } else {
-        _flushStreamNotify();
-      }
     }
   }
 
@@ -578,6 +455,7 @@ mixin _SessionSyncMixin on _AppControllerState {
     remoteRunningSessionIds = const {};
     remoteWaitingApprovalSessionIds = const {};
     _permissionQueue.clear();
+    _elicitationQueue.clear();
     _addLog('WARN', '收到 bridge_restarted，已清理非加载中会话的 materialized 与过期审批状态');
     _notifySafe();
   }
@@ -649,6 +527,7 @@ mixin _SessionSyncMixin on _AppControllerState {
       remoteWaitingApprovalSessionIds = Set.unmodifiable(next);
     }
     _permissionQueue.removeWhere((p) => p.sessionId == sid);
+    _elicitationQueue.removeWhere((e) => e.sessionId == sid);
     final nextRunStatus = status == 'interrupted'
         ? SessionRunStatus.interrupted
         : SessionRunStatus.completed;
@@ -724,6 +603,7 @@ mixin _SessionSyncMixin on _AppControllerState {
     });
   }
 
+  @override
   ChatMessage _ensureStreamingAssistant(List<ChatMessage> list) {
     if (list.isNotEmpty &&
         list.last.role == ChatRole.assistant &&
@@ -744,6 +624,7 @@ mixin _SessionSyncMixin on _AppControllerState {
     return created;
   }
 
+  @override
   void _finalizeMessageList(List<ChatMessage>? list) {
     if (list == null) return;
     list.removeWhere(
@@ -778,6 +659,7 @@ mixin _SessionSyncMixin on _AppControllerState {
     return remote > synced;
   }
 
+  @override
   void _recordSyncedUpdatedAt(String sid, {int? overrideMs}) {
     final ms = overrideMs ?? _remoteUpdatedAtMs(sid);
     if (ms == null || ms <= 0) return;

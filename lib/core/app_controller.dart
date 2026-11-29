@@ -11,19 +11,29 @@ import 'ws_transport.dart';
 
 export 'acp_models.dart'
     show
+        AccountQuotaItem,
+        AccountQuotaReport,
         AppPreferences,
         BookmarkedMessage,
         BridgeNotifyConfig,
+        ElicitationField,
+        ElicitationFieldType,
+        ElicitationOption,
+        ElicitationRequestItem,
         FileDiffItem,
         ModelUsageStat,
+        PlanStepItem,
         QueuedPromptItem,
         ServerProfile,
         SessionProjectGroup,
         SessionRunStatus,
+        ToolDetailType,
+        ToolStructuredDetail,
         UsageStatsReport;
 export 'local_notifier.dart'
     show DeviceLocalNotifier, LocalNotifier, NoopLocalNotifier;
 
+part 'acp_updates_mixin.dart';
 part 'session_sync_mixin.dart';
 part 'server_profile_mixin.dart';
 part 'workspace_extras_mixin.dart';
@@ -51,6 +61,15 @@ abstract class _AppControllerState extends ChangeNotifier {
   String? activeSessionId;
   final Map<String, List<ChatMessage>> _messagesBySession = {};
   final Map<String, List<ChatMessage>> _stagingMessages = {};
+  final Map<String, DateTime> _loadTailWindowUntil = {};
+  final Map<String, Timer> _loadTailFinalizeTimers = {};
+  final Map<String, List<PlanStepItem>> _planBySession = {};
+  final List<ElicitationRequestItem> _elicitationQueue = [];
+  final Set<String> _autoApproveSessions = {};
+  Duration loadReplayQuietPeriod = const Duration(milliseconds: 200);
+  AccountQuotaReport? accountQuota;
+  bool isLoadingQuota = false;
+  String? quotaError;
   final Map<String, Future<void>> _reloadInFlight = {};
   final Set<String> _materializedSessions = {};
   final Map<String, Completer<void>> _resumingCompleters = {};
@@ -211,6 +230,15 @@ abstract class _AppControllerState extends ChangeNotifier {
   Future<void> refreshWorkspaceFiles({bool force = false});
   void _notifyTurnCompleted(String sid);
   Future<void> _drainSessionQueue(String sid);
+  void _armLoadTailWindow(String sid);
+  void _cancelLoadTailWindow(String sid);
+  void _applyConfigOptionsList(
+    Object? rawConfigs, {
+    required String targetSessionId,
+  });
+  ChatMessage _ensureStreamingAssistant(List<ChatMessage> list);
+  void _finalizeMessageList(List<ChatMessage>? list);
+  void _recordSyncedUpdatedAt(String sid, {int? overrideMs});
 
   bool isSessionSending(String sid) =>
       _sendingSessionIds.contains(sid) ||
@@ -238,6 +266,7 @@ abstract class _AppControllerState extends ChangeNotifier {
 
   SessionRunStatus sessionStatusOf(String sid) {
     if (_permissionQueue.any((p) => p.sessionId == sid) ||
+        _elicitationQueue.any((e) => e.sessionId == sid) ||
         remoteWaitingApprovalSessionIds.contains(sid)) {
       return SessionRunStatus.waitingApproval;
     }
@@ -271,7 +300,11 @@ abstract class _AppControllerState extends ChangeNotifier {
 /// - 双缓冲同步：reloadSessionHistory 使用临时缓冲区原子替换，失败无损；
 /// - 竞态保护：跟踪 materializedSessions 与 resumingSessions，防止并发 load 重复回放。
 class AppController extends _AppControllerState
-    with _SessionSyncMixin, _ServerProfileMixin, _WorkspaceExtrasMixin {
+    with
+        _AcpUpdatesMixin,
+        _SessionSyncMixin,
+        _ServerProfileMixin,
+        _WorkspaceExtrasMixin {
   AppController({
     required super.store,
     LocalNotifier? notifier,
@@ -282,6 +315,7 @@ class AppController extends _AppControllerState
       onLog: _addLog,
       onSessionUpdate: _handleSessionUpdate,
       onPermissionRequest: _handlePermissionRequest,
+      onElicitationRequest: _handleElicitationRequest,
       onBridgeEvent: _handleBridgeEvent,
       onBridgeRestarted: _handleBridgeRestarted,
       onBridgeSessionStatus: _handleBridgeSessionStatus,
@@ -393,6 +427,9 @@ class AppController extends _AppControllerState
     int? activeContextLimit,
     List<BookmarkedMessage>? bookmarks,
     BridgeNotifyConfig? bridgeNotifyConfig,
+    List<PlanStepItem>? planSteps,
+    List<ElicitationRequestItem>? elicitations,
+    AccountQuotaReport? accountQuota,
   }) {
     if (config != null) this.config = config;
     if (phase != null) this.phase = phase;
@@ -453,6 +490,18 @@ class AppController extends _AppControllerState
     }
     if (bridgeNotifyConfig != null) {
       this.bridgeNotifyConfig = bridgeNotifyConfig;
+    }
+    if (planSteps != null) {
+      final targetSid = activeSessionId ?? this.activeSessionId ?? 'default';
+      _planBySession[targetSid] = List<PlanStepItem>.unmodifiable(planSteps);
+    }
+    if (elicitations != null) {
+      _elicitationQueue
+        ..clear()
+        ..addAll(elicitations);
+    }
+    if (accountQuota != null) {
+      this.accountQuota = accountQuota;
     }
     _notifySafe();
   }
@@ -684,31 +733,6 @@ class AppController extends _AppControllerState
     _addLog('INFO', '已请求中断当前回复');
   }
 
-  void answerPermission(PermissionRequestItem req, {String? optionId}) {
-    _permissionQueue.removeWhere((p) => p.rpcId == req.rpcId);
-    client.respondPermission(
-      rpcId: req.rpcId,
-      optionId: optionId,
-      cancelled: optionId == null,
-    );
-    _notifySafe();
-  }
-
-  void _handlePermissionRequest(PermissionRequestItem req) {
-    if (_permissionQueue.any((p) => p.rpcId == req.rpcId)) {
-      return;
-    }
-    _permissionQueue.add(req);
-    _notifySafe();
-    if (_inBackground && preferences.localNotificationsEnabled) {
-      unawaited(notifier.show(
-        id: _notifySeq++,
-        title: '需要权限审批',
-        body: req.title.isNotEmpty ? req.title : '请返回应用确认操作权限',
-      ));
-    }
-  }
-
   bool _hasTurnReply(List<ChatMessage> list, String userMsgId) {
     final idx = list.indexWhere((m) => m.id == userMsgId);
     if (idx < 0) return false;
@@ -739,6 +763,11 @@ class AppController extends _AppControllerState
     _disposed = true;
     _reconnectTimer?.cancel();
     _streamNotifyTimer?.cancel();
+    for (final t in _loadTailFinalizeTimers.values) {
+      t.cancel();
+    }
+    _loadTailFinalizeTimers.clear();
+    _loadTailWindowUntil.clear();
     unawaited(client.disconnect(silent: true));
     super.dispose();
   }

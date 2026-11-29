@@ -1438,4 +1438,165 @@ void main() {
     expect(tester.takeException(), isNull);
     ctrl.dispose();
   });
+
+  testWidgets('v0.9.0 任务清单、Elicitation 问答卡、结构化工具卡、命令分组、免审开关、运行中插话与官方额度窄屏零溢出回归', (
+    tester,
+  ) async {
+    await setTestViewport(tester, const Size(375, 667));
+    final fakeWs = RetryFakeWebSocket();
+    final ctrl = AppController(
+      store: MemoryLocalStore(),
+      notifier: NoopLocalNotifier(),
+      connector: (_, {required headers}) async => fakeWs,
+    );
+    ctrl.seedForTest(
+      config: const ServerConfig(
+        name: '主控服务器',
+        scheme: 'ws',
+        host: '100.64.0.1:8795',
+        defaultCwd: '/root/workspace/agy-mobile',
+      ),
+      phase: ConnectionPhase.connected,
+      sessions: [
+        SessionSummary(
+          sessionId: 's1',
+          title: 'v0.9.0 综合验证',
+          cwd: '/root/workspace/agy-mobile',
+          updatedAt: DateTime(2026, 11, 29, 17, 30),
+        ),
+      ],
+      activeSessionId: 's1',
+      models: const [
+        SelectOption(id: 'orchestrator', name: 'Orchestrator'),
+      ],
+      currentModelId: 'orchestrator',
+      thoughtLevels: const [],
+      planSteps: const [
+        PlanStepItem(content: '升级后端桥接', status: 'completed'),
+        PlanStepItem(content: '渲染手机端组件', status: 'in_progress'),
+      ],
+      elicitations: const [
+        ElicitationRequestItem(
+          rpcId: 7701,
+          sessionId: 's1',
+          message: '请选择发布渠道',
+          fields: [
+            ElicitationField(
+              key: 'channel',
+              title: '发布渠道',
+              type: ElicitationFieldType.singleChoice,
+              required: true,
+              options: [
+                ElicitationOption(value: 'beta', label: '测试版'),
+                ElicitationOption(value: 'stable', label: '正式版'),
+              ],
+            ),
+          ],
+        ),
+      ],
+      messagesBySession: {
+        's1': [
+          ChatMessage(
+            id: 'a-tools',
+            role: ChatRole.assistant,
+            text: '工具调用已完成。',
+            toolCalls: const [
+              ToolCallItem(
+                toolCallId: 'tc-cmd',
+                title: 'Run tests',
+                kind: 'execute',
+                status: 'completed',
+                structured: ToolStructuredDetail(
+                  type: ToolDetailType.shell,
+                  command: 'flutter test',
+                  exitCode: 0,
+                  output: 'All tests passed!',
+                ),
+              ),
+              ToolCallItem(
+                toolCallId: 'tc-mcp',
+                title: 'mcp_kb_bm_search',
+                status: 'completed',
+                structured: ToolStructuredDetail(
+                  type: ToolDetailType.mcp,
+                  mcpServer: 'kb',
+                  mcpTool: 'bm_search',
+                ),
+              ),
+            ],
+            createdAt: DateTime(2026, 11, 29, 17, 31),
+          ),
+        ],
+      },
+      accountQuota: AccountQuotaReport(
+        items: [
+          AccountQuotaItem(
+            pool: 'Gemini Models',
+            window: 'Five Hour Limit Remaining',
+            remainingPct: 96,
+            resetAt: DateTime.utc(2026, 11, 29, 21, 17),
+          ),
+        ],
+        fetchedAt: DateTime.utc(2026, 11, 29, 17, 30),
+      ),
+    );
+    ctrl.slashCommands = const [
+      SlashCommandOption(name: 'plan', description: '制定方案'),
+      SlashCommandOption(name: 'delivery-gate', description: '交付质检技能'),
+    ];
+
+    await tester.pumpWidget(AgyMobileApp(controller: ctrl));
+    await tester.pumpAndSettle();
+
+    // 1) 无思考档位模型自动隐藏「思考深度」胶囊
+    expect(find.text('思考深度'), findsNothing);
+
+    // 2) 任务清单进度条可见且可展开
+    expect(find.text('任务清单 1/2'), findsOneWidget);
+    await tester.tap(find.text('任务清单 1/2'));
+    await tester.pumpAndSettle();
+    expect(find.text('升级后端桥接'), findsOneWidget);
+
+    // 3) 结构化工具卡片展示 exit 0 与 MCP 徽章
+    expect(find.text('exit 0'), findsOneWidget);
+    expect(find.text('MCP'), findsOneWidget);
+
+    // 4) Elicitation 问答表单可见且可提交
+    expect(find.text('请选择发布渠道'), findsOneWidget);
+    await tester.tap(find.text('正式版'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('提交回答'));
+    await tester.pumpAndSettle();
+    expect(ctrl.currentElicitation, isNull);
+
+    // 5) 全部命令弹窗按「内置命令」与「自定义技能」分组展示
+    await tester.tap(find.text('全部命令'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('内置命令 (1)'), findsOneWidget);
+    expect(find.textContaining('自定义技能 (1)'), findsOneWidget);
+    Navigator.of(tester.element(find.textContaining('内置命令 (1)'))).pop();
+    await tester.pumpAndSettle();
+
+    // 6) 运行中提供「立即插话纠偏」与「排队发送」双按钮（375px 零溢出）
+    ctrl.isSending = true;
+    ctrl.seedForTest(phase: ConnectionPhase.connected);
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField).last, '补充要求');
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('立即插话纠偏'), findsOneWidget);
+    expect(find.byTooltip('排队发送'), findsOneWidget);
+
+    // 7) 用量页展示官方账号剩余额度卡片（375px 零溢出）
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AgyTheme.light(),
+        home: UsageStatsScreen(controller: ctrl),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('官方账号剩余额度'), findsOneWidget);
+    expect(find.text('96%'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    ctrl.dispose();
+  });
 }

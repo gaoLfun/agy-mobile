@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'acp_models.dart';
+import 'acp_parsers.dart';
 import 'ws_transport.dart';
 
 part 'acp_bridge_rpc.dart';
@@ -68,6 +69,7 @@ class AcpClient {
   final void Function(String level, String message)? onLog;
   final void Function(Map<String, dynamic> update)? onSessionUpdate;
   final void Function(PermissionRequestItem request)? onPermissionRequest;
+  final void Function(ElicitationRequestItem request)? onElicitationRequest;
   final void Function(bool isReconnect, String clientId, bool needsReconcile)?
       onBridgeEvent;
   final void Function()? onBridgeRestarted;
@@ -88,6 +90,7 @@ class AcpClient {
     this.onLog,
     this.onSessionUpdate,
     this.onPermissionRequest,
+    this.onElicitationRequest,
     this.onBridgeEvent,
     this.onBridgeRestarted,
     this.onBridgeSessionStatus,
@@ -142,8 +145,12 @@ class AcpClient {
   Future<AcpInitializeInfo> initialize() async {
     final res = await sendRequest('initialize', {
       'protocolVersion': 1,
-      'clientCapabilities': <String, dynamic>{},
-      'clientInfo': {'name': 'agy-mobile', 'version': '0.8.7'},
+      'clientCapabilities': <String, dynamic>{
+        'elicitation': <String, dynamic>{
+          'form': <String, dynamic>{},
+        },
+      },
+      'clientInfo': {'name': 'agy-mobile', 'version': '0.9.0'},
     });
     return parseInitializeResult(res);
   }
@@ -262,12 +269,12 @@ class AcpClient {
     });
   }
 
-  Future<void> setConfigOption({
+  Future<Map<String, dynamic>> setConfigOption({
     required String sessionId,
     required String configId,
     required String value,
   }) async {
-    await sendRequest('session/set_config_option', {
+    return sendRequest('session/set_config_option', {
       'sessionId': sessionId,
       'configId': configId,
       'value': value,
@@ -288,6 +295,24 @@ class AcpClient {
       'result': {'outcome': outcome},
     });
     _log('INFO', '已回应权限审批 id=$rpcId outcome=${optionId ?? 'cancelled'}');
+  }
+
+  /// 回应 ACP `elicitation/create` 表单问答（action: accept / decline / cancel）。
+  void respondElicitation({
+    required Object rpcId,
+    required String action,
+    Map<String, dynamic>? content,
+  }) {
+    final result = <String, dynamic>{
+      'action': action,
+      if (action == 'accept' && content != null) 'content': content,
+    };
+    _sendRaw({
+      'jsonrpc': '2.0',
+      'id': rpcId,
+      'result': result,
+    });
+    _log('INFO', '已回应问答表单 id=$rpcId action=$action');
   }
 
   Future<Map<String, dynamic>> sendRequest(
@@ -409,13 +434,23 @@ class AcpClient {
       return;
     }
 
-    // 3) 服务端发起的 JSON-RPC Request（例如 session/request_permission）
+    // 3) 服务端发起的 JSON-RPC Request（session/request_permission 与 elicitation/create）
     if (hasId && method == 'session/request_permission') {
       final params = decoded['params'];
       if (params is Map<String, dynamic>) {
         final req = parsePermissionRequest(decoded['id'] as Object, params);
         _log('INFO', '← 收到权限审批: ${req.title}');
         onPermissionRequest?.call(req);
+      }
+      return;
+    }
+    if (hasId &&
+        (method == 'elicitation/create' || method == 'session/elicitation')) {
+      final params = decoded['params'];
+      if (params is Map<String, dynamic>) {
+        final req = parseElicitationRequest(decoded['id'] as Object, params);
+        _log('INFO', '← 收到问答表单: ${req.message}');
+        onElicitationRequest?.call(req);
       }
       return;
     }
@@ -659,6 +694,7 @@ class AcpClient {
   ) {
     final sessionId = (params['sessionId'] as String?) ?? '';
     final toolCall = params['toolCall'] as Map<String, dynamic>? ?? const {};
+    final toolCallId = (toolCall['toolCallId'] as String?) ?? '';
     final title = (toolCall['title'] as String?) ?? '需要权限审批';
     final rawInput = toolCall['rawInput'];
     String detail = '';
@@ -701,6 +737,7 @@ class AcpClient {
       title: title,
       detail: detail,
       options: opts,
+      toolCallId: toolCallId,
     );
   }
 

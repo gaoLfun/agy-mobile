@@ -1,6 +1,9 @@
 import 'dart:convert';
 import 'dart:typed_data';
 
+import 'acp_interaction_models.dart';
+
+export 'acp_interaction_models.dart';
 export 'acp_workspace_models.dart';
 
 enum ConnectionPhase { disconnected, connecting, connected, reconnecting, error }
@@ -209,6 +212,7 @@ class ToolCallItem {
   final String status; // pending / in_progress / completed / failed
   final String? detail;
   final List<FileDiffItem> fileDiffs;
+  final ToolStructuredDetail? structured;
 
   const ToolCallItem({
     required this.toolCallId,
@@ -217,6 +221,7 @@ class ToolCallItem {
     this.status = 'in_progress',
     this.detail,
     this.fileDiffs = const [],
+    this.structured,
   });
 
   ToolCallItem copyWith({
@@ -225,6 +230,7 @@ class ToolCallItem {
     String? status,
     String? detail,
     List<FileDiffItem>? fileDiffs,
+    ToolStructuredDetail? structured,
   }) {
     return ToolCallItem(
       toolCallId: toolCallId,
@@ -233,6 +239,7 @@ class ToolCallItem {
       status: status ?? this.status,
       detail: detail ?? this.detail,
       fileDiffs: fileDiffs ?? this.fileDiffs,
+      structured: structured ?? this.structured,
     );
   }
 
@@ -244,6 +251,7 @@ class ToolCallItem {
         if (detail != null) 'detail': detail,
         if (fileDiffs.isNotEmpty)
           'fileDiffs': fileDiffs.map((e) => e.toJson()).toList(),
+        if (structured != null) 'structured': structured!.toJson(),
       };
 
   factory ToolCallItem.fromJson(Map<String, dynamic> j) {
@@ -256,6 +264,10 @@ class ToolCallItem {
                 d.path.isNotEmpty || d.oldText != null || d.newText != null)
             .toList()
         : const <FileDiffItem>[];
+    final rawStructured = j['structured'];
+    final structured = rawStructured is Map<String, dynamic>
+        ? ToolStructuredDetail.fromJson(rawStructured)
+        : null;
     return ToolCallItem(
       toolCallId: (j['toolCallId'] as String?) ?? '',
       title: (j['title'] as String?) ?? '工具调用',
@@ -263,6 +275,7 @@ class ToolCallItem {
       status: (j['status'] as String?) ?? 'completed',
       detail: j['detail'] as String?,
       fileDiffs: diffs,
+      structured: structured,
     );
   }
 }
@@ -497,8 +510,17 @@ class SelectOption {
 class SlashCommandOption {
   final String name;
   final String description;
+  final bool? _explicitBuiltIn;
 
-  const SlashCommandOption({required this.name, this.description = ''});
+  const SlashCommandOption({
+    required this.name,
+    this.description = '',
+    bool? isBuiltIn,
+  }) : _explicitBuiltIn = isBuiltIn;
+
+  /// 是否为内置斜杠命令（未显式指定时按官方内置命令表自动归类，其余归为技能）。
+  bool get isBuiltIn =>
+      _explicitBuiltIn ?? builtInSlashCommandNames.contains(name.toLowerCase());
 }
 
 class PermissionOptionItem {
@@ -519,6 +541,7 @@ class PermissionRequestItem {
   final String title;
   final String detail;
   final List<PermissionOptionItem> options;
+  final String toolCallId;
 
   const PermissionRequestItem({
     required this.rpcId,
@@ -526,7 +549,11 @@ class PermissionRequestItem {
     required this.title,
     required this.detail,
     required this.options,
+    this.toolCallId = '',
   });
+
+  /// 识别 ACP 借用权限通道发出的选择题问答（`interaction_` 前缀），禁止自动审批误答。
+  bool get isUserQuestion => toolCallId.startsWith('interaction_');
 }
 
 class DiagLogEntry {

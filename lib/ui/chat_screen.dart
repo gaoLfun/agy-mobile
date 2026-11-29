@@ -15,8 +15,10 @@ import 'widgets/chat_search_bar.dart';
 import 'widgets/chat_status_views.dart';
 import 'widgets/composer_bar.dart';
 import 'widgets/composer_sheets.dart';
+import 'widgets/elicitation_banner.dart';
 import 'widgets/expanded_composer_sheet.dart';
 import 'widgets/permission_sheet.dart';
+import 'widgets/plan_progress_bar.dart';
 import 'widgets/server_profiles_sheet.dart';
 import 'widgets/workspace_inspector_sheet.dart';
 
@@ -301,6 +303,30 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     await widget.controller.sendMessage(text, images: imgs, files: files);
   }
 
+  Future<void> _steerActiveTurn() async {
+    if (_isVoiceListening) {
+      unawaited(stopNativeVoiceInput());
+      setState(() => _isVoiceListening = false);
+    }
+    final text = _inputCtrl.text.trim();
+    if (text.isEmpty && _pendingImages.isEmpty && _pendingFiles.isEmpty) return;
+    if (widget.controller.preferences.hapticEnabled) {
+      HapticFeedback.lightImpact();
+    }
+    final imgs = List<ChatImageAttachment>.from(_pendingImages);
+    final files = List<ChatFileAttachment>.from(_pendingFiles);
+    _inputCtrl.clear();
+    final key = _currentSessionKey();
+    _pendingImagesBySession.remove(key);
+    _pendingFilesBySession.remove(key);
+    setState(() {
+      _pendingImages.clear();
+      _pendingFiles.clear();
+    });
+    _scrollToLatest();
+    await widget.controller.steerActiveTurn(text, images: imgs, files: files);
+  }
+
   List<int> _findSearchMatches(List<ChatMessage> messages, String query) {
     final prefs = widget.controller.preferences;
     return matchChatMessageIndices(
@@ -407,8 +433,21 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     );
   }
 
-  void _applySlashCommand(SlashCommandOption cmd) =>
-      _fillInput('/${cmd.name} ', focus: true);
+  void _applySlashCommand(SlashCommandOption cmd) {
+    final sel = _inputCtrl.selection;
+    final cursor = sel.isValid ? sel.baseOffset : _inputCtrl.text.length;
+    final res = applySlashSuggestionWithCursor(
+      _inputCtrl.text,
+      cmd.name,
+      cursorOffset: cursor,
+    );
+    _inputCtrl.value = TextEditingValue(
+      text: res.text,
+      selection: TextSelection.collapsed(offset: res.cursorOffset),
+    );
+    unawaited(widget.controller.saveDraftForActive(res.text));
+    _inputFocusNode.requestFocus();
+  }
 
   void _insertQuickPrompt(String prompt) {
     final current = _inputCtrl.text;
@@ -445,6 +484,8 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
         final ctrl = widget.controller;
         final messages = ctrl.activeMessages;
         final perm = ctrl.currentPermission;
+        final elicitation = ctrl.currentElicitation;
+        final planSteps = ctrl.activePlanSteps;
         final activeSid = ctrl.activeSessionId;
         final searchMatches = _isSearching
             ? _findSearchMatches(messages, _searchQuery)
@@ -539,6 +580,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                     });
                   },
                 ),
+              if (planSteps.isNotEmpty) PlanProgressBar(steps: planSteps),
               Expanded(
                 child: !ctrl.config.isConfigured
                     ? EmptySetupGuide(onOpenSettings: _openSettings)
@@ -588,6 +630,22 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                         ],
                       ),
               ),
+              if (elicitation != null)
+                ElicitationBanner(
+                  request: elicitation,
+                  hapticEnabled: ctrl.preferences.hapticEnabled,
+                  sourceSessionTitle: (elicitation.sessionId.isNotEmpty &&
+                          elicitation.sessionId != activeSid)
+                      ? ctrl.sessionTitleFor(elicitation.sessionId)
+                      : null,
+                  onJumpToSession: (elicitation.sessionId.isNotEmpty &&
+                          elicitation.sessionId != activeSid)
+                      ? () => unawaited(ctrl.selectSession(elicitation.sessionId))
+                      : null,
+                  onSubmit: (content) =>
+                      ctrl.answerElicitation(elicitation, content),
+                  onDecline: () => ctrl.declineElicitation(elicitation),
+                ),
               if (perm != null)
                 PermissionBanner(
                   request: perm,
@@ -623,13 +681,17 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                   onSend: _send,
                 ),
                 onApplyCompact: () => _fillInput('/compact ', focus: true),
-                onSelectSlashCommand: (cmd) =>
-                    _fillInput('/${cmd.name} ', focus: true),
+                onSelectSlashCommand: _applySlashCommand,
                 onSelectAtFile: _applyAtFile,
                 atFileCandidates: _atRemoteFiles,
                 isVoiceListening: _isVoiceListening,
                 onToggleVoice: _toggleVoiceInput,
                 onSend: _send,
+                onSteer: _steerActiveTurn,
+                onToggleAutoApprove: () {
+                  _hapticSelect();
+                  ctrl.toggleSessionAutoApprove();
+                },
                 onCancel: () {
                   if (ctrl.preferences.hapticEnabled) {
                     HapticFeedback.mediumImpact();

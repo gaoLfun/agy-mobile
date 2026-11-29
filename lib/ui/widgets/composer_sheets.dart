@@ -116,6 +116,14 @@ class _SlashCommandsSheetBodyState extends State<_SlashCommandsSheetBody> {
                 c.name.toLowerCase().contains(q) ||
                 c.description.toLowerCase().contains(q))
             .toList();
+    final builtIn = filtered.where((c) => c.isBuiltIn).toList(growable: false);
+    final skills = filtered.where((c) => !c.isBuiltIn).toList(growable: false);
+    final entries = <Object>[
+      if (builtIn.isNotEmpty) '内置命令 (${builtIn.length})',
+      ...builtIn,
+      if (skills.isNotEmpty) '自定义技能 (${skills.length})',
+      ...skills,
+    ];
     final sheetHeight = (MediaQuery.sizeOf(context).height * 0.65).clamp(
       300.0,
       560.0,
@@ -170,7 +178,7 @@ class _SlashCommandsSheetBodyState extends State<_SlashCommandsSheetBody> {
             ),
             const Divider(height: 1),
             Expanded(
-              child: filtered.isEmpty
+              child: entries.isEmpty
                   ? Center(
                       child: Text(
                         '未找到匹配命令',
@@ -179,22 +187,64 @@ class _SlashCommandsSheetBodyState extends State<_SlashCommandsSheetBody> {
                         ),
                       ),
                     )
-                  : ListView.separated(
+                  : ListView.builder(
                       padding: const EdgeInsets.symmetric(vertical: 6),
-                      itemCount: filtered.length,
-                      separatorBuilder: (_, _) => const Divider(height: 1),
+                      itemCount: entries.length,
                       itemBuilder: (_, i) {
-                        final cmd = filtered[i];
+                        final item = entries[i];
+                        if (item is String) {
+                          return Padding(
+                            padding: const EdgeInsets.fromLTRB(16, 10, 16, 4),
+                            child: Text(
+                              item,
+                              style: theme.textTheme.labelSmall?.copyWith(
+                                color: theme.colorScheme.onSurfaceVariant,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                          );
+                        }
+                        final cmd = item as SlashCommandOption;
                         return ListTile(
                           dense: true,
-                          title: Text(
-                            '/${cmd.name}',
-                            style: theme.textTheme.bodyMedium?.copyWith(
-                              fontFamily: AgyTheme.monoFont,
-                              fontFamilyFallback: AgyTheme.fontFallback,
-                              fontWeight: FontWeight.w600,
-                              color: theme.colorScheme.primary,
-                            ),
+                          title: Row(
+                            children: [
+                              Flexible(
+                                child: Text(
+                                  '/${cmd.name}',
+                                  overflow: TextOverflow.ellipsis,
+                                  style: theme.textTheme.bodyMedium?.copyWith(
+                                    fontFamily: AgyTheme.monoFont,
+                                    fontFamilyFallback: AgyTheme.fontFallback,
+                                    fontWeight: FontWeight.w600,
+                                    color: theme.colorScheme.primary,
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 6),
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 5,
+                                  vertical: 1,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: (cmd.isBuiltIn
+                                          ? theme.colorScheme.primary
+                                          : theme.colorScheme.tertiary)
+                                      .withValues(alpha: 0.12),
+                                  borderRadius: BorderRadius.circular(5),
+                                ),
+                                child: Text(
+                                  cmd.isBuiltIn ? '命令' : '技能',
+                                  style: theme.textTheme.labelSmall?.copyWith(
+                                    fontSize: 10,
+                                    color: cmd.isBuiltIn
+                                        ? theme.colorScheme.primary
+                                        : theme.colorScheme.tertiary,
+                                  ),
+                                ),
+                              ),
+                            ],
                           ),
                           subtitle: cmd.description.isEmpty
                               ? null

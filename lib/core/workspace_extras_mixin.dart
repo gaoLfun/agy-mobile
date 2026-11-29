@@ -152,12 +152,16 @@ mixin _WorkspaceExtrasMixin on _AppControllerState {
     if (sid == null || !isConnected) return;
     final configId = _modelConfigOptionId ?? 'model';
     try {
-      await client.setConfigOption(
+      final res = await client.setConfigOption(
         sessionId: sid,
         configId: configId,
         value: modelId,
       );
       currentModelId = modelId;
+      // 同步解析服务端返回的最新 configOptions，自动匹配新模型专属思考档位
+      if (res['configOptions'] is List) {
+        _applyConfigOptionsList(res['configOptions'], targetSessionId: sid);
+      }
       _addLog('INFO', '已切换模型: $modelId');
       _notifySafe();
     } catch (e) {
@@ -187,12 +191,15 @@ mixin _WorkspaceExtrasMixin on _AppControllerState {
     if (sid == null || !isConnected) return;
     final configId = _thoughtConfigOptionId ?? 'thought_level';
     try {
-      await client.setConfigOption(
+      final res = await client.setConfigOption(
         sessionId: sid,
         configId: configId,
         value: levelId,
       );
       currentThoughtLevel = levelId;
+      if (res['configOptions'] is List) {
+        _applyConfigOptionsList(res['configOptions'], targetSessionId: sid);
+      }
       _addLog('INFO', '已切换思考深度: $levelId');
       _notifySafe();
     } catch (e) {

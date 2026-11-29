@@ -22,6 +22,16 @@ extension AcpBridgeRpcExtension on AcpClient {
     );
   }
 
+  /// 按需查询官方账号剩余配额（桥接端仅在用户触发时调用官方 CLI `/usage`，带冷却缓存）。
+  Future<AccountQuotaReport> fetchAccountQuota({bool force = false}) async {
+    final res = await sendRequest(
+      'bridge/quota',
+      {'force': force},
+      timeout: const Duration(seconds: 28),
+    );
+    return AccountQuotaReport.fromJson(res);
+  }
+
   Future<BridgeNotifyConfig> fetchBridgeNotifyConfig() async {
     final res = await sendRequest(
       'bridge/notify_config',
