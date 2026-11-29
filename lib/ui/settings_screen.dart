@@ -264,6 +264,24 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 ),
                 SwitchListTile(
                   contentPadding: EdgeInsets.zero,
+                  title: const Text('显示思考过程'),
+                  subtitle: const Text('在助手回复中展示可折叠的推理思考卡片'),
+                  value: prefs.showThinking,
+                  onChanged: (v) => unawaited(
+                    ctrl.updatePreferences(prefs.copyWith(showThinking: v)),
+                  ),
+                ),
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('显示工具调用'),
+                  subtitle: const Text('展示命令执行、文件读写与变更文件 Diff 卡片'),
+                  value: prefs.showToolCalls,
+                  onChanged: (v) => unawaited(
+                    ctrl.updatePreferences(prefs.copyWith(showToolCalls: v)),
+                  ),
+                ),
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
                   title: const Text('触觉震动反馈'),
                   subtitle: const Text('发送消息、审批操作及切换选项时提供轻触反馈'),
                   value: prefs.hapticEnabled,

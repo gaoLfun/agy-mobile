@@ -68,6 +68,8 @@ class MessageBubble extends StatelessWidget {
   final bool isActiveSearchMatch;
   final bool isBookmarked;
   final bool hapticEnabled;
+  final bool showThinking;
+  final bool showToolCalls;
   final VoidCallback? onToggleBookmark;
   final VoidCallback? onLongPressUser;
 
@@ -78,16 +80,20 @@ class MessageBubble extends StatelessWidget {
     this.isActiveSearchMatch = false,
     this.isBookmarked = false,
     this.hapticEnabled = false,
+    this.showThinking = true,
+    this.showToolCalls = true,
     this.onToggleBookmark,
     this.onLongPressUser,
   });
 
   @override
   Widget build(BuildContext context) {
+    final hasVisibleThinking = showThinking && message.thinking.trim().isNotEmpty;
+    final hasVisibleTools = showToolCalls && message.toolCalls.isNotEmpty;
     if (!message.isStreaming &&
         message.text.trim().isEmpty &&
-        message.thinking.trim().isEmpty &&
-        message.toolCalls.isEmpty &&
+        !hasVisibleThinking &&
+        !hasVisibleTools &&
         message.images.isEmpty) {
       return const SizedBox.shrink();
     }
@@ -128,6 +134,8 @@ class MessageBubble extends StatelessWidget {
       isActiveSearchMatch: isActiveSearchMatch,
       isBookmarked: isBookmarked,
       hapticEnabled: hapticEnabled,
+      showThinking: showThinking,
+      showToolCalls: showToolCalls,
       onToggleBookmark: onToggleBookmark,
     );
   }
@@ -226,6 +234,8 @@ class _AssistantBubble extends StatelessWidget {
   final bool isActiveSearchMatch;
   final bool isBookmarked;
   final bool hapticEnabled;
+  final bool showThinking;
+  final bool showToolCalls;
   final VoidCallback? onToggleBookmark;
 
   const _AssistantBubble({
@@ -234,6 +244,8 @@ class _AssistantBubble extends StatelessWidget {
     required this.isActiveSearchMatch,
     this.isBookmarked = false,
     this.hapticEnabled = false,
+    this.showThinking = true,
+    this.showToolCalls = true,
     this.onToggleBookmark,
   });
 
@@ -265,11 +277,11 @@ class _AssistantBubble extends StatelessWidget {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            if (message.thinking.trim().isNotEmpty) ...[
+            if (showThinking && message.thinking.trim().isNotEmpty) ...[
               ThinkingAccordion(thinking: message.thinking.trim()),
               const SizedBox(height: 8),
             ],
-            if (message.toolCalls.isNotEmpty) ...[
+            if (showToolCalls && message.toolCalls.isNotEmpty) ...[
               for (final tool in message.toolCalls) ...[
                 ToolCallTile(tool: tool),
                 const SizedBox(height: 6),

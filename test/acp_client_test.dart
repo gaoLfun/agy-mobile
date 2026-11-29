@@ -2480,5 +2480,181 @@ void main() {
       expect(loadCalls, 0);
       ctrl.dispose();
     });
+
+    test('切后台时发送中连接被 iOS 暂停不插假红字报错，回前台平滑恢复', () async {
+      var connSeq = 0;
+      final store = MemoryLocalStore(
+        config: const ServerConfig(host: '127.0.0.1:9999'),
+        clientId: 'client-v6-bg',
+        lastSessionId: 'sess-bg',
+        syncedUpdatedAt: {'sess-bg': 1000},
+        sessions: [
+          SessionSummary(
+            sessionId: 'sess-bg',
+            title: '后台锁屏测试',
+            cwd: '/root/workspace/agy-mobile',
+            updatedAt: DateTime.fromMillisecondsSinceEpoch(1000),
+          ),
+        ],
+        messages: {
+          'sess-bg': [
+            ChatMessage(
+              id: 'm-bg-0',
+              role: ChatRole.user,
+              text: '历史',
+              createdAt: DateTime(2026, 11, 29, 10, 0),
+            ),
+          ],
+        },
+      );
+
+      final ctrl = AppController(
+        store: store,
+        notifier: _FakeLocalNotifier(),
+        connector: (uri, {required headers}) async {
+          connSeq++;
+          final cur = connSeq;
+          late _FakeWebSocket ws;
+          ws = _FakeWebSocket(
+            onSend: (msg, sock) {
+              final id = msg['id'];
+              final method = msg['method'] as String?;
+              if (method == 'initialize') {
+                sock.emit({
+                  'jsonrpc': '2.0',
+                  'id': id,
+                  'result': {
+                    'agentInfo': {'name': 'agy', 'version': '1.5.0'},
+                    'agentCapabilities': {
+                      'sessionCapabilities': {'list': {}, 'resume': {}, 'load': {}},
+                    },
+                  },
+                });
+              } else if (method == 'session/list') {
+                sock.emit({
+                  'jsonrpc': '2.0',
+                  'id': id,
+                  'result': {
+                    'sessions': [
+                      {
+                        'sessionId': 'sess-bg',
+                        'title': '后台锁屏测试',
+                        'cwd': '/root/workspace/agy-mobile',
+                        'updatedAt': DateTime.fromMillisecondsSinceEpoch(
+                          cur == 1 ? 1000 : 2000,
+                        ).toIso8601String(),
+                        'runStatus': cur == 1 ? 'completed' : 'completed',
+                      },
+                    ],
+                  },
+                });
+              } else if (method == 'bridge/notify_config') {
+                sock.emit({
+                  'jsonrpc': '2.0',
+                  'id': id,
+                  'result': {
+                    'enabled': true,
+                    'minDurationSec': 15,
+                    'onlyWhenDisconnected': true,
+                  },
+                });
+              } else if (method == 'bridge/stats') {
+                sock.emit({
+                  'jsonrpc': '2.0',
+                  'id': id,
+                  'result': {
+                    'range': 'session',
+                    'totalTurns': 1,
+                    'inputTokens': 10,
+                    'cacheReadTokens': 0,
+                    'outputTokens': 10,
+                    'cacheHitRate': 0,
+                    'sessionCount': 1,
+                    'latestContextTokens': 10,
+                    'contextWindowLimit': 1000000,
+                    'byModel': <dynamic>[],
+                  },
+                });
+              } else if (method == 'session/resume') {
+                sock.emit({
+                  'jsonrpc': '2.0',
+                  'id': id,
+                  'result': {'sessionId': 'sess-bg'},
+                });
+              } else if (method == 'session/load') {
+                sock.emit({
+                  'jsonrpc': '2.0',
+                  'method': 'session/update',
+                  'params': {
+                    'sessionId': 'sess-bg',
+                    'update': {
+                      'sessionUpdate': 'agent_message_chunk',
+                      'content': {'type': 'text', 'text': '锁屏期间已完成回复'},
+                    },
+                  },
+                });
+                sock.emit({
+                  'jsonrpc': '2.0',
+                  'id': id,
+                  'result': {'sessionId': 'sess-bg'},
+                });
+              } else if (method == 'session/prompt') {
+                // 发送后切到后台并模拟 iOS 挂起断开连接
+                Future<void>.delayed(
+                  const Duration(milliseconds: 10),
+                  () => ws.close(),
+                );
+              }
+            },
+          );
+          if (cur == 2) {
+            Future<void>.microtask(() {
+              ws.emit({
+                'type': 'reconnect',
+                'clientId': 'client-v6-bg',
+                'runningSessionIds': <String>[],
+                'pendingPermissionSessionIds': <String>[],
+              });
+            });
+          }
+          return ws;
+        },
+      );
+
+      await ctrl.bootstrap();
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+
+      // 模拟发送后立即锁屏进后台
+      final sendFuture = ctrl.sendMessage('后台长任务');
+      await ctrl.handleLifecycleChanged(false);
+      await sendFuture;
+
+      // 后台期间不插入假“发送失败”系统气泡，且不发起无意义的后台重连
+      expect(connSeq, 1);
+      expect(
+        ctrl.activeMessages.where((m) => m.role == ChatRole.system),
+        isEmpty,
+      );
+
+      // 亮屏回前台：自动重连发现服务端已完成并双缓冲拉回完整回复
+      await ctrl.handleLifecycleChanged(true);
+      await Future<void>.delayed(const Duration(milliseconds: 40));
+      expect(connSeq, 2);
+      expect(ctrl.isSending, isFalse);
+      expect(ctrl.activeMessages.last.text, '锁屏期间已完成回复');
+
+      // 顺带验证 AppPreferences showThinking / showToolCalls 序列化
+      final p = AppPreferences.fromJson(
+        const AppPreferences(showThinking: false, showToolCalls: false)
+            .toJson(),
+      );
+      expect(p.showThinking, isFalse);
+      expect(p.showToolCalls, isFalse);
+      final legacy = AppPreferences.fromJson(const {'themeMode': 'dark'});
+      expect(legacy.showThinking, isTrue);
+      expect(legacy.showToolCalls, isTrue);
+
+      ctrl.dispose();
+    });
   });
 }

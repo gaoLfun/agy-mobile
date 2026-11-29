@@ -96,6 +96,7 @@ abstract class _AppControllerState extends ChangeNotifier {
   final Set<String> _expandedProjectCwds = {};
   bool _drawerExpandInitialized = false;
   DateTime? _lastDrawerRefreshAt;
+  bool _receivedBridgeStatusSnapshot = false;
   bool _inBackground = false;
   bool _disposed = false;
   bool _reconnectedDuringSend = false;
@@ -501,6 +502,7 @@ class AppController extends _AppControllerState
     _notifySafe();
 
     try {
+      _receivedBridgeStatusSnapshot = false;
       await client.connect(uri: uri, token: token, clientId: clientId);
       if (_disposed) return;
       initInfo = await client.initialize();
@@ -529,6 +531,15 @@ class AppController extends _AppControllerState
           _addLog('INFO', '会话 $sid 正在桥接端执行中，保持流式续接（已跳过重载）');
           _notifySafe();
         } else {
+          // 若桥接明确回报无运行中任务，说明后台期间本轮已结束，先复位本地发送态再决定是否拉新
+          if (_receivedBridgeStatusSnapshot &&
+              isSending &&
+              _sendingSessionId == sid) {
+            _finalizeMessageList(_messagesBySession[sid]);
+            isSending = false;
+            _sendingSessionId = null;
+            _notifySafe();
+          }
           final hasLocal = _messagesBySession[sid]?.isNotEmpty ?? false;
           final stale = !isSessionActiveOrRunning(sid) && _isSessionStale(sid);
           if (stale || !hasLocal) {
@@ -692,6 +703,12 @@ class AppController extends _AppControllerState
         } on AcpRpcException catch (e) {
           if (e.code != -1) {
             _appendSendError(list, e);
+            break;
+          }
+          // 应用处于后台/锁屏被 iOS 暂停网络时：不插假报错气泡、不在后台硬重连，等回前台自动无缝续接
+          if (_inBackground) {
+            stillRunningRemotely = true;
+            _addLog('INFO', '应用切后台连接暂停，服务端继续执行，回前台后自动续接');
             break;
           }
           final hasReply = _hasTurnReply(list, userMsg.id);
@@ -1004,6 +1021,7 @@ class AppController extends _AppControllerState
     Set<String> runningIds,
     Set<String> waitingApprovalIds,
   ) {
+    _receivedBridgeStatusSnapshot = true;
     remoteRunningSessionIds = Set.unmodifiable(runningIds);
     remoteWaitingApprovalSessionIds = Set.unmodifiable(waitingApprovalIds);
     final sid = activeSessionId;

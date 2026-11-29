@@ -480,6 +480,8 @@ class AppPreferences {
   final List<String> quickPrompts;
   final bool localNotificationsEnabled;
   final bool hapticEnabled;
+  final bool showThinking;
+  final bool showToolCalls;
 
   const AppPreferences({
     this.themeMode = 'system',
@@ -488,6 +490,8 @@ class AppPreferences {
     this.quickPrompts = defaultQuickPrompts,
     this.localNotificationsEnabled = true,
     this.hapticEnabled = true,
+    this.showThinking = true,
+    this.showToolCalls = true,
   });
 
   AppPreferences copyWith({
@@ -497,6 +501,8 @@ class AppPreferences {
     List<String>? quickPrompts,
     bool? localNotificationsEnabled,
     bool? hapticEnabled,
+    bool? showThinking,
+    bool? showToolCalls,
   }) {
     return AppPreferences(
       themeMode: themeMode ?? this.themeMode,
@@ -506,6 +512,8 @@ class AppPreferences {
       localNotificationsEnabled:
           localNotificationsEnabled ?? this.localNotificationsEnabled,
       hapticEnabled: hapticEnabled ?? this.hapticEnabled,
+      showThinking: showThinking ?? this.showThinking,
+      showToolCalls: showToolCalls ?? this.showToolCalls,
     );
   }
 
@@ -516,6 +524,8 @@ class AppPreferences {
         'quickPrompts': quickPrompts,
         'localNotificationsEnabled': localNotificationsEnabled,
         'hapticEnabled': hapticEnabled,
+        'showThinking': showThinking,
+        'showToolCalls': showToolCalls,
       };
 
   factory AppPreferences.fromJson(Map<String, dynamic> json) {
@@ -543,6 +553,10 @@ class AppPreferences {
             : true;
     final hapticEnabled =
         json['hapticEnabled'] is bool ? json['hapticEnabled'] as bool : true;
+    final showThinking =
+        json['showThinking'] is bool ? json['showThinking'] as bool : true;
+    final showToolCalls =
+        json['showToolCalls'] is bool ? json['showToolCalls'] as bool : true;
     return AppPreferences(
       themeMode: themeMode,
       textScale: textScale,
@@ -550,6 +564,8 @@ class AppPreferences {
       quickPrompts: List.unmodifiable(quickPrompts),
       localNotificationsEnabled: localNotificationsEnabled,
       hapticEnabled: hapticEnabled,
+      showThinking: showThinking,
+      showToolCalls: showToolCalls,
     );
   }
 }

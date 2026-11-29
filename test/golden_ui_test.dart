@@ -404,6 +404,34 @@ void main() {
     ctrl.dispose();
   });
 
+  testWidgets('v0.6.0 显示思考过程与显示工具调用开关即时隐藏/显示对应卡片', (tester) async {
+    await setViewport(tester, const Size(390, 844));
+    final ctrl = buildRichController();
+    await tester.pumpWidget(AgyMobileApp(controller: ctrl));
+    await tester.pumpAndSettle();
+
+    // 默认开启：思考过程、工具调用与变更文件卡片均可见
+    expect(find.textContaining('思考过程'), findsOneWidget);
+    expect(find.textContaining('检查端口监听'), findsOneWidget);
+    expect(find.text('变更文件 (2)'), findsOneWidget);
+
+    // 关闭「思考过程」
+    await ctrl.updatePreferences(ctrl.preferences.copyWith(showThinking: false));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('思考过程'), findsNothing);
+    expect(find.textContaining('检查端口监听'), findsOneWidget);
+
+    // 关闭「工具调用」
+    await ctrl.updatePreferences(ctrl.preferences.copyWith(showToolCalls: false));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('检查端口监听'), findsNothing);
+    expect(find.text('变更文件 (2)'), findsNothing);
+    // 正文回复仍清晰展示
+    expect(find.textContaining('已完成核查'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    ctrl.dispose();
+  });
+
   testWidgets('05_settings (iPhone 15 390x844 浅色设置页)', (tester) async {
     await setViewport(tester, const Size(390, 844));
     final ctrl = buildRichController(themeMode: 'light');

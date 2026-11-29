@@ -344,6 +344,10 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                                               ctrl.isMessageBookmarked(msg.id),
                                           hapticEnabled:
                                               ctrl.preferences.hapticEnabled,
+                                          showThinking:
+                                              ctrl.preferences.showThinking,
+                                          showToolCalls:
+                                              ctrl.preferences.showToolCalls,
                                           onToggleBookmark: () =>
                                               unawaited(ctrl.toggleBookmark(msg)),
                                           onLongPressUser: () =>
