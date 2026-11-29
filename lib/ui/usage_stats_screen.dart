@@ -19,8 +19,8 @@ class _UsageStatsScreenState extends State<UsageStatsScreen> {
   @override
   void initState() {
     super.initState();
-    if (widget.controller.usageStats == null &&
-        !widget.controller.isLoadingUsageStats &&
+    // 每次进入页先秒展旧缓存，同时后台静默刷新最新账本（不再停留在旧数据）
+    if (!widget.controller.isLoadingUsageStats &&
         widget.controller.isConnected) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) {

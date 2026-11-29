@@ -412,6 +412,13 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
               _dismissKeyboard();
               _scaffoldKey.currentState?.openDrawer();
             },
+            onTapTitle: ctrl.activeSession == null
+                ? null
+                : () => showSessionInfoSheet(
+                      context: context,
+                      session: ctrl.activeSession!,
+                      messageCount: messages.length,
+                    ),
             onSearch: () => setState(() {
               _isSearching = true;
               _activeMatchCursor = 0;
@@ -563,8 +570,16 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                                               message: msg,
                                               hapticEnabled:
                                                   ctrl.preferences.hapticEnabled,
-                                              onEditAndResend: (t) =>
-                                                  _fillInput(t, focus: true),
+                                              onEditAndResend: (t, imgs) {
+                                                if (imgs.isNotEmpty) {
+                                                  setState(() {
+                                                    _pendingImages
+                                                      ..clear()
+                                                      ..addAll(imgs);
+                                                  });
+                                                }
+                                                _fillInput(t, focus: true);
+                                              },
                                             ),
                                           ),
                                         );
@@ -576,11 +591,38 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                             Positioned(
                               right: 14,
                               bottom: 12,
-                              child: FloatingActionButton.small(
-                                heroTag: 'scroll_bottom',
-                                onPressed: () =>
-                                    _scrollToLatest(animate: true),
-                                child: const Icon(Icons.arrow_downward_rounded),
+                              child: Material(
+                                color: Theme.of(context).brightness ==
+                                        Brightness.dark
+                                    ? const Color(0xFF1E2430)
+                                    : Colors.white,
+                                elevation: 3,
+                                shadowColor:
+                                    Colors.black.withValues(alpha: 0.18),
+                                shape: CircleBorder(
+                                  side: BorderSide(
+                                    color: Theme.of(context)
+                                        .colorScheme
+                                        .outlineVariant
+                                        .withValues(alpha: 0.7),
+                                    width: 0.8,
+                                  ),
+                                ),
+                                child: InkWell(
+                                  customBorder: const CircleBorder(),
+                                  onTap: () => _scrollToLatest(animate: true),
+                                  child: SizedBox(
+                                    width: 38,
+                                    height: 38,
+                                    child: Icon(
+                                      Icons.arrow_downward_rounded,
+                                      size: 20,
+                                      color: Theme.of(context)
+                                          .colorScheme
+                                          .onSurface,
+                                    ),
+                                  ),
+                                ),
                               ),
                             ),
                         ],
@@ -621,7 +663,18 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                 onSelectSlashCommand: (cmd) =>
                     _fillInput('/${cmd.name} ', focus: true),
                 onSend: _send,
-                onCancel: ctrl.cancelCurrentTurn,
+                onCancel: () {
+                  if (ctrl.preferences.hapticEnabled) {
+                    HapticFeedback.mediumImpact();
+                  }
+                  unawaited(ctrl.cancelCurrentTurn());
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(
+                      content: Text('已请求停止当前生成'),
+                      duration: Duration(seconds: 2),
+                    ),
+                  );
+                },
                 onTapModel: () => showSelectOptionSheet(
                   context: context,
                   title: '选择模型',

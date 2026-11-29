@@ -91,6 +91,7 @@ abstract class _AppControllerState extends ChangeNotifier {
 
   final Set<String> _sendingSessionIds = {};
   final Set<String> _localPromptInFlight = {};
+  final Set<String> _cancelledSessions = {};
   final Set<String> _reconcileAfterTurnFinish = {};
   final Set<String> _turnNotifiedSessions = {};
   bool isLoadingHistory = false;
@@ -106,6 +107,8 @@ abstract class _AppControllerState extends ChangeNotifier {
   bool _reconnectedDuringSend = false;
   Future<void>? _connectInFlight;
   Timer? _reconnectTimer;
+  Timer? _streamNotifyTimer;
+  DateTime? _lastStreamNotifyAt;
   int _reconnectAttempts = 0;
   DateTime? _lastResumeAt;
   int _msgSeq = 0;
@@ -149,6 +152,36 @@ abstract class _AppControllerState extends ChangeNotifier {
     if (!_disposed) {
       notifyListeners();
     }
+  }
+
+  /// 首帧 0ms 立即渲染，高频流式增量按 40ms 窗口合并，降低长 Markdown 重绘开销。
+  void _scheduleStreamNotify() {
+    if (_disposed) return;
+    final now = DateTime.now();
+    final last = _lastStreamNotifyAt;
+    if (last == null ||
+        now.difference(last) >= const Duration(milliseconds: 40)) {
+      _streamNotifyTimer?.cancel();
+      _streamNotifyTimer = null;
+      _lastStreamNotifyAt = now;
+      _notifySafe();
+      return;
+    }
+    if (_streamNotifyTimer != null) return;
+    final wait = const Duration(milliseconds: 40) - now.difference(last);
+    _streamNotifyTimer = Timer(wait, () {
+      _streamNotifyTimer = null;
+      if (_disposed) return;
+      _lastStreamNotifyAt = DateTime.now();
+      _notifySafe();
+    });
+  }
+
+  void _flushStreamNotify() {
+    _streamNotifyTimer?.cancel();
+    _streamNotifyTimer = null;
+    _lastStreamNotifyAt = DateTime.now();
+    _notifySafe();
   }
 
   void _addLog(String level, String message) {
@@ -456,8 +489,11 @@ class AppController extends _AppControllerState
       return;
     }
 
+    _cancelledSessions.remove(sid);
     await _sendSingleTurn(sid, text, images: images);
-    await _drainSessionQueue(sid);
+    if (!_cancelledSessions.remove(sid)) {
+      await _drainSessionQueue(sid);
+    }
   }
 
   @override
@@ -594,7 +630,7 @@ class AppController extends _AppControllerState
         _messagesBySession[sid] ?? const [],
         serverId: _currentServerId,
       ));
-      _notifySafe();
+      _flushStreamNotify();
       if (turnSucceeded && !_disposed) {
         unawaited(_refreshActiveContextUsage(sid));
         unawaited(refreshSessions(allowAutoSync: false));
@@ -610,6 +646,8 @@ class AppController extends _AppControllerState
   Future<void> cancelCurrentTurn() async {
     final sid = activeSessionId;
     if (sid == null || !isConnected) return;
+    // 主动停止时暂停自动续发剩余排队消息，保留排队条交由用户决策
+    _cancelledSessions.add(sid);
     await client.cancelTurn(sid);
     _addLog('INFO', '已请求中断当前回复');
   }
@@ -668,6 +706,7 @@ class AppController extends _AppControllerState
   void dispose() {
     _disposed = true;
     _reconnectTimer?.cancel();
+    _streamNotifyTimer?.cancel();
     unawaited(client.disconnect(silent: true));
     super.dispose();
   }

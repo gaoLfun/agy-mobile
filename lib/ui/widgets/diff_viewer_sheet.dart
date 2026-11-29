@@ -1,5 +1,6 @@
 import 'dart:math' as math;
 
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/acp_models.dart';
@@ -95,7 +96,7 @@ class DiffViewerSheet extends StatelessWidget {
   }
 }
 
-enum _DiffLineKind { context, added, removed }
+enum _DiffLineKind { context, added, removed, folded }
 
 class _DiffLine {
   final _DiffLineKind kind;
@@ -149,15 +150,34 @@ class _FileDiffCard extends StatelessWidget {
                 ),
                 const SizedBox(width: 6),
                 Expanded(
-                  child: Text(
-                    diff.path.isEmpty ? '未命名文件' : diff.path,
-                    style: theme.textTheme.labelMedium?.copyWith(
-                      fontFamily: AgyTheme.monoFont,
-                      fontFamilyFallback: AgyTheme.fontFallback,
-                      fontWeight: FontWeight.w600,
+                  child: InkWell(
+                    borderRadius: BorderRadius.circular(6),
+                    onTap: diff.path.trim().isEmpty
+                        ? null
+                        : () {
+                            Clipboard.setData(
+                              ClipboardData(text: diff.path.trim()),
+                            );
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              SnackBar(
+                                content: Text('已复制路径：${diff.path.trim()}'),
+                                duration: const Duration(seconds: 1),
+                              ),
+                            );
+                          },
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 2),
+                      child: Text(
+                        diff.path.isEmpty ? '未命名文件' : diff.path,
+                        style: theme.textTheme.labelMedium?.copyWith(
+                          fontFamily: AgyTheme.monoFont,
+                          fontFamilyFallback: AgyTheme.fontFallback,
+                          fontWeight: FontWeight.w600,
+                        ),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
                     ),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
                   ),
                 ),
                 const SizedBox(width: 8),
@@ -267,6 +287,10 @@ class _DiffLineRow extends StatelessWidget {
         bg = null;
         fg = theme.colorScheme.onSurfaceVariant;
         prefix = '  ';
+      case _DiffLineKind.folded:
+        bg = theme.colorScheme.surfaceContainerHighest.withValues(alpha: 0.45);
+        fg = theme.colorScheme.onSurfaceVariant.withValues(alpha: 0.85);
+        prefix = '⋯ ';
     }
 
     return Container(
@@ -301,48 +325,118 @@ List<_DiffLine> _computeDiffLines(String? oldText, String? newText) {
     return [for (final l in oldLines) _DiffLine(_DiffLineKind.removed, l)];
   }
 
-  // 超大文本直接做线性前后缀裁剪 + 块对比，防止 LCS 矩阵过大。
-  if (oldLines.length * newLines.length > 40000) {
-    return [
-      for (final l in oldLines) _DiffLine(_DiffLineKind.removed, l),
-      for (final l in newLines) _DiffLine(_DiffLineKind.added, l),
-    ];
+  // 先做 O(N) 公共前后缀裁剪，让超大文件的局部修改也能精准跑 LCS，不再整篇全红全绿
+  var prefix = 0;
+  final minLen = math.min(oldLines.length, newLines.length);
+  while (prefix < minLen && oldLines[prefix] == newLines[prefix]) {
+    prefix++;
+  }
+  var suffix = 0;
+  while (suffix < (minLen - prefix) &&
+      oldLines[oldLines.length - 1 - suffix] ==
+          newLines[newLines.length - 1 - suffix]) {
+    suffix++;
   }
 
-  final m = oldLines.length;
-  final n = newLines.length;
-  final dp = List.generate(m + 1, (_) => List<int>.filled(n + 1, 0));
-  for (var i = m - 1; i >= 0; i--) {
-    for (var j = n - 1; j >= 0; j--) {
-      if (oldLines[i] == newLines[j]) {
-        dp[i][j] = dp[i + 1][j + 1] + 1;
-      } else {
-        dp[i][j] = math.max(dp[i + 1][j], dp[i][j + 1]);
+  final midOld = oldLines.sublist(prefix, oldLines.length - suffix);
+  final midNew = newLines.sublist(prefix, newLines.length - suffix);
+  final raw = <_DiffLine>[
+    for (var k = 0; k < prefix; k++) _DiffLine(_DiffLineKind.context, oldLines[k]),
+  ];
+
+  if (midOld.isEmpty) {
+    for (final l in midNew) {
+      raw.add(_DiffLine(_DiffLineKind.added, l));
+    }
+  } else if (midNew.isEmpty) {
+    for (final l in midOld) {
+      raw.add(_DiffLine(_DiffLineKind.removed, l));
+    }
+  } else if (midOld.length * midNew.length > 40000) {
+    for (final l in midOld) {
+      raw.add(_DiffLine(_DiffLineKind.removed, l));
+    }
+    for (final l in midNew) {
+      raw.add(_DiffLine(_DiffLineKind.added, l));
+    }
+  } else {
+    final m = midOld.length;
+    final n = midNew.length;
+    final dp = List.generate(m + 1, (_) => List<int>.filled(n + 1, 0));
+    for (var i = m - 1; i >= 0; i--) {
+      for (var j = n - 1; j >= 0; j--) {
+        if (midOld[i] == midNew[j]) {
+          dp[i][j] = dp[i + 1][j + 1] + 1;
+        } else {
+          dp[i][j] = math.max(dp[i + 1][j], dp[i][j + 1]);
+        }
       }
     }
-  }
 
-  final result = <_DiffLine>[];
-  var i = 0;
-  var j = 0;
-  while (i < m && j < n) {
-    if (oldLines[i] == newLines[j]) {
-      result.add(_DiffLine(_DiffLineKind.context, oldLines[i]));
-      i++;
-      j++;
-    } else if (dp[i + 1][j] >= dp[i][j + 1]) {
-      result.add(_DiffLine(_DiffLineKind.removed, oldLines[i]));
-      i++;
-    } else {
-      result.add(_DiffLine(_DiffLineKind.added, newLines[j]));
-      j++;
+    var i = 0;
+    var j = 0;
+    while (i < m && j < n) {
+      if (midOld[i] == midNew[j]) {
+        raw.add(_DiffLine(_DiffLineKind.context, midOld[i]));
+        i++;
+        j++;
+      } else if (dp[i + 1][j] >= dp[i][j + 1]) {
+        raw.add(_DiffLine(_DiffLineKind.removed, midOld[i]));
+        i++;
+      } else {
+        raw.add(_DiffLine(_DiffLineKind.added, midNew[j]));
+        j++;
+      }
+    }
+    while (i < m) {
+      raw.add(_DiffLine(_DiffLineKind.removed, midOld[i++]));
+    }
+    while (j < n) {
+      raw.add(_DiffLine(_DiffLineKind.added, midNew[j++]));
     }
   }
-  while (i < m) {
-    result.add(_DiffLine(_DiffLineKind.removed, oldLines[i++]));
+
+  for (var k = oldLines.length - suffix; k < oldLines.length; k++) {
+    raw.add(_DiffLine(_DiffLineKind.context, oldLines[k]));
   }
-  while (j < n) {
-    result.add(_DiffLine(_DiffLineKind.added, newLines[j++]));
+  return _collapseContextRuns(raw);
+}
+
+/// 超过 8 行连续未变更上下文时折叠中间行，只保留改动前后各 3 行，方便手机端快速审阅。
+List<_DiffLine> _collapseContextRuns(List<_DiffLine> lines) {
+  if (lines.length <= 24) return lines;
+  const keep = 3;
+  final out = <_DiffLine>[];
+  var i = 0;
+  while (i < lines.length) {
+    if (lines[i].kind != _DiffLineKind.context) {
+      out.add(lines[i++]);
+      continue;
+    }
+    var j = i;
+    while (j < lines.length && lines[j].kind == _DiffLineKind.context) {
+      j++;
+    }
+    final runLen = j - i;
+    final atStart = i == 0;
+    final atEnd = j == lines.length;
+    if (runLen <= (atStart || atEnd ? keep + 2 : keep * 2 + 2)) {
+      out.addAll(lines.sublist(i, j));
+    } else if (atStart) {
+      out.add(_DiffLine(_DiffLineKind.folded, '省略上方 ${runLen - keep} 行未变更代码'));
+      out.addAll(lines.sublist(j - keep, j));
+    } else if (atEnd) {
+      out.addAll(lines.sublist(i, i + keep));
+      out.add(_DiffLine(_DiffLineKind.folded, '省略下方 ${runLen - keep} 行未变更代码'));
+    } else {
+      out.addAll(lines.sublist(i, i + keep));
+      out.add(_DiffLine(
+        _DiffLineKind.folded,
+        '省略中间 ${runLen - keep * 2} 行未变更代码',
+      ));
+      out.addAll(lines.sublist(j - keep, j));
+    }
+    i = j;
   }
-  return result;
+  return out;
 }

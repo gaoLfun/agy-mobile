@@ -156,16 +156,21 @@ class _ToolCallTileState extends State<ToolCallTile> {
                   Padding(
                     padding: const EdgeInsets.only(right: 30, top: 2),
                     child: ConstrainedBox(
-                      constraints: const BoxConstraints(minHeight: 24),
-                      child: SizedBox(
-                        width: double.infinity,
-                        child: SelectableText(
-                          widget.tool.detail!,
-                          style: theme.textTheme.bodySmall?.copyWith(
-                            fontFamily: AgyTheme.monoFont,
-                            fontFamilyFallback: AgyTheme.fontFallback,
-                            fontSize: 12,
-                            color: theme.colorScheme.onSurfaceVariant,
+                      constraints: const BoxConstraints(
+                        minHeight: 24,
+                        maxHeight: 280,
+                      ),
+                      child: SingleChildScrollView(
+                        child: SizedBox(
+                          width: double.infinity,
+                          child: SelectableText(
+                            widget.tool.detail!,
+                            style: theme.textTheme.bodySmall?.copyWith(
+                              fontFamily: AgyTheme.monoFont,
+                              fontFamilyFallback: AgyTheme.fontFallback,
+                              fontSize: 12,
+                              color: theme.colorScheme.onSurfaceVariant,
+                            ),
                           ),
                         ),
                       ),

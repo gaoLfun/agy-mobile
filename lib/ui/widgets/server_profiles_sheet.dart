@@ -68,6 +68,7 @@ class ServerProfilesCard extends StatelessWidget {
                           existing: p,
                         ),
                       ),
+                      const SizedBox(width: 4),
                       IconButton(
                         tooltip: '删除档案',
                         visualDensity: VisualDensity.compact,
@@ -77,8 +78,11 @@ class ServerProfilesCard extends StatelessWidget {
                         ),
                         padding: EdgeInsets.zero,
                         icon: const Icon(Icons.delete_outline_rounded, size: 18),
-                        onPressed: () =>
-                            unawaited(controller.deleteServerProfile(p.id)),
+                        onPressed: () => _confirmDeleteProfile(
+                          context,
+                          controller,
+                          p,
+                        ),
                       ),
                     ],
                   ),
@@ -92,6 +96,41 @@ class ServerProfilesCard extends StatelessWidget {
         ],
       ),
     );
+  }
+}
+
+/// 删除服务器档案前二次确认，防止误触一键清空本地缓存与钥匙串凭据。
+Future<void> _confirmDeleteProfile(
+  BuildContext context,
+  AppController controller,
+  ServerProfile profile,
+) async {
+  final confirmed = await showDialog<bool>(
+    context: context,
+    builder: (ctx) => AlertDialog(
+      title: const Text('删除服务器档案'),
+      content: Text(
+        '确定删除「${profile.config.name}」（${profile.config.normalizedHost}）？\n'
+        '该服务器对应的钥匙串 Token 及本地历史缓存、收藏与草稿将被一并清除。',
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(ctx).pop(false),
+          child: const Text('取消'),
+        ),
+        FilledButton(
+          style: FilledButton.styleFrom(
+            backgroundColor: Theme.of(ctx).colorScheme.error,
+            foregroundColor: Theme.of(ctx).colorScheme.onError,
+          ),
+          onPressed: () => Navigator.of(ctx).pop(true),
+          child: const Text('删除'),
+        ),
+      ],
+    ),
+  );
+  if (confirmed == true) {
+    await controller.deleteServerProfile(profile.id);
   }
 }
 
@@ -316,7 +355,17 @@ class _ServerProfileEditorBodyState extends State<_ServerProfileEditorBody> {
     );
     if (!mounted) return;
     setState(() => _saving = false);
-    Navigator.of(context).pop();
+    if (widget.controller.isConnected) {
+      Navigator.of(context).pop();
+    } else {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            widget.controller.errorMessage ?? '已保存配置，但连接失败，请核对地址与 Token',
+          ),
+        ),
+      );
+    }
   }
 
   @override

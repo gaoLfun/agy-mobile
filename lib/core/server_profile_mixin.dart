@@ -42,6 +42,7 @@ mixin _ServerProfileMixin on _AppControllerState {
     _queuedPromptsBySession.clear();
     _sendingSessionIds.clear();
     _localPromptInFlight.clear();
+    _cancelledSessions.clear();
     _reconcileAfterTurnFinish.clear();
     _turnNotifiedSessions.clear();
     remoteRunningSessionIds = const {};
@@ -169,6 +170,7 @@ mixin _ServerProfileMixin on _AppControllerState {
     _queuedPromptsBySession.clear();
     _sendingSessionIds.clear();
     _localPromptInFlight.clear();
+    _cancelledSessions.clear();
     _reconcileAfterTurnFinish.clear();
     _turnNotifiedSessions.clear();
     remoteRunningSessionIds = const {};

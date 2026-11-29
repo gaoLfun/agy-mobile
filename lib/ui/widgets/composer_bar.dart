@@ -98,12 +98,22 @@ class ComposerBar extends StatelessWidget {
 
     return Container(
       decoration: BoxDecoration(
-        color: isDark ? const Color(0xFF161920) : Colors.white,
+        color: isDark ? const Color(0xFF141821) : Colors.white,
         border: Border(
           top: BorderSide(
-            color: theme.colorScheme.outlineVariant.withValues(alpha: 0.45),
+            color: theme.colorScheme.outlineVariant.withValues(alpha: 0.65),
+            width: 0.6,
           ),
         ),
+        boxShadow: isDark
+            ? null
+            : [
+                BoxShadow(
+                  color: Colors.black.withValues(alpha: 0.04),
+                  blurRadius: 12,
+                  offset: const Offset(0, -2),
+                ),
+              ],
       ),
       child: SafeArea(
         top: false,

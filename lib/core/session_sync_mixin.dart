@@ -504,7 +504,11 @@ mixin _SessionSyncMixin on _AppControllerState {
     }
 
     if (!isStaging && sid == activeSessionId) {
-      _notifySafe();
+      if (kind == 'agent_message_chunk' || kind == 'agent_thought_chunk') {
+        _scheduleStreamNotify();
+      } else {
+        _flushStreamNotify();
+      }
     }
   }
 
@@ -619,17 +623,19 @@ mixin _SessionSyncMixin on _AppControllerState {
       _turnNotifiedSessions.add(sid);
     }
     final shouldReconcile = _reconcileAfterTurnFinish.remove(sid);
+    final wasCancelled =
+        _cancelledSessions.remove(sid) || status == 'interrupted';
     if (!_disposed && isConnected) {
       if (shouldReconcile) {
         _addLog('INFO', '会话 $sid 已安全结束，静默双缓冲补全历史');
         unawaited(reloadSessionHistory(sid, true));
       }
       unawaited(refreshSessions(allowAutoSync: false));
-      if (_queuedPromptsBySession[sid]?.isNotEmpty ?? false) {
+      if (!wasCancelled && (_queuedPromptsBySession[sid]?.isNotEmpty ?? false)) {
         unawaited(_drainSessionQueue(sid));
       }
     }
-    _notifySafe();
+    _flushStreamNotify();
   }
 
   void _handleDisconnected(String reason) {

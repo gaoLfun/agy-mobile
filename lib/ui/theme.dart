@@ -15,19 +15,35 @@ class AgyTheme {
   static List<String>? get fontFallback => testFontFallback;
 
   static ThemeData light() {
-    final scheme = ColorScheme.fromSeed(
+    final base = ColorScheme.fromSeed(
       seedColor: seed,
       brightness: Brightness.light,
+    );
+    // 精调品牌主色与琥珀警示色，消除 Material 3 默认偏灰紫/偏粉倾向
+    final scheme = base.copyWith(
+      primary: const Color(0xFF2563EB),
+      onPrimary: Colors.white,
+      primaryContainer: const Color(0xFFDBEAFE),
+      onPrimaryContainer: const Color(0xFF1E3A8A),
+      tertiary: const Color(0xFFD97706),
+      onTertiary: Colors.white,
+      tertiaryContainer: const Color(0xFFFEF3C7),
+      onTertiaryContainer: const Color(0xFF92400E),
+      surface: Colors.white,
+      surfaceContainerLow: const Color(0xFFF8FAFC),
+      surfaceContainerHighest: const Color(0xFFEEF2F6),
+      outlineVariant: const Color(0xFFE2E8F0),
     );
     return ThemeData(
       useMaterial3: true,
       colorScheme: scheme,
       fontFamily: testFontFamily,
       fontFamilyFallback: testFontFallback,
-      scaffoldBackgroundColor: const Color(0xFFF6F7F9),
+      scaffoldBackgroundColor: const Color(0xFFF5F6FA),
       appBarTheme: AppBarTheme(
         backgroundColor: Colors.white,
         foregroundColor: scheme.onSurface,
+        surfaceTintColor: Colors.transparent,
         elevation: 0,
         scrolledUnderElevation: 0.5,
         centerTitle: false,
@@ -40,24 +56,41 @@ class AgyTheme {
         backgroundColor: Colors.white,
         surfaceTintColor: Colors.transparent,
         shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+          borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
         ),
       ),
       cardTheme: CardThemeData(
         elevation: 0,
         color: Colors.white,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(16),
+          side: BorderSide(color: scheme.outlineVariant.withValues(alpha: 0.7)),
+        ),
       ),
       dividerTheme: DividerThemeData(
-        color: scheme.outlineVariant.withValues(alpha: 0.5),
+        color: scheme.outlineVariant.withValues(alpha: 0.7),
         thickness: 0.5,
       ),
       inputDecorationTheme: InputDecorationTheme(
         filled: true,
-        fillColor: const Color(0xFFF0F2F5),
+        fillColor: const Color(0xFFF1F5F9),
         border: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(14),
+          borderRadius: BorderRadius.circular(18),
           borderSide: BorderSide.none,
+        ),
+        enabledBorder: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(18),
+          borderSide: BorderSide(
+            color: scheme.outlineVariant.withValues(alpha: 0.55),
+            width: 0.6,
+          ),
+        ),
+        focusedBorder: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(18),
+          borderSide: BorderSide(
+            color: scheme.primary.withValues(alpha: 0.65),
+            width: 1.2,
+          ),
         ),
         contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
       ),
@@ -65,49 +98,81 @@ class AgyTheme {
   }
 
   static ThemeData dark() {
-    final scheme = ColorScheme.fromSeed(
-      seedColor: const Color(0xFF60A5FA),
+    final base = ColorScheme.fromSeed(
+      seedColor: const Color(0xFF3B82F6),
       brightness: Brightness.dark,
+    );
+    final scheme = base.copyWith(
+      primary: const Color(0xFF3B82F6),
+      onPrimary: Colors.white,
+      primaryContainer: const Color(0xFF1E3A5F),
+      onPrimaryContainer: const Color(0xFFBFDBFE),
+      tertiary: const Color(0xFFF59E0B),
+      onTertiary: const Color(0xFF1F1600),
+      tertiaryContainer: const Color(0xFF3A280A),
+      onTertiaryContainer: const Color(0xFFFDE68A),
+      surface: const Color(0xFF141821),
+      surfaceContainerLow: const Color(0xFF181D28),
+      surfaceContainerHighest: const Color(0xFF232936),
+      outlineVariant: const Color(0xFF2B3242),
     );
     return ThemeData(
       useMaterial3: true,
       colorScheme: scheme,
       fontFamily: testFontFamily,
       fontFamilyFallback: testFontFallback,
-      scaffoldBackgroundColor: const Color(0xFF0F1115),
+      scaffoldBackgroundColor: const Color(0xFF0B0E14),
       appBarTheme: AppBarTheme(
-        backgroundColor: const Color(0xFF161920),
+        backgroundColor: const Color(0xFF141821),
         foregroundColor: scheme.onSurface,
+        surfaceTintColor: Colors.transparent,
         elevation: 0,
         scrolledUnderElevation: 0.5,
         centerTitle: false,
       ),
       drawerTheme: const DrawerThemeData(
-        backgroundColor: Color(0xFF161920),
+        backgroundColor: Color(0xFF141821),
         surfaceTintColor: Colors.transparent,
       ),
       bottomSheetTheme: const BottomSheetThemeData(
-        backgroundColor: Color(0xFF161920),
+        backgroundColor: Color(0xFF141821),
         surfaceTintColor: Colors.transparent,
         shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+          borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
         ),
       ),
       cardTheme: CardThemeData(
         elevation: 0,
-        color: const Color(0xFF161920),
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+        color: const Color(0xFF141821),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(16),
+          side: BorderSide(color: scheme.outlineVariant.withValues(alpha: 0.65)),
+        ),
       ),
       dividerTheme: DividerThemeData(
-        color: scheme.outlineVariant.withValues(alpha: 0.45),
+        color: scheme.outlineVariant.withValues(alpha: 0.65),
         thickness: 0.5,
       ),
       inputDecorationTheme: InputDecorationTheme(
         filled: true,
-        fillColor: const Color(0xFF1E222B),
+        fillColor: const Color(0xFF1B202C),
         border: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(14),
+          borderRadius: BorderRadius.circular(18),
           borderSide: BorderSide.none,
+        ),
+        enabledBorder: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(18),
+          borderSide: BorderSide(
+            color: scheme.outlineVariant.withValues(alpha: 0.6),
+            width: 0.6,
+          ),
+        ),
+        focusedBorder: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(18),
+          borderSide: BorderSide(
+            color: scheme.primary.withValues(alpha: 0.75),
+            width: 1.2,
+          ),
         ),
         contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
       ),

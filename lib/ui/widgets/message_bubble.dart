@@ -61,14 +61,17 @@ void showFullscreenImagePreview(
   );
 }
 
-/// 长按用户气泡弹出原生快捷操作弹窗：「编辑并重发」「复制原文」。
+/// 长按用户气泡弹出原生快捷操作弹窗：「编辑并重发」（完整带回图文附件）与「复制原文」。
 void showUserMessageActionsSheet({
   required BuildContext context,
   required ChatMessage message,
   required bool hapticEnabled,
-  required ValueChanged<String> onEditAndResend,
+  required void Function(String text, List<ChatImageAttachment> images)
+      onEditAndResend,
 }) {
-  if (message.text.trim().isEmpty) return;
+  final hasText = message.text.trim().isNotEmpty;
+  final hasImages = message.images.isNotEmpty;
+  if (!hasText && !hasImages) return;
   if (hapticEnabled) {
     HapticFeedback.mediumImpact();
   }
@@ -81,32 +84,39 @@ void showUserMessageActionsSheet({
         children: [
           ListTile(
             leading: const Icon(Icons.edit_outlined),
-            title: const Text('编辑并重发'),
+            title: Text(hasText ? '编辑并重发' : '重新附加图片编辑'),
+            subtitle: hasImages
+                ? Text('将一并带回 ${message.images.length} 张原图附件')
+                : null,
             onTap: () {
               if (hapticEnabled) {
                 HapticFeedback.selectionClick();
               }
               Navigator.of(ctx).pop();
-              onEditAndResend(message.text);
-            },
-          ),
-          ListTile(
-            leading: const Icon(Icons.copy_rounded),
-            title: const Text('复制原文'),
-            onTap: () {
-              if (hapticEnabled) {
-                HapticFeedback.selectionClick();
-              }
-              Clipboard.setData(ClipboardData(text: message.text));
-              Navigator.of(ctx).pop();
-              ScaffoldMessenger.of(context).showSnackBar(
-                const SnackBar(
-                  content: Text('已复制原文'),
-                  duration: Duration(seconds: 1),
-                ),
+              onEditAndResend(
+                message.text,
+                List<ChatImageAttachment>.from(message.images),
               );
             },
           ),
+          if (hasText)
+            ListTile(
+              leading: const Icon(Icons.copy_rounded),
+              title: const Text('复制原文'),
+              onTap: () {
+                if (hapticEnabled) {
+                  HapticFeedback.selectionClick();
+                }
+                Clipboard.setData(ClipboardData(text: message.text));
+                Navigator.of(ctx).pop();
+                ScaffoldMessenger.of(context).showSnackBar(
+                  const SnackBar(
+                    content: Text('已复制原文'),
+                    duration: Duration(seconds: 1),
+                  ),
+                );
+              },
+            ),
         ],
       ),
     ),
@@ -231,11 +241,18 @@ class _UserBubble extends StatelessWidget {
             decoration: BoxDecoration(
               color: theme.colorScheme.primary,
               border: highlightBorder,
+              boxShadow: [
+                BoxShadow(
+                  color: theme.colorScheme.primary.withValues(alpha: 0.16),
+                  blurRadius: 8,
+                  offset: const Offset(0, 2),
+                ),
+              ],
               borderRadius: const BorderRadius.only(
-                topLeft: Radius.circular(16),
-                topRight: Radius.circular(16),
-                bottomLeft: Radius.circular(16),
-                bottomRight: Radius.circular(4),
+                topLeft: Radius.circular(18),
+                topRight: Radius.circular(18),
+                bottomLeft: Radius.circular(18),
+                bottomRight: Radius.circular(5),
               ),
             ),
             child: Column(
@@ -336,7 +353,7 @@ class _AssistantBubble extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
-    final cardBg = isDark ? const Color(0xFF171A21) : Colors.white;
+    final cardBg = isDark ? const Color(0xFF141821) : Colors.white;
     final fileDiffs = <FileDiffItem>[
       for (final tool in message.toolCalls) ...tool.fileDiffs,
     ];
@@ -344,18 +361,27 @@ class _AssistantBubble extends StatelessWidget {
         ? theme.colorScheme.primary
         : (isSearchMatch
             ? theme.colorScheme.primary.withValues(alpha: 0.55)
-            : theme.colorScheme.outlineVariant.withValues(alpha: 0.45));
-    final borderWidth = isActiveSearchMatch ? 2.0 : (isSearchMatch ? 1.5 : 1.0);
+            : theme.colorScheme.outlineVariant.withValues(alpha: 0.65));
+    final borderWidth = isActiveSearchMatch ? 2.0 : (isSearchMatch ? 1.5 : 0.7);
 
     return Padding(
       padding: const EdgeInsets.fromLTRB(12, 6, 12, 6),
       child: Container(
         width: double.infinity,
-        padding: const EdgeInsets.all(14),
+        padding: const EdgeInsets.fromLTRB(14, 14, 14, 10),
         decoration: BoxDecoration(
           color: cardBg,
-          borderRadius: BorderRadius.circular(16),
+          borderRadius: BorderRadius.circular(18),
           border: Border.all(color: borderColor, width: borderWidth),
+          boxShadow: isDark
+              ? null
+              : [
+                  BoxShadow(
+                    color: Colors.black.withValues(alpha: 0.03),
+                    blurRadius: 10,
+                    offset: const Offset(0, 2),
+                  ),
+                ],
         ),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -415,7 +441,12 @@ class _AssistantBubble extends StatelessWidget {
               ),
             if (!message.isStreaming &&
                 (message.text.trim().isNotEmpty || onRetry != null)) ...[
-              const SizedBox(height: 8),
+              const SizedBox(height: 10),
+              Divider(
+                height: 1,
+                color: theme.colorScheme.outlineVariant.withValues(alpha: 0.45),
+              ),
+              const SizedBox(height: 6),
               Align(
                 alignment: Alignment.centerRight,
                 child: Row(

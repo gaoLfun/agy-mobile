@@ -282,11 +282,29 @@ class _QuickPromptsSheetBodyState extends State<_QuickPromptsSheetBody> {
     ));
   }
 
-  void _restoreDefaults() {
+  Future<void> _restoreDefaults() async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('恢复默认常用语'),
+        content: const Text('将用系统内置常用语替换当前列表，确定继续？'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('恢复默认'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
     final prefs = widget.controller.preferences;
-    unawaited(widget.controller.updatePreferences(
+    await widget.controller.updatePreferences(
       prefs.copyWith(quickPrompts: AppPreferences.defaultQuickPrompts),
-    ));
+    );
   }
 
   @override

@@ -250,6 +250,13 @@ mixin _WorkspaceExtrasMixin on _AppControllerState {
     await store.deleteBookmark(bookmarkId, serverId: _currentServerId);
   }
 
+  Future<void> restoreBookmark(BookmarkedMessage item) async {
+    if (isMessageBookmarked(item.id)) return;
+    bookmarks = List.unmodifiable([item, ...bookmarks]);
+    _notifySafe();
+    await store.saveBookmark(item, serverId: _currentServerId);
+  }
+
   @override
   Future<void> refreshBridgeNotifyConfig() async {
     if (!isConnected) return;

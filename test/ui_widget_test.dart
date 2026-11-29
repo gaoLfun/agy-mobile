@@ -8,6 +8,7 @@ import 'package:agy_mobile/ui/theme.dart';
 import 'package:agy_mobile/ui/usage_stats_screen.dart';
 import 'package:agy_mobile/ui/widgets/chat_search_bar.dart';
 import 'package:agy_mobile/ui/widgets/composer_bar.dart';
+import 'package:agy_mobile/ui/widgets/diff_viewer_sheet.dart';
 import 'package:agy_mobile/ui/widgets/expanded_composer_sheet.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -849,6 +850,126 @@ void main() {
 
     expect(ctrl.activeSessionId, 's1');
     expect(find.text('被收藏的目标关键结论BM_TARGET_3'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    ctrl.dispose();
+  });
+
+  testWidgets('v0.8.4 删服二次确认、删收藏可撤销、大文件 Diff 裁剪、点击顶栏看完整目录与长按带回原图',
+      (tester) async {
+    await setTestViewport(tester, const Size(390, 844));
+    const tinyPngBase64 =
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=';
+
+    // 1) 大文件 Diff（>220 行仅改中间 1 行）：精准前后缀裁剪与折叠，不再整篇全红全绿
+    final baseLines = List.generate(230, (i) => 'line_$i = original_value_$i;');
+    final newLines = List<String>.from(baseLines)
+      ..[115] = 'line_115 = UPDATED_TARGET_LINE;';
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AgyTheme.light(),
+        home: Scaffold(
+          body: DiffViewerSheet(
+            diffs: [
+              FileDiffItem(
+                path: 'lib/core/huge_file.dart',
+                oldText: baseLines.join('\n'),
+                newText: newLines.join('\n'),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('+1'), findsOneWidget);
+    expect(find.text('-1'), findsOneWidget);
+    expect(find.textContaining('省略上方'), findsOneWidget);
+    expect(find.textContaining('UPDATED_TARGET_LINE'), findsOneWidget);
+
+    // 2) 设置页删除服务器档案必须先弹二次确认框（点取消不删除）
+    final ctrl = buildRichController(
+      bookmarks: [
+        BookmarkedMessage(
+          id: 'bm-undo',
+          sessionId: 's1',
+          sessionTitle: '收藏撤销测试',
+          text: '关键部署结论 UNDO_CHECK',
+          savedAt: DateTime(2026, 11, 29, 14, 0),
+        ),
+      ],
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AgyTheme.light(),
+        home: SettingsScreen(controller: ctrl),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.drag(find.byType(ListView), const Offset(0, -600));
+    await tester.pumpAndSettle();
+    final delProfileBtn = find.byTooltip('删除档案');
+    if (delProfileBtn.evaluate().isNotEmpty) {
+      await tester.tap(delProfileBtn.first);
+      await tester.pumpAndSettle();
+      expect(find.text('删除服务器档案'), findsOneWidget);
+      await tester.tap(find.text('取消'));
+      await tester.pumpAndSettle();
+      expect(ctrl.serverProfiles, isNotEmpty);
+    }
+
+    // 3) 收藏夹删除提供「撤销」按钮，点击后恢复原收藏
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AgyTheme.light(),
+        home: BookmarksScreen(controller: ctrl),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('删除收藏'));
+    await tester.pumpAndSettle();
+    expect(ctrl.bookmarks, isEmpty);
+    expect(find.text('撤销'), findsOneWidget);
+    await tester.tap(find.text('撤销'));
+    await tester.pumpAndSettle();
+    expect(ctrl.bookmarks.length, 1);
+    expect(ctrl.bookmarks.single.id, 'bm-undo');
+
+    // 4) 聊天顶栏点击查看完整路径 + 长按图文用户气泡带回原图
+    ctrl.seedForTest(
+      messagesBySession: {
+        's1': [
+          ChatMessage(
+            id: 'u-img',
+            role: ChatRole.user,
+            text: '看下这张截图',
+            images: const [
+              ChatImageAttachment(
+                mimeType: 'image/png',
+                base64Data: tinyPngBase64,
+                name: 'cap.png',
+              ),
+            ],
+            createdAt: DateTime(2026, 11, 29, 14, 1),
+          ),
+        ],
+      },
+    );
+    await tester.pumpWidget(AgyMobileApp(controller: ctrl));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text(ctrl.activeSession!.title));
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('复制工作目录'), findsOneWidget);
+    Navigator.of(tester.element(find.byTooltip('复制工作目录'))).pop();
+    await tester.pumpAndSettle();
+
+    await tester.longPress(find.text('看下这张截图'));
+    await tester.pumpAndSettle();
+    expect(find.text('将一并带回 1 张原图附件'), findsOneWidget);
+    await tester.tap(find.text('编辑并重发'));
+    await tester.pumpAndSettle();
+    // 原图已带回待发区（出现删除小圆叉图标）
+    expect(find.byIcon(Icons.close), findsOneWidget);
     expect(tester.takeException(), isNull);
     ctrl.dispose();
   });

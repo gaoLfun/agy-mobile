@@ -189,7 +189,22 @@ class _BookmarksScreenState extends State<BookmarksScreen> {
                                 if (ctrl.preferences.hapticEnabled) {
                                   HapticFeedback.lightImpact();
                                 }
-                                unawaited(ctrl.removeBookmark(bm.id));
+                                final removed = bm;
+                                unawaited(ctrl.removeBookmark(removed.id));
+                                final messenger = ScaffoldMessenger.of(context);
+                                messenger.hideCurrentSnackBar();
+                                messenger.showSnackBar(
+                                  SnackBar(
+                                    content: const Text('已删除收藏'),
+                                    duration: const Duration(seconds: 3),
+                                    action: SnackBarAction(
+                                      label: '撤销',
+                                      onPressed: () => unawaited(
+                                        ctrl.restoreBookmark(removed),
+                                      ),
+                                    ),
+                                  ),
+                                );
                               },
                             );
                           },

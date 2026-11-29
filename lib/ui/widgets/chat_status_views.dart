@@ -405,6 +405,91 @@ class ChatMoreMenuButton extends StatelessWidget {
   }
 }
 
+/// 点击聊天顶栏标题弹出的会话信息卡片：展示完整标题、完整工作目录（可复制）与消息条数。
+void showSessionInfoSheet({
+  required BuildContext context,
+  required SessionSummary session,
+  required int messageCount,
+}) {
+  showModalBottomSheet<void>(
+    context: context,
+    showDragHandle: true,
+    builder: (ctx) {
+      final theme = Theme.of(ctx);
+      return SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                session.title,
+                style: theme.textTheme.titleMedium?.copyWith(
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+              const SizedBox(height: 10),
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                decoration: BoxDecoration(
+                  color: theme.colorScheme.surfaceContainerLow,
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(
+                    color: theme.colorScheme.outlineVariant.withValues(alpha: 0.7),
+                  ),
+                ),
+                child: Row(
+                  children: [
+                    Icon(
+                      Icons.folder_outlined,
+                      size: 16,
+                      color: theme.colorScheme.primary,
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: SelectableText(
+                        session.cwd.isEmpty ? '/root' : session.cwd,
+                        style: theme.textTheme.bodySmall,
+                      ),
+                    ),
+                    IconButton(
+                      tooltip: '复制工作目录',
+                      visualDensity: VisualDensity.compact,
+                      icon: const Icon(Icons.copy_rounded, size: 17),
+                      onPressed: () {
+                        final dir = session.cwd.isEmpty ? '/root' : session.cwd;
+                        Clipboard.setData(ClipboardData(text: dir));
+                        Navigator.of(ctx).pop();
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          SnackBar(
+                            content: Text('已复制目录：$dir'),
+                            duration: const Duration(seconds: 2),
+                          ),
+                        );
+                      },
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 10),
+              Text(
+                '本地已载入 $messageCount 条消息 · 会话 ID：${session.sessionId}',
+                style: theme.textTheme.labelSmall?.copyWith(
+                  color: theme.colorScheme.onSurfaceVariant,
+                ),
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+              ),
+            ],
+          ),
+        ),
+      );
+    },
+  );
+}
+
 /// 聊天页顶栏（严格保持左抽屉 + 标题状态 + 更多菜单 3 元素；更多菜单仅保留当前会话专属操作，不与左抽屉重复）。
 class ChatAppBar extends StatelessWidget implements PreferredSizeWidget {
   final SessionSummary? activeSession;
@@ -414,6 +499,7 @@ class ChatAppBar extends StatelessWidget implements PreferredSizeWidget {
   final bool hasMessages;
   final bool isPinned;
   final VoidCallback onOpenDrawer;
+  final VoidCallback? onTapTitle;
   final VoidCallback onSearch;
   final VoidCallback onTogglePin;
   final VoidCallback onExportMarkdown;
@@ -428,6 +514,7 @@ class ChatAppBar extends StatelessWidget implements PreferredSizeWidget {
     required this.hasMessages,
     required this.isPinned,
     required this.onOpenDrawer,
+    this.onTapTitle,
     required this.onSearch,
     required this.onTogglePin,
     required this.onExportMarkdown,
@@ -435,7 +522,7 @@ class ChatAppBar extends StatelessWidget implements PreferredSizeWidget {
   });
 
   @override
-  Size get preferredSize => const Size.fromHeight(kToolbarHeight);
+  Size get preferredSize => const Size.fromHeight(kToolbarHeight + 0.5);
 
   @override
   Widget build(BuildContext context) {
@@ -447,35 +534,50 @@ class ChatAppBar extends StatelessWidget implements PreferredSizeWidget {
         onPressed: onOpenDrawer,
       ),
       titleSpacing: 0,
-      title: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
+      title: InkWell(
+        borderRadius: BorderRadius.circular(10),
+        onTap: activeSession != null ? onTapTitle : null,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 4, horizontal: 2),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Flexible(
-                child: Text(
-                  activeSession?.title ?? 'Agy 助手',
-                  style: theme.textTheme.titleMedium?.copyWith(
-                    fontWeight: FontWeight.w600,
+              Row(
+                children: [
+                  Flexible(
+                    child: Text(
+                      activeSession?.title ?? 'Agy 助手',
+                      style: theme.textTheme.titleMedium?.copyWith(
+                        fontWeight: FontWeight.w600,
+                      ),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                  MiniConnectionDot(phase: phase),
+                ],
+              ),
+              if (activeSession != null)
+                Text(
+                  activeSession!.cwd,
+                  style: theme.textTheme.labelSmall?.copyWith(
+                    color: theme.colorScheme.onSurfaceVariant,
                   ),
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                 ),
-              ),
-              const SizedBox(width: 6),
-              MiniConnectionDot(phase: phase),
             ],
           ),
-          if (activeSession != null)
-            Text(
-              activeSession!.cwd,
-              style: theme.textTheme.labelSmall?.copyWith(
-                color: theme.colorScheme.onSurfaceVariant,
-              ),
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-            ),
-        ],
+        ),
+      ),
+      bottom: PreferredSize(
+        preferredSize: const Size.fromHeight(0.5),
+        child: Divider(
+          height: 0.5,
+          thickness: 0.5,
+          color: theme.colorScheme.outlineVariant.withValues(alpha: 0.65),
+        ),
       ),
       actions: [
         ChatMoreMenuButton(

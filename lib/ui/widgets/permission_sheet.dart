@@ -39,15 +39,28 @@ class PermissionBanner extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
     return Container(
       margin: const EdgeInsets.fromLTRB(12, 6, 12, 6),
       padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
-        color: theme.colorScheme.tertiaryContainer.withValues(alpha: 0.7),
-        borderRadius: BorderRadius.circular(14),
+        color: isDark
+            ? theme.colorScheme.tertiaryContainer.withValues(alpha: 0.72)
+            : theme.colorScheme.tertiaryContainer.withValues(alpha: 0.55),
+        borderRadius: BorderRadius.circular(16),
         border: Border.all(
-          color: theme.colorScheme.tertiary.withValues(alpha: 0.6),
+          color: theme.colorScheme.tertiary.withValues(alpha: 0.45),
+          width: 0.9,
         ),
+        boxShadow: isDark
+            ? null
+            : [
+                BoxShadow(
+                  color: theme.colorScheme.tertiary.withValues(alpha: 0.08),
+                  blurRadius: 10,
+                  offset: const Offset(0, 2),
+                ),
+              ],
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -160,8 +173,24 @@ class PermissionBanner extends StatelessWidget {
             spacing: 8,
             runSpacing: 8,
             children: request.options.map((opt) {
+              final isAllowOnce = opt.kind == 'allow_once';
               final isAllow = opt.kind.startsWith('allow');
               final label = _localizeOptionName(opt);
+              if (isAllowOnce) {
+                return FilledButton(
+                  onPressed: () {
+                    if (hapticEnabled) {
+                      HapticFeedback.lightImpact();
+                    }
+                    onAnswer(opt.optionId);
+                  },
+                  style: FilledButton.styleFrom(
+                    minimumSize: const Size(84, 38),
+                    padding: const EdgeInsets.symmetric(horizontal: 14),
+                  ),
+                  child: Text(label),
+                );
+              }
               return isAllow
                   ? FilledButton.tonal(
                       onPressed: () {

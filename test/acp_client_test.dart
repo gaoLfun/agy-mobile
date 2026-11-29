@@ -3910,4 +3910,171 @@ void main() {
       ctrl.dispose();
     });
   });
+
+  group('v0.8.4 停止防误续发与流式节流回归', () {
+    test('cancelCurrentTurn 主动停止后不自动续发排队消息，保留排队条供用户处置', () async {
+      final promptTexts = <String>[];
+      final turnGate = Completer<void>();
+      final store = MemoryLocalStore(
+        config: const ServerConfig(host: '127.0.0.1:8795'),
+        lastSessionId: 's-stop',
+        sessions: [
+          SessionSummary(
+            sessionId: 's-stop',
+            title: '停止队列保护会话',
+            cwd: '/root',
+            updatedAt: DateTime(2026, 11, 29),
+          ),
+        ],
+      );
+
+      final ctrl = AppController(
+        store: store,
+        notifier: _FakeLocalNotifier(),
+        connector: (uri, {required headers}) async {
+          return _FakeWebSocket(
+            onSend: (msg, sock) async {
+              final id = msg['id'];
+              final method = msg['method'] as String?;
+              if (method == 'initialize') {
+                sock.emit({
+                  'jsonrpc': '2.0',
+                  'id': id,
+                  'result': {
+                    'agentInfo': {'name': 'Agy', 'version': '1.5.20'},
+                    'agentCapabilities': {'sessionCapabilities': {'list': {}, 'resume': {}}},
+                  },
+                });
+              } else if (method == 'session/list') {
+                sock.emit({
+                  'jsonrpc': '2.0',
+                  'id': id,
+                  'result': {
+                    'sessions': [
+                      {'sessionId': 's-stop', 'title': '停止队列保护会话', 'cwd': '/root'},
+                    ],
+                  },
+                });
+              } else if (method == 'session/resume' ||
+                  method == 'session/load' ||
+                  method == 'bridge/notify_config') {
+                sock.emit({'jsonrpc': '2.0', 'id': id, 'result': {}});
+              } else if (method == 'session/cancel') {
+                if (!turnGate.isCompleted) turnGate.complete();
+              } else if (method == 'session/prompt') {
+                final prompt =
+                    (msg['params'] as Map<String, dynamic>)['prompt'] as List;
+                promptTexts.add((prompt.first as Map<String, dynamic>)['text'] as String);
+                await turnGate.future;
+                sock.emit({
+                  'jsonrpc': '2.0',
+                  'id': id,
+                  'result': {'stopReason': 'cancelled'},
+                });
+              }
+            },
+          );
+        },
+      );
+
+      await ctrl.bootstrap();
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+
+      final firstTurn = ctrl.sendMessage('第一条任务');
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      await ctrl.sendMessage('不应自动发出的排队任务');
+      expect(ctrl.queuedPrompts.length, 1);
+
+      await ctrl.cancelCurrentTurn();
+      await firstTurn;
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+
+      // 第一条被取消，第二条留在队列中绝不被自动发出
+      expect(promptTexts, ['第一条任务']);
+      expect(ctrl.queuedPrompts.length, 1);
+      expect(ctrl.queuedPrompts.single.text, '不应自动发出的排队任务');
+      ctrl.dispose();
+    });
+
+    test('高频流式 chunk 合并节流降低通知频次，首帧立即生效且内容零丢失', () async {
+      late _FakeWebSocket wsRef;
+      final store = MemoryLocalStore(
+        config: const ServerConfig(host: '127.0.0.1:8795'),
+        lastSessionId: 's-throttle',
+        sessions: [
+          SessionSummary(
+            sessionId: 's-throttle',
+            title: '节流会话',
+            cwd: '/root',
+            updatedAt: DateTime(2026, 11, 29),
+          ),
+        ],
+      );
+
+      final ctrl = AppController(
+        store: store,
+        notifier: _FakeLocalNotifier(),
+        connector: (uri, {required headers}) async {
+          wsRef = _FakeWebSocket(
+            onSend: (msg, sock) {
+              final id = msg['id'];
+              final method = msg['method'] as String?;
+              if (method == 'initialize') {
+                sock.emit({
+                  'jsonrpc': '2.0',
+                  'id': id,
+                  'result': {
+                    'agentInfo': {'name': 'Agy', 'version': '1.5.20'},
+                    'agentCapabilities': {'sessionCapabilities': {'list': {}, 'resume': {}}},
+                  },
+                });
+              } else if (method == 'session/list') {
+                sock.emit({
+                  'jsonrpc': '2.0',
+                  'id': id,
+                  'result': {
+                    'sessions': [
+                      {'sessionId': 's-throttle', 'title': '节流会话', 'cwd': '/root'},
+                    ],
+                  },
+                });
+              } else if (method == 'session/resume' ||
+                  method == 'session/load' ||
+                  method == 'bridge/notify_config') {
+                sock.emit({'jsonrpc': '2.0', 'id': id, 'result': {}});
+              }
+            },
+          );
+          return wsRef;
+        },
+      );
+
+      await ctrl.bootstrap();
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+
+      var notifyCount = 0;
+      ctrl.addListener(() => notifyCount++);
+
+      // 同一毫秒突发 25 个流式 chunk
+      for (var i = 0; i < 25; i++) {
+        wsRef.emit({
+          'jsonrpc': '2.0',
+          'method': 'session/update',
+          'params': {
+            'sessionId': 's-throttle',
+            'update': {
+              'sessionUpdate': 'agent_message_chunk',
+              'content': {'type': 'text', 'text': 'a'},
+            },
+          },
+        });
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 60));
+
+      // 合并后通知远少于 25 次，且 25 个字符一个不少
+      expect(notifyCount, lessThan(6));
+      expect(ctrl.activeMessages.last.text.length, 25);
+      ctrl.dispose();
+    });
+  });
 }
