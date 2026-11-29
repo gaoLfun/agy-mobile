@@ -35,7 +35,7 @@ mixin _SessionSyncMixin on _AppControllerState {
     final sid = activeSessionId;
     if (allowAutoSync &&
         sid != null &&
-        !isSending &&
+        !isSessionActiveOrRunning(sid) &&
         !_reloadInFlight.containsKey(sid) &&
         _isSessionStale(sid)) {
       _addLog('INFO', '检测到会话 $sid 跨端更新，后台双缓冲拉新');
@@ -63,6 +63,19 @@ mixin _SessionSyncMixin on _AppControllerState {
 
     if (!isConnected) return;
     final hasLocal = (_messagesBySession[sessionId]?.isNotEmpty ?? false);
+    if (isSessionActiveOrRunning(sessionId)) {
+      if (remoteRunningSessionIds.contains(sessionId) ||
+          remoteWaitingApprovalSessionIds.contains(sessionId)) {
+        isSending = true;
+        _sendingSessionId = sessionId;
+        _materializedSessions.add(sessionId);
+        _notifySafe();
+      }
+      if (!hasLocal && !remoteRunningSessionIds.contains(sessionId)) {
+        await reloadSessionHistory(sessionId, false);
+      }
+      return;
+    }
     final stale = !isSending && _isSessionStale(sessionId);
     if (stale) {
       _addLog('INFO', '切换会话 $sessionId 检测到远端更新，双缓冲拉新');
@@ -122,11 +135,17 @@ mixin _SessionSyncMixin on _AppControllerState {
   ]) async {
     final sid = explicitSessionId ?? activeSessionId;
     if (sid == null || !isConnected) return;
+    if (isSessionActiveOrRunning(sid)) {
+      _addLog('INFO', '会话 $sid 正在执行中，已跳过重载以保护任务不中断');
+      return;
+    }
+    final safeForceRefresh = forceRefresh && remoteRunningSessionIds.isEmpty;
     final existing = _reloadInFlight[sid];
     if (existing != null) {
       return existing;
     }
-    final future = _doReloadSessionHistory(sid, forceRefresh: forceRefresh);
+    final future =
+        _doReloadSessionHistory(sid, forceRefresh: safeForceRefresh);
     _reloadInFlight[sid] = future;
     return future.whenComplete(() {
       if (identical(_reloadInFlight[sid], future)) {

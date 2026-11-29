@@ -68,6 +68,9 @@ class AcpClient {
   final void Function(PermissionRequestItem request)? onPermissionRequest;
   final void Function(bool isReconnect, String clientId)? onBridgeEvent;
   final void Function()? onBridgeRestarted;
+  final void Function(Set<String> runningIds, Set<String> waitingApprovalIds)?
+      onBridgeSessionStatus;
+  final void Function(String sessionId, String status)? onBridgeTurnFinished;
   final void Function(String reason)? onDisconnected;
   void Function(String direction, String rawJson)? onRawFrame;
 
@@ -84,6 +87,8 @@ class AcpClient {
     this.onPermissionRequest,
     this.onBridgeEvent,
     this.onBridgeRestarted,
+    this.onBridgeSessionStatus,
+    this.onBridgeTurnFinished,
     this.onDisconnected,
     this.onRawFrame,
   }) : _connector = connector ?? connectPlatformWebSocket;
@@ -361,18 +366,41 @@ class AcpClient {
     }
     if (decoded is! Map<String, dynamic>) return;
 
-    // 1) 桥接层事件：{"type": "connected" | "reconnect" | "bridge_restarted", ...}
+    // 1) 桥接层事件：{"type": "connected" | "reconnect" | "bridge_restarted" | "bridge_session_status" | "bridge_turn_finished", ...}
     final bridgeType = decoded['type'];
     if (decoded['jsonrpc'] == null) {
       if (bridgeType == 'connected' || bridgeType == 'reconnect') {
         final cid = (decoded['clientId'] as String?) ?? '';
         _log('INFO', '← 桥接事件: $bridgeType (clientId=$cid)');
         onBridgeEvent?.call(bridgeType == 'reconnect', cid);
+        if (decoded.containsKey('runningSessionIds') ||
+            decoded.containsKey('pendingPermissionSessionIds')) {
+          onBridgeSessionStatus?.call(
+            _parseStringSet(decoded['runningSessionIds']),
+            _parseStringSet(decoded['pendingPermissionSessionIds']),
+          );
+        }
         return;
       }
       if (bridgeType == 'bridge_restarted') {
         _log('WARN', '← 桥接服务已重启，需要重新附着会话');
         onBridgeRestarted?.call();
+        return;
+      }
+      if (bridgeType == 'bridge_session_status') {
+        onBridgeSessionStatus?.call(
+          _parseStringSet(decoded['runningSessionIds']),
+          _parseStringSet(decoded['pendingPermissionSessionIds']),
+        );
+        return;
+      }
+      if (bridgeType == 'bridge_turn_finished') {
+        final sid = (decoded['sessionId'] as String?) ?? '';
+        final status = (decoded['status'] as String?) ?? 'completed';
+        if (sid.isNotEmpty) {
+          _log('INFO', '← 桥接通知会话 $sid 本轮结束 ($status)');
+          onBridgeTurnFinished?.call(sid, status);
+        }
         return;
       }
     }
@@ -492,9 +520,19 @@ class AcpClient {
         cwd: cwd.isEmpty ? '/root' : cwd,
         updatedAt: parsedTime ?? DateTime.now(),
         hasServerUpdatedAt: parsedTime != null,
+        runStatus: parseSessionRunStatus(item['runStatus']),
       ));
     }
     return out;
+  }
+
+  static Set<String> _parseStringSet(Object? raw) {
+    if (raw is! List) return const {};
+    return raw
+        .whereType<String>()
+        .map((e) => e.trim())
+        .where((e) => e.isNotEmpty)
+        .toSet();
   }
 
   static AcpSessionMetadata parseSessionMetadata(

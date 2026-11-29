@@ -19,6 +19,7 @@ export 'acp_models.dart'
         QueuedPromptItem,
         ServerProfile,
         SessionProjectGroup,
+        SessionRunStatus,
         UsageStatsReport;
 export 'local_notifier.dart'
     show DeviceLocalNotifier, LocalNotifier, NoopLocalNotifier;
@@ -88,7 +89,13 @@ abstract class _AppControllerState extends ChangeNotifier {
   BridgeNotifyConfig bridgeNotifyConfig = const BridgeNotifyConfig();
 
   bool isSending = false;
+  String? _sendingSessionId;
   bool isLoadingHistory = false;
+  Set<String> remoteRunningSessionIds = const {};
+  Set<String> remoteWaitingApprovalSessionIds = const {};
+  final Set<String> _expandedProjectCwds = {};
+  bool _drawerExpandInitialized = false;
+  DateTime? _lastDrawerRefreshAt;
   bool _inBackground = false;
   bool _disposed = false;
   bool _reconnectedDuringSend = false;
@@ -148,6 +155,27 @@ abstract class _AppControllerState extends ChangeNotifier {
 
   Future<void> connectAndSync();
   Future<void> _refreshActiveContextUsage(String sid);
+
+  SessionRunStatus sessionStatusOf(String sid) {
+    if (_permissionQueue.any((p) => p.sessionId == sid) ||
+        remoteWaitingApprovalSessionIds.contains(sid)) {
+      return SessionRunStatus.waitingApproval;
+    }
+    if ((isSending && (_sendingSessionId == sid || activeSessionId == sid)) ||
+        remoteRunningSessionIds.contains(sid)) {
+      return SessionRunStatus.running;
+    }
+    for (final s in sessions) {
+      if (s.sessionId == sid) return s.runStatus;
+    }
+    return SessionRunStatus.idle;
+  }
+
+  bool isSessionActiveOrRunning(String sid) {
+    final st = sessionStatusOf(sid);
+    return st == SessionRunStatus.running ||
+        st == SessionRunStatus.waitingApproval;
+  }
 }
 
 /// 全局应用状态协调器：
@@ -168,6 +196,8 @@ class AppController extends _AppControllerState
       onPermissionRequest: _handlePermissionRequest,
       onBridgeEvent: _handleBridgeEvent,
       onBridgeRestarted: _handleBridgeRestarted,
+      onBridgeSessionStatus: _handleBridgeSessionStatus,
+      onBridgeTurnFinished: _handleBridgeTurnFinished,
       onDisconnected: _handleDisconnected,
       onRawFrame: _handleRawFrame,
     );
@@ -223,6 +253,49 @@ class AppController extends _AppControllerState
   }
 
   bool isPinned(String sid) => pinnedSessionIds.contains(sid);
+
+  /// 左侧抽屉默认仅展开当前活跃会话所属项目（以及存在进行中/待审批会话的项目），
+  /// 避免默认把所有历史项目全部摊开。
+  bool isProjectGroupExpanded(SessionProjectGroup group) {
+    if (!_drawerExpandInitialized && groupedSessions.isNotEmpty) {
+      _drawerExpandInitialized = true;
+      final active = activeSession;
+      if (active != null) {
+        _expandedProjectCwds.add(normalizeCwdPath(active.cwd));
+      } else {
+        _expandedProjectCwds.add(groupedSessions.first.cwd);
+      }
+    }
+    if (_expandedProjectCwds.contains(group.cwd)) return true;
+    return group.sessions.any((s) => isSessionActiveOrRunning(s.sessionId));
+  }
+
+  void toggleProjectGroupExpanded(String cwd) {
+    if (!_drawerExpandInitialized && groupedSessions.isNotEmpty) {
+      _drawerExpandInitialized = true;
+      final active = activeSession;
+      if (active != null) {
+        _expandedProjectCwds.add(normalizeCwdPath(active.cwd));
+      } else {
+        _expandedProjectCwds.add(groupedSessions.first.cwd);
+      }
+    }
+    if (!_expandedProjectCwds.add(cwd)) {
+      _expandedProjectCwds.remove(cwd);
+    }
+    _notifySafe();
+  }
+
+  void handleDrawerOpened() {
+    if (!isConnected) return;
+    final now = DateTime.now();
+    if (_lastDrawerRefreshAt != null &&
+        now.difference(_lastDrawerRefreshAt!) < const Duration(seconds: 3)) {
+      return;
+    }
+    _lastDrawerRefreshAt = now;
+    unawaited(refreshSessions(allowAutoSync: false));
+  }
 
   List<SessionProjectGroup> get groupedSessions {
     final buckets = <String, List<SessionSummary>>{};
@@ -446,14 +519,25 @@ class AppController extends _AppControllerState
       unawaited(refreshBridgeNotifyConfig());
       final sid = activeSessionId;
       if (sid != null && sid.isNotEmpty) {
-        final hasLocal = _messagesBySession[sid]?.isNotEmpty ?? false;
-        final stale = !isSending && _isSessionStale(sid);
-        if (stale || !hasLocal) {
-          await reloadSessionHistory(sid, true);
-        } else if (initInfo?.canResumeSession ?? true) {
-          await _reattachSessionSilently(sid);
+        final bridgeRunning = remoteRunningSessionIds.contains(sid) ||
+            remoteWaitingApprovalSessionIds.contains(sid);
+        if (bridgeRunning) {
+          // 保护运行中任务：重连发现服务端仍在跑，绝不触发 session/load 或热重启，直接无缝续流
+          isSending = true;
+          _sendingSessionId = sid;
+          _materializedSessions.add(sid);
+          _addLog('INFO', '会话 $sid 正在桥接端执行中，保持流式续接（已跳过重载）');
+          _notifySafe();
         } else {
-          await reloadSessionHistory(sid, true);
+          final hasLocal = _messagesBySession[sid]?.isNotEmpty ?? false;
+          final stale = !isSessionActiveOrRunning(sid) && _isSessionStale(sid);
+          if (stale || !hasLocal) {
+            await reloadSessionHistory(sid, true);
+          } else if (initInfo?.canResumeSession ?? true) {
+            await _reattachSessionSilently(sid);
+          } else {
+            await reloadSessionHistory(sid, true);
+          }
         }
       }
     } catch (e) {
@@ -585,12 +669,14 @@ class AppController extends _AppControllerState
     );
     list.add(userMsg);
     isSending = true;
+    _sendingSessionId = sid;
     errorMessage = null;
     _notifySafe();
     unawaited(store.saveMessages(sid, list, serverId: _currentServerId));
     unawaited(store.saveDraft(sid, ''));
 
     var turnSucceeded = false;
+    var stillRunningRemotely = false;
     try {
       var retried = false;
       while (true) {
@@ -613,6 +699,13 @@ class AppController extends _AppControllerState
             _addLog('INFO', '回复中途网络抖动，已自动重连续接');
             await connectAndSync();
             if (!_disposed &&
+                (remoteRunningSessionIds.contains(sid) ||
+                    remoteWaitingApprovalSessionIds.contains(sid))) {
+              stillRunningRemotely = true;
+              _addLog('INFO', '重连确认任务仍在桥接端执行，保持流式接收不中断');
+              break;
+            }
+            if (!_disposed &&
                 isConnected &&
                 !_materializedSessions.contains(sid)) {
               await _reattachSessionSilently(sid);
@@ -622,8 +715,15 @@ class AppController extends _AppControllerState
           }
           if (!retried) {
             retried = true;
-            _addLog('WARN', '发送瞬间连接中断，正在静默重连并重发');
+            _addLog('WARN', '发送瞬间连接中断，正在静默重连检查状态');
             await connectAndSync();
+            if (!_disposed &&
+                (remoteRunningSessionIds.contains(sid) ||
+                    remoteWaitingApprovalSessionIds.contains(sid))) {
+              stillRunningRemotely = true;
+              _addLog('INFO', '重连确认任务已在桥接端运行，跳过重发直接续接');
+              break;
+            }
             if (!_disposed && isConnected) {
               if (!_materializedSessions.contains(sid)) {
                 final ok = await _reattachSessionSilently(sid);
@@ -643,8 +743,13 @@ class AppController extends _AppControllerState
         }
       }
     } finally {
-      _finalizeMessageList(_messagesBySession[sid]);
-      isSending = false;
+      if (!stillRunningRemotely) {
+        _finalizeMessageList(_messagesBySession[sid]);
+        if (_sendingSessionId == sid) {
+          _sendingSessionId = null;
+        }
+        isSending = false;
+      }
       unawaited(store.saveMessages(
         sid,
         _messagesBySession[sid] ?? const [],
@@ -653,6 +758,7 @@ class AppController extends _AppControllerState
       _notifySafe();
       if (turnSucceeded && !_disposed) {
         unawaited(_refreshActiveContextUsage(sid));
+        unawaited(refreshSessions(allowAutoSync: false));
         if (_inBackground &&
             preferences.localNotificationsEnabled &&
             _hasTurnReply(_messagesBySession[sid] ?? const [], userMsg.id)) {
@@ -888,7 +994,66 @@ class AppController extends _AppControllerState
   void _handleBridgeRestarted() {
     final inFlight = _reloadInFlight.keys.toSet();
     _materializedSessions.removeWhere((sid) => !inFlight.contains(sid));
+    remoteRunningSessionIds = const {};
+    remoteWaitingApprovalSessionIds = const {};
     _addLog('WARN', '收到 bridge_restarted，已清理非加载中会话的 materialized 状态');
+    _notifySafe();
+  }
+
+  void _handleBridgeSessionStatus(
+    Set<String> runningIds,
+    Set<String> waitingApprovalIds,
+  ) {
+    remoteRunningSessionIds = Set.unmodifiable(runningIds);
+    remoteWaitingApprovalSessionIds = Set.unmodifiable(waitingApprovalIds);
+    final sid = activeSessionId;
+    if (sid != null &&
+        (runningIds.contains(sid) || waitingApprovalIds.contains(sid))) {
+      isSending = true;
+      _sendingSessionId = sid;
+    }
+    _notifySafe();
+  }
+
+  void _handleBridgeTurnFinished(String sid, String status) {
+    if (remoteRunningSessionIds.contains(sid)) {
+      final next = Set<String>.from(remoteRunningSessionIds)..remove(sid);
+      remoteRunningSessionIds = Set.unmodifiable(next);
+    }
+    final list = _messagesBySession[sid];
+    if (list != null) {
+      _finalizeMessageList(list);
+      unawaited(store.saveMessages(sid, list, serverId: _currentServerId));
+    }
+    _recordSyncedUpdatedAt(
+      sid,
+      overrideMs: DateTime.now().millisecondsSinceEpoch,
+    );
+    if (_sendingSessionId == sid || (activeSessionId == sid && isSending)) {
+      if (_sendingSessionId == sid) _sendingSessionId = null;
+      isSending = false;
+      if (!_disposed && activeSessionId == sid) {
+        unawaited(_refreshActiveContextUsage(sid));
+      }
+      if (!_disposed &&
+          _inBackground &&
+          preferences.localNotificationsEnabled &&
+          status == 'completed') {
+        final matched = sessions.where((s) => s.sessionId == sid);
+        final title = matched.isNotEmpty && matched.first.title.trim().isNotEmpty
+            ? matched.first.title.trim()
+            : 'Agy';
+        final preview = _lastAssistantPreview(list ?? const []);
+        unawaited(notifier.show(
+          id: _notifySeq++,
+          title: '$title · 回复已完成',
+          body: preview.isNotEmpty ? preview : '请返回查看最新回复',
+        ));
+      }
+    }
+    if (!_disposed && isConnected) {
+      unawaited(refreshSessions(allowAutoSync: false));
+    }
     _notifySafe();
   }
 

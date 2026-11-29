@@ -2272,4 +2272,213 @@ void main() {
       ctrl.dispose();
     });
   });
+
+  group('v0.5.0 防任务中断、运行状态同步与抽屉默认折叠', () {
+    test('断线重连收到 runningSessionIds 保持流式续跑不发 session/load，直至 bridge_turn_finished 结束',
+        () async {
+      var connSeq = 0;
+      var loadCalls = 0;
+      late _FakeWebSocket conn2Ws;
+      final store = MemoryLocalStore(
+        config: const ServerConfig(host: '127.0.0.1:9999'),
+        clientId: 'client-v5-1',
+        lastSessionId: 'sess-run',
+        syncedUpdatedAt: {'sess-run': 1000},
+        sessions: [
+          SessionSummary(
+            sessionId: 'sess-run',
+            title: '运行中任务',
+            cwd: '/root/workspace/agy-mobile',
+            updatedAt: DateTime.fromMillisecondsSinceEpoch(1000),
+          ),
+        ],
+        messages: {
+          'sess-run': [
+            ChatMessage(
+              id: 'm-0',
+              role: ChatRole.user,
+              text: '历史消息',
+              createdAt: DateTime(2026, 11, 29, 10, 0),
+            ),
+          ],
+        },
+      );
+
+      final ctrl = AppController(
+        store: store,
+        notifier: _FakeLocalNotifier(),
+        connector: (uri, {required headers}) async {
+          connSeq++;
+          final curConn = connSeq;
+          late _FakeWebSocket ws;
+          ws = _FakeWebSocket(
+            onSend: (msg, sock) {
+              final id = msg['id'];
+              final method = msg['method'] as String?;
+              if (method == 'initialize') {
+                sock.emit({
+                  'jsonrpc': '2.0',
+                  'id': id,
+                  'result': {
+                    'agentInfo': {'name': 'agy', 'version': '1.5.0'},
+                    'agentCapabilities': {
+                      'sessionCapabilities': {'list': {}, 'resume': {}, 'load': {}},
+                    },
+                  },
+                });
+              } else if (method == 'session/list') {
+                // 模拟运行中任务推进了磁盘 mtime
+                sock.emit({
+                  'jsonrpc': '2.0',
+                  'id': id,
+                  'result': {
+                    'sessions': [
+                      {
+                        'sessionId': 'sess-run',
+                        'title': '运行中任务',
+                        'cwd': '/root/workspace/agy-mobile',
+                        'updatedAt': DateTime.fromMillisecondsSinceEpoch(
+                          curConn == 1 ? 1000 : 9999,
+                        ).toIso8601String(),
+                        'runStatus': curConn == 1 ? 'completed' : 'running',
+                      },
+                      {
+                        'sessionId': 'sess-done',
+                        'title': '其他已完成项目',
+                        'cwd': '/root/workspace/other-proj',
+                        'updatedAt': DateTime.fromMillisecondsSinceEpoch(500)
+                            .toIso8601String(),
+                        'runStatus': 'completed',
+                      },
+                    ],
+                  },
+                });
+              } else if (method == 'bridge/notify_config') {
+                sock.emit({
+                  'jsonrpc': '2.0',
+                  'id': id,
+                  'result': {
+                    'enabled': true,
+                    'minDurationSec': 15,
+                    'onlyWhenDisconnected': true,
+                  },
+                });
+              } else if (method == 'bridge/stats') {
+                sock.emit({
+                  'jsonrpc': '2.0',
+                  'id': id,
+                  'result': {
+                    'range': 'session',
+                    'totalTurns': 1,
+                    'inputTokens': 100,
+                    'cacheReadTokens': 0,
+                    'outputTokens': 50,
+                    'cacheHitRate': 0,
+                    'sessionCount': 1,
+                    'latestContextTokens': 100,
+                    'contextWindowLimit': 1000000,
+                    'byModel': <dynamic>[],
+                  },
+                });
+              } else if (method == 'session/resume') {
+                sock.emit({
+                  'jsonrpc': '2.0',
+                  'id': id,
+                  'result': {'sessionId': 'sess-run'},
+                });
+              } else if (method == 'session/load') {
+                loadCalls++;
+                sock.emit({
+                  'jsonrpc': '2.0',
+                  'id': id,
+                  'result': {'sessionId': 'sess-run'},
+                });
+              } else if (method == 'session/prompt') {
+                sock.emit({
+                  'type': 'bridge_session_status',
+                  'runningSessionIds': ['sess-run'],
+                  'pendingPermissionSessionIds': <String>[],
+                });
+                sock.emit({
+                  'jsonrpc': '2.0',
+                  'method': 'session/update',
+                  'params': {
+                    'sessionId': 'sess-run',
+                    'update': {
+                      'sessionUpdate': 'agent_message_chunk',
+                      'content': {'type': 'text', 'text': '上半段'},
+                    },
+                  },
+                });
+                Future<void>.delayed(
+                  const Duration(milliseconds: 15),
+                  () => ws.close(),
+                );
+              }
+            },
+          );
+          if (curConn == 2) {
+            conn2Ws = ws;
+            Future<void>.microtask(() {
+              ws.emit({
+                'type': 'reconnect',
+                'clientId': 'client-v5-1',
+                'runningSessionIds': ['sess-run'],
+                'pendingPermissionSessionIds': <String>[],
+              });
+            });
+          }
+          return ws;
+        },
+      );
+
+      await ctrl.bootstrap();
+      await Future<void>.delayed(const Duration(milliseconds: 40));
+
+      // 验证项目分组默认仅展开当前活跃会话所属项目，其他已完成项目默认折叠
+      final groups = ctrl.groupedSessions;
+      expect(groups.length, 2);
+      final activeGroup =
+          groups.firstWhere((g) => g.cwd == '/root/workspace/agy-mobile');
+      final otherGroup =
+          groups.firstWhere((g) => g.cwd == '/root/workspace/other-proj');
+      expect(ctrl.isProjectGroupExpanded(activeGroup), isTrue);
+      expect(ctrl.isProjectGroupExpanded(otherGroup), isFalse);
+
+      await ctrl.sendMessage('开始长任务');
+      // 即使 WS 断过且 mtime 变新，桥接仍在运行 -> 绝不能触发 session/load 且保持 isSending=true
+      expect(loadCalls, 0);
+      expect(ctrl.isSending, isTrue);
+      expect(ctrl.sessionStatusOf('sess-run'), SessionRunStatus.running);
+      expect(ctrl.sessionStatusOf('sess-done'), SessionRunStatus.completed);
+
+      // 运行期间手动触发 reloadSessionHistory 也必须被拦截保护
+      await ctrl.reloadSessionHistory('sess-run', true);
+      expect(loadCalls, 0);
+
+      // 桥接续流并发送 bridge_turn_finished 后平滑收敛
+      conn2Ws.emit({
+        'jsonrpc': '2.0',
+        'method': 'session/update',
+        'params': {
+          'sessionId': 'sess-run',
+          'update': {
+            'sessionUpdate': 'agent_message_chunk',
+            'content': {'type': 'text', 'text': '+下半段'},
+          },
+        },
+      });
+      conn2Ws.emit({
+        'type': 'bridge_turn_finished',
+        'sessionId': 'sess-run',
+        'status': 'completed',
+      });
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+
+      expect(ctrl.isSending, isFalse);
+      expect(ctrl.activeMessages.last.text, '上半段+下半段');
+      expect(loadCalls, 0);
+      ctrl.dispose();
+    });
+  });
 }

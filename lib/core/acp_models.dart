@@ -104,12 +104,31 @@ class ServerProfile {
   }
 }
 
+enum SessionRunStatus { idle, running, waitingApproval, completed, interrupted }
+
+SessionRunStatus parseSessionRunStatus(Object? raw) {
+  switch (raw) {
+    case 'running':
+      return SessionRunStatus.running;
+    case 'waiting_approval':
+    case 'waitingApproval':
+      return SessionRunStatus.waitingApproval;
+    case 'completed':
+      return SessionRunStatus.completed;
+    case 'interrupted':
+      return SessionRunStatus.interrupted;
+    default:
+      return SessionRunStatus.idle;
+  }
+}
+
 class SessionSummary {
   final String sessionId;
   final String title;
   final String cwd;
   final DateTime updatedAt;
   final bool hasServerUpdatedAt;
+  final SessionRunStatus runStatus;
 
   const SessionSummary({
     required this.sessionId,
@@ -117,6 +136,7 @@ class SessionSummary {
     required this.cwd,
     required this.updatedAt,
     this.hasServerUpdatedAt = true,
+    this.runStatus = SessionRunStatus.idle,
   });
 
   SessionSummary copyWith({
@@ -124,6 +144,7 @@ class SessionSummary {
     String? cwd,
     DateTime? updatedAt,
     bool? hasServerUpdatedAt,
+    SessionRunStatus? runStatus,
   }) {
     return SessionSummary(
       sessionId: sessionId,
@@ -131,6 +152,7 @@ class SessionSummary {
       cwd: cwd ?? this.cwd,
       updatedAt: updatedAt ?? this.updatedAt,
       hasServerUpdatedAt: hasServerUpdatedAt ?? this.hasServerUpdatedAt,
+      runStatus: runStatus ?? this.runStatus,
     );
   }
 

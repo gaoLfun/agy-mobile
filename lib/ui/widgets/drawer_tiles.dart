@@ -83,6 +83,8 @@ class ProjectGroupHeader extends StatelessWidget {
   final int count;
   final bool collapsed;
   final bool canCreate;
+  final bool hasRunning;
+  final bool hasWaitingApproval;
   final VoidCallback onToggle;
   final VoidCallback onCreateInProject;
 
@@ -92,6 +94,8 @@ class ProjectGroupHeader extends StatelessWidget {
     required this.count,
     required this.collapsed,
     required this.canCreate,
+    this.hasRunning = false,
+    this.hasWaitingApproval = false,
     required this.onToggle,
     required this.onCreateInProject,
   });
@@ -129,6 +133,19 @@ class ProjectGroupHeader extends StatelessWidget {
                 overflow: TextOverflow.ellipsis,
               ),
             ),
+            if (hasWaitingApproval || hasRunning) ...[
+              const SizedBox(width: 4),
+              Container(
+                width: 7,
+                height: 7,
+                decoration: BoxDecoration(
+                  color: hasWaitingApproval
+                      ? const Color(0xFFF59E0B)
+                      : const Color(0xFF2563EB),
+                  shape: BoxShape.circle,
+                ),
+              ),
+            ],
             const SizedBox(width: 4),
             Container(
               padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
@@ -163,6 +180,7 @@ class DrawerSessionTile extends StatelessWidget {
   final String subtitle;
   final bool selected;
   final bool pinned;
+  final SessionRunStatus runStatus;
   final VoidCallback onTap;
   final VoidCallback onTogglePin;
 
@@ -172,9 +190,38 @@ class DrawerSessionTile extends StatelessWidget {
     required this.subtitle,
     required this.selected,
     required this.pinned,
+    this.runStatus = SessionRunStatus.idle,
     required this.onTap,
     required this.onTogglePin,
   });
+
+  Widget? _buildSubtitleRow(ThemeData theme) {
+    final badge = _SessionStatusBadge(status: runStatus);
+    final hasBadge = runStatus != SessionRunStatus.idle;
+    if (!hasBadge && subtitle.isEmpty) return null;
+    return Padding(
+      padding: const EdgeInsets.only(top: 2),
+      child: Row(
+        children: [
+          if (hasBadge) ...[
+            badge,
+            if (subtitle.isNotEmpty) const SizedBox(width: 6),
+          ],
+          if (subtitle.isNotEmpty)
+            Expanded(
+              child: Text(
+                subtitle,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: theme.colorScheme.onSurfaceVariant,
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -199,16 +246,7 @@ class DrawerSessionTile extends StatelessWidget {
             fontWeight: selected ? FontWeight.w600 : FontWeight.normal,
           ),
         ),
-        subtitle: subtitle.isEmpty
-            ? null
-            : Text(
-                subtitle,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: theme.textTheme.bodySmall?.copyWith(
-                  color: theme.colorScheme.onSurfaceVariant,
-                ),
-              ),
+        subtitle: _buildSubtitleRow(theme),
         trailing: IconButton(
           tooltip: pinned ? '取消置顶' : '置顶会话',
           visualDensity: VisualDensity.compact,
@@ -226,6 +264,116 @@ class DrawerSessionTile extends StatelessWidget {
         onTap: onTap,
       ),
     );
+  }
+}
+
+class _SessionStatusBadge extends StatelessWidget {
+  final SessionRunStatus status;
+
+  const _SessionStatusBadge({required this.status});
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    switch (status) {
+      case SessionRunStatus.running:
+        return Container(
+          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+          decoration: BoxDecoration(
+            color: const Color(0xFF2563EB).withValues(alpha: 0.14),
+            borderRadius: BorderRadius.circular(6),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Container(
+                width: 6,
+                height: 6,
+                decoration: const BoxDecoration(
+                  color: Color(0xFF2563EB),
+                  shape: BoxShape.circle,
+                ),
+              ),
+              const SizedBox(width: 4),
+              Text(
+                '进行中',
+                style: theme.textTheme.labelSmall?.copyWith(
+                  color: const Color(0xFF2563EB),
+                  fontWeight: FontWeight.w600,
+                  fontSize: 10.5,
+                ),
+              ),
+            ],
+          ),
+        );
+      case SessionRunStatus.waitingApproval:
+        return Container(
+          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+          decoration: BoxDecoration(
+            color: const Color(0xFFF59E0B).withValues(alpha: 0.16),
+            borderRadius: BorderRadius.circular(6),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Icon(
+                Icons.priority_high_rounded,
+                size: 11,
+                color: Color(0xFFD97706),
+              ),
+              const SizedBox(width: 2),
+              Text(
+                '待审批',
+                style: theme.textTheme.labelSmall?.copyWith(
+                  color: const Color(0xFFD97706),
+                  fontWeight: FontWeight.w600,
+                  fontSize: 10.5,
+                ),
+              ),
+            ],
+          ),
+        );
+      case SessionRunStatus.completed:
+        return Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Icon(
+              Icons.check_circle_outline_rounded,
+              size: 12,
+              color: Color(0xFF16A34A),
+            ),
+            const SizedBox(width: 3),
+            Text(
+              '已完成',
+              style: theme.textTheme.labelSmall?.copyWith(
+                color: const Color(0xFF16A34A),
+                fontSize: 10.5,
+              ),
+            ),
+          ],
+        );
+      case SessionRunStatus.interrupted:
+        return Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Icon(
+              Icons.error_outline_rounded,
+              size: 12,
+              color: Color(0xFFDC2626),
+            ),
+            const SizedBox(width: 3),
+            Text(
+              '已中断',
+              style: theme.textTheme.labelSmall?.copyWith(
+                color: const Color(0xFFDC2626),
+                fontSize: 10.5,
+              ),
+            ),
+          ],
+        );
+      case SessionRunStatus.idle:
+        return const SizedBox.shrink();
+    }
   }
 }
 

@@ -29,7 +29,6 @@ class SessionDrawer extends StatefulWidget {
 
 class _SessionDrawerState extends State<SessionDrawer> {
   String _query = '';
-  final Set<String> _collapsedCwds = {};
 
   bool _matchesQuery(SessionSummary s) {
     final q = _query.trim().toLowerCase();
@@ -45,14 +44,6 @@ class _SessionDrawerState extends State<SessionDrawer> {
     final hh = dt.hour.toString().padLeft(2, '0');
     final mm = dt.minute.toString().padLeft(2, '0');
     return '$m-$d $hh:$mm';
-  }
-
-  void _toggleGroup(String cwd) {
-    setState(() {
-      if (!_collapsedCwds.add(cwd)) {
-        _collapsedCwds.remove(cwd);
-      }
-    });
   }
 
   @override
@@ -335,6 +326,7 @@ class _SessionDrawerState extends State<SessionDrawer> {
             subtitle: item.cwd,
             selected: item.sessionId == ctrl.activeSessionId,
             pinned: true,
+            runStatus: ctrl.sessionStatusOf(item.sessionId),
             onTap: () {
               Navigator.of(context).pop();
               ctrl.selectSession(item.sessionId);
@@ -350,17 +342,27 @@ class _SessionDrawerState extends State<SessionDrawer> {
     }
 
     if (groupByProject) {
+      final hasQuery = _query.trim().isNotEmpty;
       for (final group in groups) {
         final visible = group.sessions.where(_matchesQuery).toList();
         if (visible.isEmpty) continue;
-        final collapsed = _collapsedCwds.contains(group.cwd);
+        final hasWaitingApproval = visible.any(
+          (s) => ctrl.sessionStatusOf(s.sessionId) ==
+              SessionRunStatus.waitingApproval,
+        );
+        final hasRunning = visible.any(
+          (s) => ctrl.sessionStatusOf(s.sessionId) == SessionRunStatus.running,
+        );
+        final collapsed = !hasQuery && !ctrl.isProjectGroupExpanded(group);
         children.add(
           ProjectGroupHeader(
             projectName: group.projectName,
             count: visible.length,
             collapsed: collapsed,
             canCreate: ctrl.isConnected,
-            onToggle: () => _toggleGroup(group.cwd),
+            hasRunning: hasRunning,
+            hasWaitingApproval: hasWaitingApproval,
+            onToggle: () => ctrl.toggleProjectGroupExpanded(group.cwd),
             onCreateInProject: () {
               Navigator.of(context).pop();
               ctrl.createNewSession(cwd: group.cwd);
@@ -375,6 +377,7 @@ class _SessionDrawerState extends State<SessionDrawer> {
                 subtitle: _formatTime(item.updatedAt),
                 selected: item.sessionId == ctrl.activeSessionId,
                 pinned: ctrl.isPinned(item.sessionId),
+                runStatus: ctrl.sessionStatusOf(item.sessionId),
                 onTap: () {
                   Navigator.of(context).pop();
                   ctrl.selectSession(item.sessionId);
@@ -406,6 +409,7 @@ class _SessionDrawerState extends State<SessionDrawer> {
             subtitle: timeStr.isEmpty ? item.cwd : '${item.cwd} · $timeStr',
             selected: item.sessionId == ctrl.activeSessionId,
             pinned: false,
+            runStatus: ctrl.sessionStatusOf(item.sessionId),
             onTap: () {
               Navigator.of(context).pop();
               ctrl.selectSession(item.sessionId);

@@ -203,6 +203,19 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     }
   }
 
+  Future<void> _handleSafeReload() async {
+    final sid = widget.controller.activeSessionId;
+    if (sid != null && widget.controller.isSessionActiveOrRunning(sid)) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('当前会话正在执行中，已跳过重载以保护任务不中断')),
+        );
+      }
+      return;
+    }
+    await widget.controller.reloadSessionHistory(null, true);
+  }
+
   @override
   Widget build(BuildContext context) {
     return ListenableBuilder(
@@ -211,6 +224,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
         final ctrl = widget.controller;
         final messages = ctrl.activeMessages;
         final perm = ctrl.currentPermission;
+        final activeSid = ctrl.activeSessionId;
         final searchMatches = _isSearching
             ? matchChatMessageIndices(messages, _searchQuery)
             : const <int>[];
@@ -222,6 +236,9 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
 
         return Scaffold(
           key: _scaffoldKey,
+          onDrawerChanged: (isOpened) {
+            if (isOpened) ctrl.handleDrawerOpened();
+          },
           drawer: SessionDrawer(
             controller: ctrl,
             onOpenSettings: _openSettings,
@@ -232,19 +249,21 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
             activeSession: ctrl.activeSession,
             phase: ctrl.phase,
             isConnected: ctrl.isConnected,
-            hasActiveSession: ctrl.activeSessionId != null,
+            hasActiveSession: activeSid != null,
             hasMessages: messages.isNotEmpty,
+            isPinned: activeSid != null && ctrl.isPinned(activeSid),
             onOpenDrawer: () => _scaffoldKey.currentState?.openDrawer(),
-            onNewSession: ctrl.createNewSession,
-            onReload: () => ctrl.reloadSessionHistory(null, true),
             onSearch: () => setState(() {
               _isSearching = true;
               _activeMatchCursor = 0;
             }),
-            onBookmarks: _openBookmarks,
-            onUsageStats: _openUsageStats,
+            onTogglePin: () {
+              if (activeSid != null) {
+                unawaited(ctrl.togglePinSession(activeSid));
+              }
+            },
             onExportMarkdown: _exportMarkdown,
-            onSettings: _openSettings,
+            onReload: () => unawaited(_handleSafeReload()),
           ),
           body: Column(
             children: [
@@ -295,8 +314,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                                       _scaffoldKey.currentState?.openDrawer(),
                                 )
                               : RefreshIndicator(
-                                  onRefresh: () =>
-                                      ctrl.reloadSessionHistory(null, true),
+                                  onRefresh: _handleSafeReload,
                                   child: ListView.builder(
                                     controller: _scrollCtrl,
                                     physics:

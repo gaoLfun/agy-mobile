@@ -168,27 +168,31 @@ void main() {
       sessions: [
         SessionSummary(
           sessionId: 's1',
-          title: 'Agy 手机端 v0.2.0 UI 升级',
+          title: 'Agy 手机端 v0.5.0 稳定性升级',
           cwd: '/root/workspace/agy-mobile',
           updatedAt: DateTime(2026, 11, 29, 14, 20),
+          runStatus: SessionRunStatus.running,
         ),
         SessionSummary(
           sessionId: 's4',
           title: '断网续流与防并发重连验证',
           cwd: '/root/workspace/agy-mobile',
           updatedAt: DateTime(2026, 11, 29, 11, 5),
+          runStatus: SessionRunStatus.completed,
         ),
         SessionSummary(
           sessionId: 's2',
           title: '机队巡检与 Tailnet 安全核查',
           cwd: '/root/knowledge/paseo-knowledge',
           updatedAt: DateTime(2026, 11, 28, 22, 10),
+          runStatus: SessionRunStatus.completed,
         ),
         SessionSummary(
           sessionId: 's3',
           title: 'SPMS 政企交付质检回归',
           cwd: '/root/workspace/SPMS',
           updatedAt: DateTime(2026, 11, 27, 18, 0),
+          runStatus: SessionRunStatus.interrupted,
         ),
       ],
       activeSessionId: 's1',
@@ -354,7 +358,7 @@ void main() {
     ctrl.dispose();
   });
 
-  testWidgets('04_session_drawer (iPhone 15 390x844 抽屉分组+置顶+Ultra)',
+  testWidgets('04_session_drawer (iPhone 15 390x844 抽屉默认折叠+运行状态徽标)',
       (tester) async {
     await setViewport(tester, const Size(390, 844));
     final ctrl = buildRichController();
@@ -365,11 +369,38 @@ void main() {
     expect(find.text('Google AI Ultra'), findsOneWidget);
     expect(find.text('置顶会话 (1)'), findsOneWidget);
     expect(find.text('agy-mobile'), findsOneWidget);
+    expect(find.text('进行中'), findsWidgets);
+    expect(find.text('已完成'), findsOneWidget);
+    // 非当前活跃且无运行中任务的其余项目默认保持折叠，避免全部摊开
+    expect(find.text('paseo-knowledge'), findsOneWidget);
+    expect(find.text('SPMS'), findsOneWidget);
+    expect(find.text('机队巡检与 Tailnet 安全核查'), findsNothing);
+    expect(find.text('SPMS 政企交付质检回归'), findsNothing);
     expect(tester.takeException(), isNull);
     await expectLater(
       find.byType(AgyMobileApp),
       matchesGoldenFile('goldens/04_session_drawer.png'),
     );
+    ctrl.dispose();
+  });
+
+  testWidgets('v0.5.0 顶栏更多菜单去重校验（仅保留当前会话 4 项操作）', (tester) async {
+    await setViewport(tester, const Size(390, 844));
+    final ctrl = buildRichController();
+    await tester.pumpWidget(AgyMobileApp(controller: ctrl));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('更多操作'));
+    await tester.pumpAndSettle();
+    expect(find.text('搜索对话'), findsOneWidget);
+    expect(find.text('取消置顶会话'), findsOneWidget);
+    expect(find.text('导出 Markdown'), findsOneWidget);
+    expect(find.text('重新加载历史'), findsOneWidget);
+    // 已在左抽屉中提供的全局项不再重复出现在右上角菜单
+    expect(find.text('新建会话'), findsNothing);
+    expect(find.text('收藏夹'), findsNothing);
+    expect(find.text('用量统计'), findsNothing);
+    expect(find.text('连接设置与日志'), findsNothing);
+    expect(tester.takeException(), isNull);
     ctrl.dispose();
   });
 

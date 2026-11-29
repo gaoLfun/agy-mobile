@@ -222,26 +222,22 @@ class ChatMoreMenuButton extends StatelessWidget {
   final bool isConnected;
   final bool hasActiveSession;
   final bool hasMessages;
-  final VoidCallback onNewSession;
-  final VoidCallback onReload;
+  final bool isPinned;
   final VoidCallback onSearch;
-  final VoidCallback? onBookmarks;
-  final VoidCallback onUsageStats;
+  final VoidCallback onTogglePin;
   final VoidCallback onExportMarkdown;
-  final VoidCallback onSettings;
+  final VoidCallback onReload;
 
   const ChatMoreMenuButton({
     super.key,
     required this.isConnected,
     required this.hasActiveSession,
     required this.hasMessages,
-    required this.onNewSession,
-    required this.onReload,
+    required this.isPinned,
     required this.onSearch,
-    this.onBookmarks,
-    required this.onUsageStats,
+    required this.onTogglePin,
     required this.onExportMarkdown,
-    required this.onSettings,
+    required this.onReload,
   });
 
   @override
@@ -251,63 +247,81 @@ class ChatMoreMenuButton extends StatelessWidget {
       icon: const Icon(Icons.more_horiz_rounded),
       onSelected: (value) {
         switch (value) {
-          case 'new':
-            onNewSession();
-          case 'reload':
-            onReload();
           case 'search':
             onSearch();
-          case 'bookmarks':
-            onBookmarks?.call();
-          case 'usage':
-            onUsageStats();
+          case 'pin':
+            onTogglePin();
           case 'export':
             onExportMarkdown();
-          case 'settings':
-            onSettings();
+          case 'reload':
+            onReload();
         }
       },
       itemBuilder: (_) => [
+        const PopupMenuItem(
+          value: 'search',
+          child: Row(
+            children: [
+              Icon(Icons.search_rounded, size: 18),
+              SizedBox(width: 10),
+              Text('搜索对话'),
+            ],
+          ),
+        ),
         PopupMenuItem(
-          value: 'new',
-          enabled: isConnected,
-          child: const Text('新建会话'),
+          value: 'pin',
+          enabled: hasActiveSession,
+          child: Row(
+            children: [
+              Icon(
+                isPinned ? Icons.push_pin_rounded : Icons.push_pin_outlined,
+                size: 18,
+              ),
+              const SizedBox(width: 10),
+              Text(isPinned ? '取消置顶会话' : '置顶当前会话'),
+            ],
+          ),
+        ),
+        PopupMenuItem(
+          value: 'export',
+          enabled: hasMessages,
+          child: const Row(
+            children: [
+              Icon(Icons.ios_share_rounded, size: 18),
+              SizedBox(width: 10),
+              Text('导出 Markdown'),
+            ],
+          ),
         ),
         PopupMenuItem(
           value: 'reload',
           enabled: isConnected && hasActiveSession,
-          child: const Text('重新加载历史'),
+          child: const Row(
+            children: [
+              Icon(Icons.refresh_rounded, size: 18),
+              SizedBox(width: 10),
+              Text('重新加载历史'),
+            ],
+          ),
         ),
-        const PopupMenuItem(value: 'search', child: Text('搜索对话')),
-        if (onBookmarks != null)
-          const PopupMenuItem(value: 'bookmarks', child: Text('收藏夹')),
-        const PopupMenuItem(value: 'usage', child: Text('用量统计')),
-        PopupMenuItem(
-          value: 'export',
-          enabled: hasMessages,
-          child: const Text('导出 Markdown'),
-        ),
-        const PopupMenuItem(value: 'settings', child: Text('连接设置与日志')),
       ],
     );
   }
 }
 
-/// 聊天页顶栏（严格保持左抽屉 + 标题状态 + 更多菜单 3 元素）。
+/// 聊天页顶栏（严格保持左抽屉 + 标题状态 + 更多菜单 3 元素；更多菜单仅保留当前会话专属操作，不与左抽屉重复）。
 class ChatAppBar extends StatelessWidget implements PreferredSizeWidget {
   final SessionSummary? activeSession;
   final ConnectionPhase phase;
   final bool isConnected;
   final bool hasActiveSession;
   final bool hasMessages;
+  final bool isPinned;
   final VoidCallback onOpenDrawer;
-  final VoidCallback onNewSession;
-  final VoidCallback onReload;
   final VoidCallback onSearch;
-  final VoidCallback onBookmarks;
-  final VoidCallback onUsageStats;
+  final VoidCallback onTogglePin;
   final VoidCallback onExportMarkdown;
-  final VoidCallback onSettings;
+  final VoidCallback onReload;
 
   const ChatAppBar({
     super.key,
@@ -316,14 +330,12 @@ class ChatAppBar extends StatelessWidget implements PreferredSizeWidget {
     required this.isConnected,
     required this.hasActiveSession,
     required this.hasMessages,
+    required this.isPinned,
     required this.onOpenDrawer,
-    required this.onNewSession,
-    required this.onReload,
     required this.onSearch,
-    required this.onBookmarks,
-    required this.onUsageStats,
+    required this.onTogglePin,
     required this.onExportMarkdown,
-    required this.onSettings,
+    required this.onReload,
   });
 
   @override
@@ -374,13 +386,11 @@ class ChatAppBar extends StatelessWidget implements PreferredSizeWidget {
           isConnected: isConnected,
           hasActiveSession: hasActiveSession,
           hasMessages: hasMessages,
-          onNewSession: onNewSession,
-          onReload: onReload,
+          isPinned: isPinned,
           onSearch: onSearch,
-          onBookmarks: onBookmarks,
-          onUsageStats: onUsageStats,
+          onTogglePin: onTogglePin,
           onExportMarkdown: onExportMarkdown,
-          onSettings: onSettings,
+          onReload: onReload,
         ),
       ],
     );
