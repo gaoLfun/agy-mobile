@@ -1,0 +1,96 @@
+name: Build Unsigned iOS IPA
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Optional GitHub Release tag (e.g. v0.1.0)"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+jobs:
+  build-unsigned-ipa:
+    runs-on: macos-26
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Select Xcode 26
+        run: |
+          XCODE_APP=$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -n 1 || true)
+          if [ -n "$XCODE_APP" ]; then
+            sudo xcode-select -s "$XCODE_APP"
+          fi
+          xcodebuild -version
+
+      - name: Setup Flutter 3.50.1
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: "3.50.1"
+          channel: "stable"
+          cache: true
+
+      - name: Install dependencies & analyze
+        run: |
+          flutter pub get
+          flutter analyze
+
+      - name: Run unit tests
+        run: flutter test test/acp_client_test.dart
+
+      - name: Build unsigned iOS Runner.app
+        run: |
+          flutter build ios --release --no-codesign
+
+      - name: Package unsigned IPA for sideload signing
+        run: |
+          set -euo pipefail
+          APP_PATH="build/ios/iphoneos/Runner.app"
+          test -d "$APP_PATH"
+          STAGE="$RUNNER_TEMP/ipa"
+          rm -rf "$STAGE"
+          mkdir -p "$STAGE/Payload"
+          cp -R "$APP_PATH" "$STAGE/Payload/Runner.app"
+          rm -rf "$STAGE/Payload/Runner.app/PlugIns" "$STAGE/Payload/Runner.app/Watch"
+          lipo -info "$STAGE/Payload/Runner.app/Runner" | grep -q "arm64"
+          (cd "$STAGE" && zip -qr "$GITHUB_WORKSPACE/Agy-unsigned.ipa" Payload)
+          ls -lh "$GITHUB_WORKSPACE/Agy-unsigned.ipa"
+          shasum -a 256 "$GITHUB_WORKSPACE/Agy-unsigned.ipa"
+
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Agy-unsigned-ipa
+          path: Agy-unsigned.ipa
+
+      - name: Create or update GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          FULL_REF: ${{ github.ref }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_TAG: ${{ github.event.inputs.release_tag }}
+        run: |
+          set -euo pipefail
+          TAG=""
+          if [[ "$FULL_REF" == refs/tags/v* ]]; then
+            TAG="$REF_NAME"
+          elif [ -n "$INPUT_TAG" ]; then
+            TAG="$INPUT_TAG"
+          else
+            TAG="v0.1.0-build-${GITHUB_RUN_NUMBER}"
+          fi
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" Agy-unsigned.ipa --clobber
+          else
+            gh release create "$TAG" Agy-unsigned.ipa \
+              --target "$GITHUB_SHA" \
+              --title "Agy $TAG (Unsigned iOS IPA)" \
+              --notes "Native Flutter iOS build (arm64, unsigned, ready for sideload signing)."
+          fi

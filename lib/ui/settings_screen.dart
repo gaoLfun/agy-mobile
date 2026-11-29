@@ -1,0 +1,244 @@
+import 'package:material_ui/material_ui.dart';
+import 'package:flutter/services.dart';
+
+import '../core/acp_models.dart';
+import '../core/app_controller.dart';
+
+class SettingsScreen extends StatefulWidget {
+  final AppController controller;
+
+  const SettingsScreen({super.key, required this.controller});
+
+  @override
+  State<SettingsScreen> createState() => _SettingsScreenState();
+}
+
+class _SettingsScreenState extends State<SettingsScreen> {
+  late final TextEditingController _nameCtrl;
+  late final TextEditingController _hostCtrl;
+  late final TextEditingController _tokenCtrl;
+  late final TextEditingController _cwdCtrl;
+  late String _scheme;
+  bool _obscureToken = true;
+  bool _saving = false;
+
+  @override
+  void initState() {
+    super.initState();
+    final cfg = widget.controller.config;
+    _nameCtrl = TextEditingController(text: cfg.name);
+    _hostCtrl = TextEditingController(text: cfg.host);
+    _tokenCtrl = TextEditingController(text: widget.controller.token);
+    _cwdCtrl = TextEditingController(text: cfg.defaultCwd);
+    _scheme = cfg.scheme == 'wss' ? 'wss' : 'ws';
+  }
+
+  @override
+  void dispose() {
+    _nameCtrl.dispose();
+    _hostCtrl.dispose();
+    _tokenCtrl.dispose();
+    _cwdCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _saveAndConnect() async {
+    final host = _hostCtrl.text.trim();
+    if (host.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('请先填写主机地址与端口')),
+      );
+      return;
+    }
+    setState(() => _saving = true);
+    final next = ServerConfig(
+      name: _nameCtrl.text.trim().isEmpty ? '我的主机' : _nameCtrl.text.trim(),
+      scheme: _scheme,
+      host: host,
+      defaultCwd: _cwdCtrl.text.trim().isEmpty ? '/root' : _cwdCtrl.text.trim(),
+    );
+    await widget.controller.saveServerAndConnect(
+      nextConfig: next,
+      nextToken: _tokenCtrl.text.trim(),
+    );
+    if (!mounted) return;
+    setState(() => _saving = false);
+    if (widget.controller.isConnected) {
+      Navigator.of(context).pop();
+    } else if (widget.controller.errorMessage != null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(widget.controller.errorMessage!)),
+      );
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Scaffold(
+      appBar: AppBar(title: const Text('连接设置')),
+      body: SafeArea(
+        child: ListView(
+          padding: const EdgeInsets.all(16),
+          children: [
+            Text('服务器配置', style: theme.textTheme.titleSmall),
+            const SizedBox(height: 10),
+            TextField(
+              controller: _nameCtrl,
+              decoration: const InputDecoration(
+                labelText: '显示名称',
+                hintText: '例如：主控服务器',
+              ),
+            ),
+            const SizedBox(height: 12),
+            SegmentedButton<String>(
+              segments: const [
+                ButtonSegment(value: 'ws', label: Text('ws（内网直连）')),
+                ButtonSegment(value: 'wss', label: Text('wss（TLS）')),
+              ],
+              selected: {_scheme},
+              onSelectionChanged: (s) => setState(() => _scheme = s.first),
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: _hostCtrl,
+              keyboardType: TextInputType.url,
+              autocorrect: false,
+              decoration: const InputDecoration(
+                labelText: '主机地址与端口',
+                hintText: '例如：100.64.0.1:8795',
+              ),
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: _tokenCtrl,
+              obscureText: _obscureToken,
+              autocorrect: false,
+              decoration: InputDecoration(
+                labelText: 'Bearer Token（钥匙串）',
+                suffixIcon: IconButton(
+                  icon: Icon(
+                    _obscureToken
+                        ? Icons.visibility_outlined
+                        : Icons.visibility_off_outlined,
+                  ),
+                  onPressed: () => setState(() => _obscureToken = !_obscureToken),
+                ),
+              ),
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: _cwdCtrl,
+              autocorrect: false,
+              decoration: const InputDecoration(
+                labelText: '默认工作目录',
+                hintText: '/root',
+              ),
+            ),
+            const SizedBox(height: 18),
+            FilledButton.icon(
+              onPressed: _saving ? null : _saveAndConnect,
+              icon: _saving
+                  ? const SizedBox(
+                      width: 16,
+                      height: 16,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : const Icon(Icons.link_rounded),
+              label: Text(_saving ? '正在连接…' : '保存并连接'),
+              style: FilledButton.styleFrom(
+                minimumSize: const Size.fromHeight(46),
+              ),
+            ),
+            const SizedBox(height: 24),
+            const Divider(),
+            const SizedBox(height: 8),
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              leading: const Icon(Icons.terminal_rounded),
+              title: const Text('连接诊断日志'),
+              subtitle: const Text('查看最近 200 条连接与协议记录，一键复制排障'),
+              trailing: const Icon(Icons.chevron_right_rounded),
+              onTap: () {
+                Navigator.of(context).push(
+                  MaterialPageRoute<void>(
+                    builder: (_) =>
+                        DiagnosticLogsScreen(controller: widget.controller),
+                  ),
+                );
+              },
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class DiagnosticLogsScreen extends StatelessWidget {
+  final AppController controller;
+
+  const DiagnosticLogsScreen({super.key, required this.controller});
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return ListenableBuilder(
+      listenable: controller,
+      builder: (context, _) {
+        final logs = controller.logs;
+        return Scaffold(
+          appBar: AppBar(
+            title: const Text('连接诊断日志'),
+            actions: [
+              IconButton(
+                tooltip: '复制全部日志',
+                icon: const Icon(Icons.copy_all_rounded),
+                onPressed: logs.isEmpty
+                    ? null
+                    : () {
+                        final all = logs.map((e) => e.format()).join('\n');
+                        Clipboard.setData(ClipboardData(text: all));
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          const SnackBar(content: Text('已复制全部诊断日志')),
+                        );
+                      },
+              ),
+              IconButton(
+                tooltip: '清空日志',
+                icon: const Icon(Icons.delete_outline_rounded),
+                onPressed: logs.isEmpty ? null : controller.clearLogs,
+              ),
+            ],
+          ),
+          body: SafeArea(
+            child: logs.isEmpty
+                ? Center(
+                    child: Text(
+                      '暂无连接日志',
+                      style: theme.textTheme.bodyMedium?.copyWith(
+                        color: theme.colorScheme.onSurfaceVariant,
+                      ),
+                    ),
+                  )
+                : ListView.separated(
+                    padding: const EdgeInsets.all(12),
+                    itemCount: logs.length,
+                    separatorBuilder: (_, _) => const SizedBox(height: 4),
+                    itemBuilder: (_, idx) {
+                      final entry = logs[logs.length - 1 - idx];
+                      return SelectableText(
+                        entry.format(),
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          fontFamily: 'monospace',
+                          fontSize: 12,
+                        ),
+                      );
+                    },
+                  ),
+          ),
+        );
+      },
+    );
+  }
+}

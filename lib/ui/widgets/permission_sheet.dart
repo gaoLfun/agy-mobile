@@ -1,0 +1,122 @@
+import 'package:material_ui/material_ui.dart';
+
+import '../../core/acp_models.dart';
+
+/// 嵌入式权限审批卡片（位于输入框正上方，不与 iOS 键盘打架、不遮挡上下文）。
+class PermissionBanner extends StatelessWidget {
+  final PermissionRequestItem request;
+  final void Function(String? optionId) onAnswer;
+
+  const PermissionBanner({
+    super.key,
+    required this.request,
+    required this.onAnswer,
+  });
+
+  String _localizeOptionName(PermissionOptionItem opt) {
+    switch (opt.kind) {
+      case 'allow_once':
+        return '允许一次';
+      case 'allow_always':
+        return '始终允许';
+      case 'reject_once':
+        return '拒绝';
+      case 'reject_always':
+        return '始终拒绝';
+      default:
+        return opt.name;
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Container(
+      margin: const EdgeInsets.fromLTRB(12, 6, 12, 6),
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: theme.colorScheme.tertiaryContainer.withValues(alpha: 0.7),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(
+          color: theme.colorScheme.tertiary.withValues(alpha: 0.6),
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Row(
+            children: [
+              Icon(
+                Icons.verified_user_outlined,
+                size: 18,
+                color: theme.colorScheme.onTertiaryContainer,
+              ),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  '权限审批：${request.title}',
+                  style: theme.textTheme.titleSmall?.copyWith(
+                    color: theme.colorScheme.onTertiaryContainer,
+                    fontWeight: FontWeight.w600,
+                  ),
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+            ],
+          ),
+          if (request.detail.trim().isNotEmpty) ...[
+            const SizedBox(height: 8),
+            ConstrainedBox(
+              constraints: const BoxConstraints(maxHeight: 96),
+              child: SingleChildScrollView(
+                child: Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(8),
+                  decoration: BoxDecoration(
+                    color: theme.colorScheme.surface.withValues(alpha: 0.8),
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                  child: Text(
+                    request.detail,
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      fontFamily: 'monospace',
+                      fontSize: 12,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ],
+          const SizedBox(height: 10),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: request.options.map((opt) {
+              final isAllow = opt.kind.startsWith('allow');
+              final label = _localizeOptionName(opt);
+              return isAllow
+                  ? FilledButton.tonal(
+                      onPressed: () => onAnswer(opt.optionId),
+                      style: FilledButton.styleFrom(
+                        minimumSize: const Size(84, 38),
+                        padding: const EdgeInsets.symmetric(horizontal: 14),
+                      ),
+                      child: Text(label),
+                    )
+                  : OutlinedButton(
+                      onPressed: () => onAnswer(opt.optionId),
+                      style: OutlinedButton.styleFrom(
+                        minimumSize: const Size(76, 38),
+                        padding: const EdgeInsets.symmetric(horizontal: 14),
+                      ),
+                      child: Text(label),
+                    );
+            }).toList(),
+          ),
+        ],
+      ),
+    );
+  }
+}

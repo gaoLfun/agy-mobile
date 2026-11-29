@@ -1,0 +1,236 @@
+import 'package:agy_mobile/core/acp_models.dart';
+import 'package:agy_mobile/core/app_controller.dart';
+import 'package:agy_mobile/core/local_store.dart';
+import 'package:agy_mobile/main.dart';
+import 'package:agy_mobile/ui/settings_screen.dart';
+import 'package:agy_mobile/ui/theme.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+/// 生成 iPhone 15 (390x844) 与 iPhone SE (375x667) 真中文像素截图，
+/// 严格校验零 RenderFlex overflow、零按钮漂移。
+void main() {
+  Future<void> setViewport(WidgetTester tester, Size size) async {
+    tester.view.physicalSize = size;
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+  }
+
+  AppController buildRichController({bool withPermission = false}) {
+    final ctrl = AppController(store: MemoryLocalStore());
+    ctrl.seedForTest(
+      config: const ServerConfig(
+        name: '主控服务器',
+        scheme: 'ws',
+        host: '100.64.0.1:8795',
+        defaultCwd: '/root',
+      ),
+      phase: ConnectionPhase.connected,
+      sessions: [
+        SessionSummary(
+          sessionId: 's1',
+          title: 'Agy 手机端原生 Flutter 方案设计',
+          cwd: '/root/workspace/agy-mobile',
+          updatedAt: DateTime(2026, 11, 29, 13, 30),
+        ),
+        SessionSummary(
+          sessionId: 's2',
+          title: '机队巡检与 Tailnet 安全核查',
+          cwd: '/root/knowledge/paseo-knowledge',
+          updatedAt: DateTime(2026, 11, 28, 22, 10),
+        ),
+        SessionSummary(
+          sessionId: 's3',
+          title: 'SPMS 政企交付质检回归',
+          cwd: '/root/workspace/SPMS',
+          updatedAt: DateTime(2026, 11, 27, 18, 0),
+        ),
+      ],
+      activeSessionId: 's1',
+      models: const [
+        SelectOption(id: 'gemini-4-neon', name: 'Gemini 4 Neon'),
+        SelectOption(id: 'gemini-4-hydrogen', name: 'Gemini 4 Hydrogen'),
+        SelectOption(id: 'gemini-3.8-flash', name: 'Gemini 3.8 Flash'),
+      ],
+      currentModelId: 'gemini-4-neon',
+      modes: const [
+        SelectOption(id: 'default', name: '默认审批'),
+        SelectOption(id: 'accept-edits', name: '自动改文件'),
+        SelectOption(id: 'auto', name: '自动执行'),
+        SelectOption(id: 'plan', name: '规划模式'),
+      ],
+      currentModeId: 'default',
+      messagesBySession: {
+        's1': [
+          ChatMessage(
+            id: 'm1',
+            role: ChatRole.user,
+            text: '帮我看一下本机 ACP 桥接是否仅监听内网，并且验证切后台不刷新。',
+            createdAt: DateTime(2026, 11, 29, 13, 25),
+          ),
+          ChatMessage(
+            id: 'm2',
+            role: ChatRole.assistant,
+            thinking: '先核查 ss 监听端口与 systemd 服务状态，再确认客户端回前台走 session/resume 不清空本地缓存。',
+            toolCalls: const [
+              ToolCallItem(
+                toolCallId: 't1',
+                title: '检查端口监听 ss -tlnp | grep 8795',
+                status: 'completed',
+                detail: 'LISTEN 0 511 100.64.0.1:8795',
+              ),
+              ToolCallItem(
+                toolCallId: 't2',
+                title: '验证子进程环境变量隔离',
+                status: 'completed',
+                detail: 'SECRET_ENV_LEAK_COUNT=0',
+              ),
+            ],
+            text: '已完成核查，结果如下：\n\n'
+                '- **监听范围**：仅绑定内网网卡 `8795` 端口，公网 0 暴露。\n'
+                '- **零刷新重连**：切后台回来优先执行 `session/resume`，本地历史秒开不闪烁。\n\n'
+                '```bash\nflutter test --update-goldens\n```',
+            createdAt: DateTime(2026, 11, 29, 13, 26),
+          ),
+        ],
+      },
+      permissions: withPermission
+          ? const [
+              PermissionRequestItem(
+                rpcId: 42,
+                sessionId: 's1',
+                title: '执行终端命令',
+                detail: 'git status && flutter analyze',
+                options: [
+                  PermissionOptionItem(
+                    optionId: 'allow_once',
+                    name: 'Allow once',
+                    kind: 'allow_once',
+                  ),
+                  PermissionOptionItem(
+                    optionId: 'allow_always',
+                    name: 'Allow always',
+                    kind: 'allow_always',
+                  ),
+                  PermissionOptionItem(
+                    optionId: 'reject_once',
+                    name: 'Reject',
+                    kind: 'reject_once',
+                  ),
+                ],
+              ),
+            ]
+          : const [],
+      logs: [
+        DiagLogEntry(
+          time: DateTime(2026, 11, 29, 13, 20, 1),
+          level: 'INFO',
+          message: '正在连接 ws://100.64.0.1:8795 (clientId=agy-ios-demo)',
+        ),
+        DiagLogEntry(
+          time: DateTime(2026, 11, 29, 13, 20, 2),
+          level: 'INFO',
+          message: '初始化成功: Antigravity ACP Server 1.5.20',
+        ),
+        DiagLogEntry(
+          time: DateTime(2026, 11, 29, 13, 20, 3),
+          level: 'INFO',
+          message: '已静默附着会话 s1（0 清屏）',
+        ),
+      ],
+    );
+    return ctrl;
+  }
+
+  testWidgets('01_setup_guide (iPhone 15 390x844)', (tester) async {
+    await setViewport(tester, const Size(390, 844));
+    final ctrl = AppController(store: MemoryLocalStore());
+    await tester.pumpWidget(AgyMobileApp(controller: ctrl));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    await expectLater(
+      find.byType(AgyMobileApp),
+      matchesGoldenFile('goldens/01_setup_guide.png'),
+    );
+    ctrl.dispose();
+  });
+
+  testWidgets('02_chat_rich (iPhone 15 390x844)', (tester) async {
+    await setViewport(tester, const Size(390, 844));
+    final ctrl = buildRichController();
+    await tester.pumpWidget(AgyMobileApp(controller: ctrl));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    await expectLater(
+      find.byType(AgyMobileApp),
+      matchesGoldenFile('goldens/02_chat_rich.png'),
+    );
+    ctrl.dispose();
+  });
+
+  testWidgets('03_chat_permission_se (iPhone SE 375x667 窄屏审批)', (tester) async {
+    await setViewport(tester, const Size(375, 667));
+    final ctrl = buildRichController(withPermission: true);
+    await tester.pumpWidget(AgyMobileApp(controller: ctrl));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    await expectLater(
+      find.byType(AgyMobileApp),
+      matchesGoldenFile('goldens/03_chat_permission_se.png'),
+    );
+    ctrl.dispose();
+  });
+
+  testWidgets('04_session_drawer (iPhone 15 390x844 抽屉)', (tester) async {
+    await setViewport(tester, const Size(390, 844));
+    final ctrl = buildRichController();
+    await tester.pumpWidget(AgyMobileApp(controller: ctrl));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('会话列表'));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    await expectLater(
+      find.byType(AgyMobileApp),
+      matchesGoldenFile('goldens/04_session_drawer.png'),
+    );
+    ctrl.dispose();
+  });
+
+  testWidgets('05_settings (iPhone 15 390x844 设置页)', (tester) async {
+    await setViewport(tester, const Size(390, 844));
+    final ctrl = buildRichController();
+    await tester.pumpWidget(
+      MaterialApp(
+        debugShowCheckedModeBanner: false,
+        theme: AgyTheme.light(),
+        home: SettingsScreen(controller: ctrl),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    await expectLater(
+      find.byType(MaterialApp),
+      matchesGoldenFile('goldens/05_settings.png'),
+    );
+    ctrl.dispose();
+  });
+
+  testWidgets('06_diag_logs (iPhone 15 390x844 诊断日志)', (tester) async {
+    await setViewport(tester, const Size(390, 844));
+    final ctrl = buildRichController();
+    await tester.pumpWidget(
+      MaterialApp(
+        debugShowCheckedModeBanner: false,
+        theme: AgyTheme.light(),
+        home: DiagnosticLogsScreen(controller: ctrl),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    await expectLater(
+      find.byType(MaterialApp),
+      matchesGoldenFile('goldens/06_diag_logs.png'),
+    );
+    ctrl.dispose();
+  });
+}
