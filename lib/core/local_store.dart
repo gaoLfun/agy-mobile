@@ -19,8 +19,11 @@ abstract class LocalStore {
   Future<String> loadToken();
   Future<void> saveToken(String token);
   Future<String> getOrCreateClientId();
-  Future<String?> loadLastSessionId();
-  Future<void> saveLastSessionId(String? sessionId);
+  Future<String?> loadLastSessionId({String serverId = 'default'});
+  Future<void> saveLastSessionId(
+    String? sessionId, {
+    String serverId = 'default',
+  });
   Future<List<SessionSummary>> loadSessions({String serverId = 'default'});
   Future<void> saveSessions(
     List<SessionSummary> sessions, {
@@ -92,6 +95,11 @@ class DeviceLocalStore implements LocalStore {
   String _normServerId(String serverId) {
     final trimmed = serverId.trim();
     return trimmed.isEmpty ? 'default' : trimmed;
+  }
+
+  String _lastSessionKey(String serverId) {
+    final sid = _normServerId(serverId);
+    return sid == 'default' ? _kLastSession : '${_kLastSession}_$sid';
   }
 
   String _pinnedKey(String serverId) {
@@ -277,14 +285,19 @@ class DeviceLocalStore implements LocalStore {
   }
 
   @override
-  Future<String?> loadLastSessionId() async => _prefs?.getString(_kLastSession);
+  Future<String?> loadLastSessionId({String serverId = 'default'}) async =>
+      _prefs?.getString(_lastSessionKey(serverId));
 
   @override
-  Future<void> saveLastSessionId(String? sessionId) async {
+  Future<void> saveLastSessionId(
+    String? sessionId, {
+    String serverId = 'default',
+  }) async {
+    final key = _lastSessionKey(serverId);
     if (sessionId == null || sessionId.isEmpty) {
-      await _prefs?.remove(_kLastSession);
+      await _prefs?.remove(key);
     } else {
-      await _prefs?.setString(_kLastSession, sessionId);
+      await _prefs?.setString(key, sessionId);
     }
   }
 

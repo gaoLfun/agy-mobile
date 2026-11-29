@@ -44,6 +44,9 @@ mixin _ServerProfileMixin on _AppControllerState {
     _localPromptInFlight.clear();
     _reconcileAfterTurnFinish.clear();
     _turnNotifiedSessions.clear();
+    remoteRunningSessionIds = const {};
+    remoteWaitingApprovalSessionIds = const {};
+    _receivedBridgeStatusSnapshot = false;
     _reconnectNeedsReconcile = false;
     _expandedProjectCwds.clear();
     _drawerExpandInitialized = false;
@@ -65,8 +68,20 @@ mixin _ServerProfileMixin on _AppControllerState {
     pinnedSessionIds = Set.unmodifiable(
       await store.loadPinnedSessionIds(serverId: _currentServerId),
     );
-    activeSessionId = null;
     _messagesBySession.clear();
+    final savedLastSid =
+        await store.loadLastSessionId(serverId: _currentServerId);
+    activeSessionId =
+        (savedLastSid != null && savedLastSid.isNotEmpty) ? savedLastSid : null;
+    if (activeSessionId != null) {
+      final cached = await store.loadMessages(
+        activeSessionId!,
+        serverId: _currentServerId,
+      );
+      if (cached.isNotEmpty) {
+        _messagesBySession[activeSessionId!] = cached;
+      }
+    }
     availableModels = const [];
     currentModelId = null;
     _modelConfigOptionId = null;
@@ -155,6 +170,9 @@ mixin _ServerProfileMixin on _AppControllerState {
     _localPromptInFlight.clear();
     _reconcileAfterTurnFinish.clear();
     _turnNotifiedSessions.clear();
+    remoteRunningSessionIds = const {};
+    remoteWaitingApprovalSessionIds = const {};
+    _receivedBridgeStatusSnapshot = false;
     _reconnectNeedsReconcile = false;
     _expandedProjectCwds.clear();
     _drawerExpandInitialized = false;

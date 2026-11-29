@@ -49,6 +49,11 @@ mixin _SessionSyncMixin on _AppControllerState {
       await refreshSessions(allowAutoSync: false);
       if (_disposed) return;
       unawaited(refreshBridgeNotifyConfig());
+      if (_reconnectNeedsReconcile) {
+        // 后台并发运行中的全部会话均挂入收尾对齐集合，避免漏掉非当前聚焦会话
+        _reconcileAfterTurnFinish.addAll(remoteRunningSessionIds);
+        _reconcileAfterTurnFinish.addAll(remoteWaitingApprovalSessionIds);
+      }
       final sid = activeSessionId;
       if (sid != null && sid.isNotEmpty) {
         final bridgeRunning = remoteRunningSessionIds.contains(sid) ||
@@ -154,7 +159,10 @@ mixin _SessionSyncMixin on _AppControllerState {
     unawaited(store.saveSessions(list, serverId: _currentServerId));
     if (activeSessionId == null && sessions.isNotEmpty) {
       activeSessionId = sessions.first.sessionId;
-      unawaited(store.saveLastSessionId(activeSessionId));
+      unawaited(store.saveLastSessionId(
+        activeSessionId,
+        serverId: _currentServerId,
+      ));
       final cached = await store.loadMessages(
         activeSessionId!,
         serverId: _currentServerId,
@@ -181,7 +189,7 @@ mixin _SessionSyncMixin on _AppControllerState {
     activeSessionId = sessionId;
     activeContextTokens = 0;
     activeContextLimit = 1000000;
-    unawaited(store.saveLastSessionId(sessionId));
+    unawaited(store.saveLastSessionId(sessionId, serverId: _currentServerId));
 
     if (!_messagesBySession.containsKey(sessionId)) {
       final cached = await store.loadMessages(
@@ -255,7 +263,10 @@ mixin _SessionSyncMixin on _AppControllerState {
         overrideMs: now.millisecondsSinceEpoch,
       );
       unawaited(store.saveSessions(sessions, serverId: _currentServerId));
-      unawaited(store.saveLastSessionId(meta.sessionId));
+      unawaited(store.saveLastSessionId(
+        meta.sessionId,
+        serverId: _currentServerId,
+      ));
       _notifySafe();
     } catch (e) {
       _addLog('ERROR', '新建会话失败: $e');
@@ -505,14 +516,19 @@ mixin _SessionSyncMixin on _AppControllerState {
     if (isReconnect && needsReconcile) {
       _reconnectNeedsReconcile = true;
       if (_connectInFlight == null && isConnected) {
+        // 后台并发运行中的全部会话均挂入收尾对齐集合，避免漏掉非当前聚焦会话
+        _reconcileAfterTurnFinish.addAll(remoteRunningSessionIds);
+        _reconcileAfterTurnFinish.addAll(remoteWaitingApprovalSessionIds);
         final sid = activeSessionId;
         if (sid != null && sid.isNotEmpty) {
           if (isSessionActiveOrRunning(sid)) {
             _reconcileAfterTurnFinish.add(sid);
           } else {
-            _reconnectNeedsReconcile = false;
             unawaited(reloadSessionHistory(sid, true));
           }
+        }
+        if (_receivedBridgeStatusSnapshot) {
+          _reconnectNeedsReconcile = false;
         }
       }
     }
@@ -545,6 +561,13 @@ mixin _SessionSyncMixin on _AppControllerState {
         _turnNotifiedSessions.remove(sid);
       }
       _sendingSessionIds.add(sid);
+    }
+    if (_reconnectNeedsReconcile) {
+      _reconcileAfterTurnFinish.addAll(runningIds);
+      _reconcileAfterTurnFinish.addAll(waitingApprovalIds);
+      if (_connectInFlight == null) {
+        _reconnectNeedsReconcile = false;
+      }
     }
     _notifySafe();
   }

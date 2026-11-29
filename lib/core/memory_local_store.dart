@@ -71,11 +71,27 @@ class MemoryLocalStore implements LocalStore {
   @override
   Future<String> getOrCreateClientId() async => clientId;
 
-  @override
-  Future<String?> loadLastSessionId() async => lastSessionId;
+  final Map<String, String?> _lastSessionIdByServer = {};
 
   @override
-  Future<void> saveLastSessionId(String? s) async => lastSessionId = s;
+  Future<String?> loadLastSessionId({String serverId = 'default'}) async {
+    final sid = _normServerId(serverId);
+    if (sid == 'default') return lastSessionId;
+    return _lastSessionIdByServer[sid];
+  }
+
+  @override
+  Future<void> saveLastSessionId(
+    String? s, {
+    String serverId = 'default',
+  }) async {
+    final sid = _normServerId(serverId);
+    if (sid == 'default') {
+      lastSessionId = s;
+    } else {
+      _lastSessionIdByServer[sid] = s;
+    }
+  }
 
   @override
   Future<List<SessionSummary>> loadSessions({

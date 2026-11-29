@@ -297,7 +297,7 @@ class AppController extends _AppControllerState
       await store.loadPinnedSessionIds(serverId: _currentServerId),
     );
     preferences = await store.loadPreferences();
-    final lastSid = await store.loadLastSessionId();
+    final lastSid = await store.loadLastSessionId(serverId: _currentServerId);
     if (lastSid != null && lastSid.isNotEmpty) {
       activeSessionId = lastSid;
       final cached = await store.loadMessages(
@@ -625,6 +625,9 @@ class AppController extends _AppControllerState
   }
 
   void _handlePermissionRequest(PermissionRequestItem req) {
+    if (_permissionQueue.any((p) => p.rpcId == req.rpcId)) {
+      return;
+    }
     _permissionQueue.add(req);
     _notifySafe();
     if (_inBackground && preferences.localNotificationsEnabled) {

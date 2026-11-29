@@ -5,6 +5,7 @@ import UserNotifications
 @main
 @objc class AppDelegate: FlutterAppDelegate, FlutterImplicitEngineDelegate {
   private var backgroundTaskID: UIBackgroundTaskIdentifier = .invalid
+  private var lifecycleObservers: [NSObjectProtocol] = []
 
   private func endBackgroundTaskIfNeeded(_ application: UIApplication) {
     if backgroundTaskID != .invalid {
@@ -14,17 +15,18 @@ import UserNotifications
     }
   }
 
-  override func applicationDidEnterBackground(_ application: UIApplication) {
-    super.applicationDidEnterBackground(application)
+  private func beginBackgroundGraceTask(_ application: UIApplication) {
     endBackgroundTaskIfNeeded(application)
     backgroundTaskID = application.beginBackgroundTask(withName: "AgyBackgroundGrace") { [weak self] in
       self?.endBackgroundTaskIfNeeded(application)
     }
   }
 
-  override func applicationWillEnterForeground(_ application: UIApplication) {
-    super.applicationWillEnterForeground(application)
-    endBackgroundTaskIfNeeded(application)
+  deinit {
+    for obs in lifecycleObservers {
+      NotificationCenter.default.removeObserver(obs)
+    }
+    lifecycleObservers.removeAll()
   }
 
   override func application(
@@ -34,6 +36,27 @@ import UserNotifications
     if #available(iOS 10.0, *) {
       UNUserNotificationCenter.current().delegate = self as? UNUserNotificationCenterDelegate
     }
+    // UIScene 模式下 AppDelegate.applicationDidEnterBackground 不会被调用，
+    // 改用 NotificationCenter 监听确保 iOS 13+ 切后台均能申请 30s 宽限任务。
+    let center = NotificationCenter.default
+    lifecycleObservers.append(
+      center.addObserver(
+        forName: UIApplication.didEnterBackgroundNotification,
+        object: nil,
+        queue: .main
+      ) { [weak self] _ in
+        self?.beginBackgroundGraceTask(UIApplication.shared)
+      }
+    )
+    lifecycleObservers.append(
+      center.addObserver(
+        forName: UIApplication.willEnterForegroundNotification,
+        object: nil,
+        queue: .main
+      ) { [weak self] _ in
+        self?.endBackgroundTaskIfNeeded(UIApplication.shared)
+      }
+    )
     return super.application(application, didFinishLaunchingWithOptions: launchOptions)
   }
 
