@@ -29,8 +29,12 @@ class SessionDrawer extends StatefulWidget {
 
 class _SessionDrawerState extends State<SessionDrawer> {
   String _query = '';
+  bool _onlyActive = false;
 
-  bool _matchesQuery(SessionSummary s) {
+  bool _matchesFilter(AppController ctrl, SessionSummary s) {
+    if (_onlyActive && !ctrl.isSessionActiveOrRunning(s.sessionId)) {
+      return false;
+    }
     final q = _query.trim().toLowerCase();
     if (q.isEmpty) return true;
     return s.title.toLowerCase().contains(q) ||
@@ -53,8 +57,11 @@ class _SessionDrawerState extends State<SessionDrawer> {
     final prefs = ctrl.preferences;
     final tier = ctrl.tierName?.trim() ?? '';
 
+    final activeTaskCount = ctrl.sessions
+        .where((s) => ctrl.isSessionActiveOrRunning(s.sessionId))
+        .length;
     final pinnedItems = ctrl.sessions
-        .where((s) => ctrl.isPinned(s.sessionId) && _matchesQuery(s))
+        .where((s) => ctrl.isPinned(s.sessionId) && _matchesFilter(ctrl, s))
         .toList()
       ..sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
 
@@ -268,6 +275,68 @@ class _SessionDrawerState extends State<SessionDrawer> {
                 ),
               ),
             ),
+            if (activeTaskCount > 0 || _onlyActive)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(14, 0, 14, 8),
+                child: InkWell(
+                  borderRadius: BorderRadius.circular(10),
+                  onTap: () => setState(() => _onlyActive = !_onlyActive),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 6,
+                    ),
+                    decoration: BoxDecoration(
+                      color: _onlyActive
+                          ? const Color(0xFF2563EB).withValues(alpha: 0.14)
+                          : theme.colorScheme.surfaceContainerHighest
+                              .withValues(alpha: 0.5),
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(
+                        color: _onlyActive
+                            ? const Color(0xFF2563EB).withValues(alpha: 0.55)
+                            : theme.colorScheme.outlineVariant
+                                .withValues(alpha: 0.45),
+                      ),
+                    ),
+                    child: Row(
+                      children: [
+                        Container(
+                          width: 7,
+                          height: 7,
+                          decoration: const BoxDecoration(
+                            color: Color(0xFF2563EB),
+                            shape: BoxShape.circle,
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        Expanded(
+                          child: Text(
+                            '仅看活跃任务 ($activeTaskCount)',
+                            style: theme.textTheme.labelMedium?.copyWith(
+                              color: _onlyActive
+                                  ? const Color(0xFF2563EB)
+                                  : theme.colorScheme.onSurface,
+                              fontWeight: _onlyActive
+                                  ? FontWeight.w600
+                                  : FontWeight.w500,
+                            ),
+                          ),
+                        ),
+                        Icon(
+                          _onlyActive
+                              ? Icons.filter_alt_rounded
+                              : Icons.filter_alt_outlined,
+                          size: 16,
+                          color: _onlyActive
+                              ? const Color(0xFF2563EB)
+                              : theme.colorScheme.onSurfaceVariant,
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
             const Divider(height: 1),
             Expanded(
               child: _buildSessionList(
@@ -292,19 +361,33 @@ class _SessionDrawerState extends State<SessionDrawer> {
     final theme = Theme.of(context);
     final groups = ctrl.groupedSessions;
     final hasAnyVisible = groupByProject
-        ? groups.any((g) => g.sessions.any(_matchesQuery))
-        : ctrl.sessions.any(_matchesQuery);
+        ? groups.any((g) => g.sessions.any((s) => _matchesFilter(ctrl, s)))
+        : ctrl.sessions.any((s) => _matchesFilter(ctrl, s));
 
     if (!hasAnyVisible && pinnedItems.isEmpty) {
       return Center(
         child: Padding(
           padding: const EdgeInsets.all(24),
-          child: Text(
-            ctrl.isConnected ? '暂无历史会话' : '连接服务器后将显示本机历史会话',
-            style: theme.textTheme.bodySmall?.copyWith(
-              color: theme.colorScheme.onSurfaceVariant,
-            ),
-            textAlign: TextAlign.center,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                _onlyActive
+                    ? '当前没有进行中或待审批的会话'
+                    : (ctrl.isConnected ? '暂无历史会话' : '连接服务器后将显示本机历史会话'),
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: theme.colorScheme.onSurfaceVariant,
+                ),
+                textAlign: TextAlign.center,
+              ),
+              if (_onlyActive) ...[
+                const SizedBox(height: 8),
+                TextButton(
+                  onPressed: () => setState(() => _onlyActive = false),
+                  child: const Text('查看全部会话'),
+                ),
+              ],
+            ],
           ),
         ),
       );
@@ -342,9 +425,10 @@ class _SessionDrawerState extends State<SessionDrawer> {
     }
 
     if (groupByProject) {
-      final hasQuery = _query.trim().isNotEmpty;
+      final forceExpand = _query.trim().isNotEmpty || _onlyActive;
       for (final group in groups) {
-        final visible = group.sessions.where(_matchesQuery).toList();
+        final visible =
+            group.sessions.where((s) => _matchesFilter(ctrl, s)).toList();
         if (visible.isEmpty) continue;
         final hasWaitingApproval = visible.any(
           (s) => ctrl.sessionStatusOf(s.sessionId) ==
@@ -353,7 +437,7 @@ class _SessionDrawerState extends State<SessionDrawer> {
         final hasRunning = visible.any(
           (s) => ctrl.sessionStatusOf(s.sessionId) == SessionRunStatus.running,
         );
-        final collapsed = !hasQuery && !ctrl.isProjectGroupExpanded(group);
+        final collapsed = !forceExpand && !ctrl.isProjectGroupExpanded(group);
         children.add(
           ProjectGroupHeader(
             projectName: group.projectName,
@@ -390,7 +474,7 @@ class _SessionDrawerState extends State<SessionDrawer> {
       }
     } else {
       final unpinned = ctrl.sessions
-          .where((s) => !ctrl.isPinned(s.sessionId) && _matchesQuery(s))
+          .where((s) => !ctrl.isPinned(s.sessionId) && _matchesFilter(ctrl, s))
           .toList()
         ..sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
       if (pinnedItems.isNotEmpty && unpinned.isNotEmpty) {

@@ -24,6 +24,8 @@
 	<string>Agy 需要访问本地或内网设备以连接你的 ACP 服务。</string>
 	<key>NSPhotoLibraryUsageDescription</key>
 	<string>Agy 需要访问相册以向对话附加图片。</string>
+	<key>NSCameraUsageDescription</key>
+	<string>Agy 需要使用相机拍摄照片以附加到对话。</string>
 	<key>CFBundleExecutable</key>
 	<string>$(EXECUTABLE_NAME)</string>
 	<key>CFBundleIdentifier</key>

@@ -54,7 +54,8 @@ mixin _ServerProfileMixin on _AppControllerState {
     _stagingMessages.clear();
     _reloadInFlight.clear();
     _permissionQueue.clear();
-    _queuedPrompts.clear();
+    _queuedPromptsBySession.clear();
+    _sendingSessionIds.clear();
 
     activeServerId = target.id;
     config = target.config;
@@ -152,7 +153,8 @@ mixin _ServerProfileMixin on _AppControllerState {
     _stagingMessages.clear();
     _reloadInFlight.clear();
     _permissionQueue.clear();
-    _queuedPrompts.clear();
+    _queuedPromptsBySession.clear();
+    _sendingSessionIds.clear();
 
     activeServerId = null;
     config = const ServerConfig();

@@ -77,7 +77,7 @@ abstract class _AppControllerState extends ChangeNotifier {
   final List<DiagLogEntry> _logs = [];
   final List<DiagLogEntry> _rawTrafficLogs = [];
   bool captureRawTraffic = false;
-  final List<QueuedPromptItem> _queuedPrompts = [];
+  final Map<String, List<QueuedPromptItem>> _queuedPromptsBySession = {};
 
   UsageStatsReport? usageStats;
   String usageRange = '7d';
@@ -88,8 +88,7 @@ abstract class _AppControllerState extends ChangeNotifier {
   List<BookmarkedMessage> bookmarks = const [];
   BridgeNotifyConfig bridgeNotifyConfig = const BridgeNotifyConfig();
 
-  bool isSending = false;
-  String? _sendingSessionId;
+  final Set<String> _sendingSessionIds = {};
   bool isLoadingHistory = false;
   Set<String> remoteRunningSessionIds = const {};
   Set<String> remoteWaitingApprovalSessionIds = const {};
@@ -157,12 +156,36 @@ abstract class _AppControllerState extends ChangeNotifier {
   Future<void> connectAndSync();
   Future<void> _refreshActiveContextUsage(String sid);
 
+  bool isSessionSending(String sid) =>
+      _sendingSessionIds.contains(sid) ||
+      remoteRunningSessionIds.contains(sid) ||
+      remoteWaitingApprovalSessionIds.contains(sid);
+
+  /// 当前活跃会话是否正在生成/执行（按 sessionId 隔离，切换其他会话互不干扰）。
+  bool get isSending =>
+      activeSessionId != null && isSessionSending(activeSessionId!);
+
+  @visibleForTesting
+  set isSending(bool value) {
+    final sid = activeSessionId ?? 'default';
+    if (value) {
+      _sendingSessionIds.add(sid);
+    } else {
+      _sendingSessionIds.remove(sid);
+    }
+  }
+
+  bool get hasAnySendingSession =>
+      _sendingSessionIds.isNotEmpty ||
+      remoteRunningSessionIds.isNotEmpty ||
+      remoteWaitingApprovalSessionIds.isNotEmpty;
+
   SessionRunStatus sessionStatusOf(String sid) {
     if (_permissionQueue.any((p) => p.sessionId == sid) ||
         remoteWaitingApprovalSessionIds.contains(sid)) {
       return SessionRunStatus.waitingApproval;
     }
-    if ((isSending && (_sendingSessionId == sid || activeSessionId == sid)) ||
+    if (_sendingSessionIds.contains(sid) ||
         remoteRunningSessionIds.contains(sid)) {
       return SessionRunStatus.running;
     }
@@ -209,7 +232,11 @@ class AppController extends _AppControllerState
 
   List<DiagLogEntry> get logs => List.unmodifiable(_logs);
 
-  List<QueuedPromptItem> get queuedPrompts => List.unmodifiable(_queuedPrompts);
+  List<QueuedPromptItem> get queuedPrompts {
+    final sid = activeSessionId;
+    if (sid == null) return const [];
+    return List.unmodifiable(_queuedPromptsBySession[sid] ?? const []);
+  }
 
   String get currentModelLabel {
     if (currentModelId == null) return '模型';
@@ -448,9 +475,10 @@ class AppController extends _AppControllerState
     }
     if (activeServerId != null) this.activeServerId = activeServerId;
     if (queuedPrompts != null) {
-      _queuedPrompts
-        ..clear()
-        ..addAll(queuedPrompts);
+      final targetSid = activeSessionId ?? this.activeSessionId ?? 'default';
+      _queuedPromptsBySession[targetSid] = List<QueuedPromptItem>.from(
+        queuedPrompts,
+      );
     }
     if (usageStats != null) this.usageStats = usageStats;
     if (rawTrafficLogs != null) {
@@ -525,19 +553,15 @@ class AppController extends _AppControllerState
             remoteWaitingApprovalSessionIds.contains(sid);
         if (bridgeRunning) {
           // 保护运行中任务：重连发现服务端仍在跑，绝不触发 session/load 或热重启，直接无缝续流
-          isSending = true;
-          _sendingSessionId = sid;
+          _sendingSessionIds.add(sid);
           _materializedSessions.add(sid);
           _addLog('INFO', '会话 $sid 正在桥接端执行中，保持流式续接（已跳过重载）');
           _notifySafe();
         } else {
           // 若桥接明确回报无运行中任务，说明后台期间本轮已结束，先复位本地发送态再决定是否拉新
           if (_receivedBridgeStatusSnapshot &&
-              isSending &&
-              _sendingSessionId == sid) {
+              _sendingSessionIds.remove(sid)) {
             _finalizeMessageList(_messagesBySession[sid]);
-            isSending = false;
-            _sendingSessionId = null;
             _notifySafe();
           }
           final hasLocal = _messagesBySession[sid]?.isNotEmpty ?? false;
@@ -600,9 +624,13 @@ class AppController extends _AppControllerState
   }
 
   void removeQueuedPrompt(String id) {
-    final before = _queuedPrompts.length;
-    _queuedPrompts.removeWhere((e) => e.id == id);
-    if (_queuedPrompts.length != before) {
+    var removed = false;
+    for (final q in _queuedPromptsBySession.values) {
+      final before = q.length;
+      q.removeWhere((e) => e.id == id);
+      if (q.length != before) removed = true;
+    }
+    if (removed) {
       _notifySafe();
     }
   }
@@ -614,16 +642,27 @@ class AppController extends _AppControllerState
     final text = rawText.trim();
     if (text.isEmpty && images.isEmpty) return;
 
-    if (isSending) {
-      _queuedPrompts.add(QueuedPromptItem(
-        id: 'q-${DateTime.now().millisecondsSinceEpoch}-${_msgSeq++}',
-        text: text,
-        images: List.unmodifiable(images),
-        createdAt: DateTime.now(),
-      ));
-      if (activeSessionId != null) {
-        unawaited(store.saveDraft(activeSessionId!, ''));
+    if (activeSessionId == null) {
+      if (!isConnected) {
+        errorMessage = '当前未连接到服务器';
+        _notifySafe();
+        return;
       }
+      await createNewSession();
+      if (activeSessionId == null) return;
+    }
+    final sid = activeSessionId!;
+
+    if (isSessionSending(sid)) {
+      _queuedPromptsBySession.putIfAbsent(sid, () => []).add(
+        QueuedPromptItem(
+          id: 'q-${DateTime.now().millisecondsSinceEpoch}-${_msgSeq++}',
+          text: text,
+          images: List.unmodifiable(images),
+          createdAt: DateTime.now(),
+        ),
+      );
+      unawaited(store.saveDraft(sid, ''));
       _notifySafe();
       return;
     }
@@ -634,25 +673,26 @@ class AppController extends _AppControllerState
       return;
     }
 
-    await _sendSingleTurn(text, images: images);
+    await _sendSingleTurn(sid, text, images: images);
+    await _drainSessionQueue(sid);
+  }
 
-    while (!_disposed && _queuedPrompts.isNotEmpty && isConnected) {
-      final next = _queuedPrompts.removeAt(0);
+  Future<void> _drainSessionQueue(String sid) async {
+    while (!_disposed &&
+        isConnected &&
+        !isSessionSending(sid) &&
+        (_queuedPromptsBySession[sid]?.isNotEmpty ?? false)) {
+      final next = _queuedPromptsBySession[sid]!.removeAt(0);
       _notifySafe();
-      await _sendSingleTurn(next.text, images: next.images);
+      await _sendSingleTurn(sid, next.text, images: next.images);
     }
   }
 
   Future<void> _sendSingleTurn(
+    String sid,
     String text, {
     List<ChatImageAttachment> images = const [],
   }) async {
-    if (activeSessionId == null) {
-      await createNewSession();
-      if (activeSessionId == null) return;
-    }
-    final sid = activeSessionId!;
-
     final inflight = _resumingCompleters[sid];
     if (inflight != null && !inflight.isCompleted) {
       await inflight.future.timeout(
@@ -679,8 +719,7 @@ class AppController extends _AppControllerState
       createdAt: DateTime.now(),
     );
     list.add(userMsg);
-    isSending = true;
-    _sendingSessionId = sid;
+    _sendingSessionIds.add(sid);
     errorMessage = null;
     _notifySafe();
     unawaited(store.saveMessages(sid, list, serverId: _currentServerId));
@@ -762,10 +801,7 @@ class AppController extends _AppControllerState
     } finally {
       if (!stillRunningRemotely) {
         _finalizeMessageList(_messagesBySession[sid]);
-        if (_sendingSessionId == sid) {
-          _sendingSessionId = null;
-        }
-        isSending = false;
+        _sendingSessionIds.remove(sid);
       }
       unawaited(store.saveMessages(
         sid,
@@ -1003,7 +1039,7 @@ class AppController extends _AppControllerState
 
   void _handleBridgeEvent(bool isReconnect, String cid) {
     if (cid.isNotEmpty) clientId = cid;
-    if (isReconnect && isSending) {
+    if (isReconnect && hasAnySendingSession) {
       _reconnectedDuringSend = true;
     }
   }
@@ -1024,11 +1060,11 @@ class AppController extends _AppControllerState
     _receivedBridgeStatusSnapshot = true;
     remoteRunningSessionIds = Set.unmodifiable(runningIds);
     remoteWaitingApprovalSessionIds = Set.unmodifiable(waitingApprovalIds);
-    final sid = activeSessionId;
-    if (sid != null &&
-        (runningIds.contains(sid) || waitingApprovalIds.contains(sid))) {
-      isSending = true;
-      _sendingSessionId = sid;
+    for (final sid in runningIds) {
+      _sendingSessionIds.add(sid);
+    }
+    for (final sid in waitingApprovalIds) {
+      _sendingSessionIds.add(sid);
     }
     _notifySafe();
   }
@@ -1047,9 +1083,8 @@ class AppController extends _AppControllerState
       sid,
       overrideMs: DateTime.now().millisecondsSinceEpoch,
     );
-    if (_sendingSessionId == sid || (activeSessionId == sid && isSending)) {
-      if (_sendingSessionId == sid) _sendingSessionId = null;
-      isSending = false;
+    final wasSending = _sendingSessionIds.remove(sid);
+    if (wasSending || activeSessionId == sid) {
       if (!_disposed && activeSessionId == sid) {
         unawaited(_refreshActiveContextUsage(sid));
       }
@@ -1071,6 +1106,9 @@ class AppController extends _AppControllerState
     }
     if (!_disposed && isConnected) {
       unawaited(refreshSessions(allowAutoSync: false));
+      if (_queuedPromptsBySession[sid]?.isNotEmpty ?? false) {
+        unawaited(_drainSessionQueue(sid));
+      }
     }
     _notifySafe();
   }

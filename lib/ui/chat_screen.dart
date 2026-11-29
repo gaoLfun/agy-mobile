@@ -103,14 +103,16 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   }
 
   Future<void> _pickImage() async {
+    final source = await showImageSourcePickerSheet(context);
+    if (source == null || !mounted) return;
     try {
-      final attachment = await pickChatImageAttachment();
+      final attachment = await pickChatImageAttachment(source: source);
       if (attachment == null || !mounted) return;
       setState(() => _pendingImages.add(attachment));
     } catch (e) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('选取图片失败：$e')),
+        SnackBar(content: Text('获取图片失败：$e')),
       );
     }
   }
@@ -408,6 +410,8 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                   onSend: _send,
                 ),
                 onApplyCompact: () => _fillInput('/compact ', focus: true),
+                onSelectSlashCommand: (cmd) =>
+                    _fillInput('/${cmd.name} ', focus: true),
                 onSend: _send,
                 onCancel: ctrl.cancelCurrentTurn,
                 onTapModel: () => showSelectOptionSheet(

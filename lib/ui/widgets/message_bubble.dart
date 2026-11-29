@@ -6,9 +6,63 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../core/acp_models.dart';
 import '../theme.dart';
+import 'chat_status_views.dart';
 import 'code_block_builder.dart';
 import 'diff_viewer_sheet.dart';
 import 'tool_call_tile.dart';
+
+/// 全屏双指缩放查看图片弹窗。
+void showFullscreenImagePreview(
+  BuildContext context,
+  Uint8List bytes, {
+  String? title,
+}) {
+  showDialog<void>(
+    context: context,
+    barrierColor: Colors.black.withValues(alpha: 0.9),
+    builder: (ctx) => Dialog.fullscreen(
+      backgroundColor: Colors.black,
+      child: SafeArea(
+        child: Stack(
+          children: [
+            Center(
+              child: InteractiveViewer(
+                minScale: 0.8,
+                maxScale: 5.0,
+                child: Image.memory(bytes, fit: BoxFit.contain),
+              ),
+            ),
+            Positioned(
+              top: 8,
+              left: 16,
+              right: 56,
+              child: (title != null && title.trim().isNotEmpty)
+                  ? Text(
+                      title.trim(),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        color: Colors.white70,
+                        fontSize: 13,
+                      ),
+                    )
+                  : const SizedBox.shrink(),
+            ),
+            Positioned(
+              top: 4,
+              right: 8,
+              child: IconButton(
+                tooltip: '关闭预览',
+                icon: const Icon(Icons.close_rounded, color: Colors.white),
+                onPressed: () => Navigator.of(ctx).pop(),
+              ),
+            ),
+          ],
+        ),
+      ),
+    ),
+  );
+}
 
 /// 长按用户气泡弹出原生快捷操作弹窗：「编辑并重发」「复制原文」。
 void showUserMessageActionsSheet({
@@ -195,13 +249,20 @@ class _UserBubble extends StatelessWidget {
                     children: message.images.map((img) {
                       try {
                         final bytes = base64Decode(img.base64Data);
-                        return ClipRRect(
-                          borderRadius: BorderRadius.circular(8),
-                          child: Image.memory(
+                        return GestureDetector(
+                          onTap: () => showFullscreenImagePreview(
+                            context,
                             bytes,
-                            width: 96,
-                            height: 96,
-                            fit: BoxFit.cover,
+                            title: img.name,
+                          ),
+                          child: ClipRRect(
+                            borderRadius: BorderRadius.circular(8),
+                            child: Image.memory(
+                              bytes,
+                              width: 96,
+                              height: 96,
+                              fit: BoxFit.cover,
+                            ),
                           ),
                         );
                       } catch (_) {
@@ -302,6 +363,7 @@ class _AssistantBubble extends StatelessWidget {
               MarkdownBody(
                 data: message.text,
                 selectable: true,
+                onTapLink: (_, href, _) => handleMarkdownLinkTap(context, href),
                 builders: {
                   'pre': CodeBlockElementBuilder(hapticEnabled: hapticEnabled),
                 },
@@ -315,6 +377,10 @@ class _AssistantBubble extends StatelessWidget {
                   ),
                   h3: theme.textTheme.titleSmall?.copyWith(
                     fontWeight: FontWeight.w600,
+                  ),
+                  a: theme.textTheme.bodyMedium?.copyWith(
+                    color: theme.colorScheme.primary,
+                    decoration: TextDecoration.underline,
                   ),
                   listBullet: theme.textTheme.bodyMedium,
                   strong: theme.textTheme.bodyMedium?.copyWith(
@@ -330,6 +396,26 @@ class _AssistantBubble extends StatelessWidget {
                   ),
                   codeblockDecoration: const BoxDecoration(),
                   codeblockPadding: EdgeInsets.zero,
+                  tableColumnWidth: const IntrinsicColumnWidth(),
+                  tableScrollbarThumbVisibility: true,
+                  tableHead: theme.textTheme.bodySmall?.copyWith(
+                    fontWeight: FontWeight.w600,
+                  ),
+                  tableBody: theme.textTheme.bodySmall,
+                  tableHeadCellsDecoration: BoxDecoration(
+                    color: theme.colorScheme.surfaceContainerHighest
+                        .withValues(alpha: 0.55),
+                  ),
+                  tableCellsPadding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 6,
+                  ),
+                  tableBorder: TableBorder.all(
+                    color: theme.colorScheme.outlineVariant
+                        .withValues(alpha: 0.7),
+                    width: 0.8,
+                    borderRadius: BorderRadius.circular(8),
+                  ),
                 ),
               )
             else if (message.isStreaming)

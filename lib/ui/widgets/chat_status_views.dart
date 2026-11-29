@@ -1,15 +1,111 @@
 import 'dart:convert';
 
+import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/acp_models.dart';
 
-/// 从相册选择图片并编码为 ACP 附件；用户取消返回 null。
-Future<ChatImageAttachment?> pickChatImageAttachment() async {
+const MethodChannel _nativeChannel = MethodChannel('com.gaolfun.agymobile/native');
+
+/// 处理 Markdown 链接点击：http/https 唤起系统浏览器，file:// 复制路径。
+Future<void> handleMarkdownLinkTap(
+  BuildContext context,
+  String? href, {
+  Future<bool> Function(String url)? externalOpener,
+}) async {
+  final raw = (href ?? '').trim();
+  if (raw.isEmpty) return;
+  if (raw.startsWith('file://')) {
+    final localPath = Uri.decodeFull(raw.substring('file://'.length));
+    await Clipboard.setData(ClipboardData(text: localPath));
+    if (context.mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('已复制本地路径：$localPath'),
+          duration: const Duration(seconds: 2),
+        ),
+      );
+    }
+    return;
+  }
+
+  final lower = raw.toLowerCase();
+  if (lower.startsWith('http://') || lower.startsWith('https://')) {
+    var opened = false;
+    try {
+      if (externalOpener != null) {
+        opened = await externalOpener(raw);
+      } else {
+        opened = await _nativeChannel.invokeMethod<bool>(
+              'openUrl',
+              {'url': raw},
+            ) ??
+            false;
+      }
+    } catch (_) {
+      opened = false;
+    }
+    if (!opened) {
+      await Clipboard.setData(ClipboardData(text: raw));
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('已复制链接到剪贴板'),
+            duration: Duration(seconds: 2),
+          ),
+        );
+      }
+    }
+    return;
+  }
+
+  await Clipboard.setData(ClipboardData(text: raw));
+  if (context.mounted) {
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text('已复制链接：$raw'),
+        duration: const Duration(seconds: 2),
+      ),
+    );
+  }
+}
+
+/// 弹出图片来源选择面板（相册选取 / 拍照上传）。
+Future<ImageSource?> showImageSourcePickerSheet(BuildContext context) {
+  return showModalBottomSheet<ImageSource>(
+    context: context,
+    showDragHandle: true,
+    builder: (ctx) => SafeArea(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          ListTile(
+            leading: const Icon(Icons.photo_library_outlined),
+            title: const Text('从相册选取'),
+            subtitle: const Text('选择截图或已有图片附加到对话'),
+            onTap: () => Navigator.of(ctx).pop(ImageSource.gallery),
+          ),
+          ListTile(
+            leading: const Icon(Icons.photo_camera_outlined),
+            title: const Text('拍照上传'),
+            subtitle: const Text('使用相机直接拍摄屏幕或文档'),
+            onTap: () => Navigator.of(ctx).pop(ImageSource.camera),
+          ),
+          const SizedBox(height: 6),
+        ],
+      ),
+    ),
+  );
+}
+
+/// 从相册或相机选择图片并编码为 ACP 附件；用户取消返回 null。
+Future<ChatImageAttachment?> pickChatImageAttachment({
+  ImageSource source = ImageSource.gallery,
+}) async {
   final picker = ImagePicker();
   final picked = await picker.pickImage(
-    source: ImageSource.gallery,
+    source: source,
     maxWidth: 1600,
     imageQuality: 85,
   );

@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../core/acp_models.dart';
 import '../../core/app_controller.dart';
 import 'expanded_composer_sheet.dart';
+import 'message_bubble.dart';
 
 /// 聊天底部输入栏与横滑快捷胶囊条。
 class ComposerBar extends StatelessWidget {
@@ -16,6 +17,7 @@ class ComposerBar extends StatelessWidget {
   final VoidCallback onPickImage;
   final VoidCallback? onExpandInput;
   final VoidCallback? onApplyCompact;
+  final ValueChanged<SlashCommandOption>? onSelectSlashCommand;
   final VoidCallback onSend;
   final VoidCallback onCancel;
   final VoidCallback onTapModel;
@@ -35,6 +37,7 @@ class ComposerBar extends StatelessWidget {
     required this.onPickImage,
     this.onExpandInput,
     this.onApplyCompact,
+    this.onSelectSlashCommand,
     required this.onSend,
     required this.onCancel,
     required this.onTapModel,
@@ -118,6 +121,24 @@ class ComposerBar extends StatelessWidget {
                 ),
                 const SizedBox(height: 6),
               ],
+              if (onSelectSlashCommand != null)
+                ValueListenableBuilder<TextEditingValue>(
+                  valueListenable: inputController,
+                  builder: (context, value, _) {
+                    final matches = matchSlashSuggestions(
+                      value.text,
+                      controller.slashCommands,
+                    );
+                    if (matches.isEmpty) return const SizedBox.shrink();
+                    return Padding(
+                      padding: const EdgeInsets.only(bottom: 6),
+                      child: _SlashSuggestPanel(
+                        commands: matches,
+                        onSelect: onSelectSlashCommand!,
+                      ),
+                    );
+                  },
+                ),
               SizedBox(
                 height: 32,
                 child: ListView(
@@ -175,15 +196,23 @@ class ComposerBar extends StatelessWidget {
                     separatorBuilder: (_, _) => const SizedBox(width: 6),
                     itemBuilder: (_, idx) {
                       final img = pendingImages[idx];
+                      final bytes = base64Decode(img.base64Data);
                       return Stack(
                         children: [
-                          ClipRRect(
-                            borderRadius: BorderRadius.circular(8),
-                            child: Image.memory(
-                              base64Decode(img.base64Data),
-                              width: 54,
-                              height: 54,
-                              fit: BoxFit.cover,
+                          GestureDetector(
+                            onTap: () => showFullscreenImagePreview(
+                              context,
+                              bytes,
+                              title: img.name,
+                            ),
+                            child: ClipRRect(
+                              borderRadius: BorderRadius.circular(8),
+                              child: Image.memory(
+                                bytes,
+                                width: 54,
+                                height: 54,
+                                fit: BoxFit.cover,
+                              ),
                             ),
                           ),
                           Positioned(
@@ -312,6 +341,97 @@ class ComposerBar extends StatelessWidget {
             ],
           ),
         ),
+      ),
+    );
+  }
+}
+
+/// 当输入框以 `/` 开头且未输入空格/换行时，返回匹配的斜杠命令联想（前缀优先）。
+List<SlashCommandOption> matchSlashSuggestions(
+  String rawInput,
+  List<SlashCommandOption> all,
+) {
+  if (!rawInput.startsWith('/')) return const [];
+  if (rawInput.contains(' ') || rawInput.contains('\n')) return const [];
+  final q = rawInput.substring(1).trim().toLowerCase();
+  if (q.isEmpty) {
+    return all.take(5).toList(growable: false);
+  }
+  final prefix = <SlashCommandOption>[];
+  final contains = <SlashCommandOption>[];
+  for (final cmd in all) {
+    final name = cmd.name.toLowerCase();
+    if (name.startsWith(q)) {
+      prefix.add(cmd);
+    } else if (name.contains(q) || cmd.description.toLowerCase().contains(q)) {
+      contains.add(cmd);
+    }
+  }
+  return [...prefix, ...contains].take(5).toList(growable: false);
+}
+
+class _SlashSuggestPanel extends StatelessWidget {
+  final List<SlashCommandOption> commands;
+  final ValueChanged<SlashCommandOption> onSelect;
+
+  const _SlashSuggestPanel({
+    required this.commands,
+    required this.onSelect,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Container(
+      constraints: const BoxConstraints(maxHeight: 196),
+      decoration: BoxDecoration(
+        color: theme.colorScheme.surfaceContainerLow,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(
+          color: theme.colorScheme.outlineVariant.withValues(alpha: 0.6),
+        ),
+      ),
+      child: ListView.separated(
+        shrinkWrap: true,
+        padding: const EdgeInsets.symmetric(vertical: 4),
+        itemCount: commands.length,
+        separatorBuilder: (_, _) => Divider(
+          height: 1,
+          color: theme.colorScheme.outlineVariant.withValues(alpha: 0.35),
+        ),
+        itemBuilder: (_, idx) {
+          final cmd = commands[idx];
+          return InkWell(
+            onTap: () => onSelect(cmd),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              child: Row(
+                children: [
+                  Text(
+                    '/${cmd.name}',
+                    style: theme.textTheme.labelMedium?.copyWith(
+                      color: theme.colorScheme.primary,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  if (cmd.description.trim().isNotEmpty) ...[
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        cmd.description.trim(),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: theme.colorScheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          );
+        },
       ),
     );
   }

@@ -2656,5 +2656,183 @@ void main() {
 
       ctrl.dispose();
     });
+
+    test('v0.7.0 多会话独立发送态与排队列表隔离：A 运行中切去 B 互不干扰', () async {
+      final promptCompleters = <String, Completer<void>>{};
+      final store = MemoryLocalStore(
+        config: const ServerConfig(host: '127.0.0.1:9999'),
+        clientId: 'client-v7-multi',
+        lastSessionId: 'sess-a',
+        sessions: [
+          SessionSummary(
+            sessionId: 'sess-a',
+            title: '会话 A',
+            cwd: '/root/workspace/agy-mobile',
+            updatedAt: DateTime(2026, 11, 29, 12, 0),
+          ),
+          SessionSummary(
+            sessionId: 'sess-b',
+            title: '会话 B',
+            cwd: '/root/workspace/agy-mobile',
+            updatedAt: DateTime(2026, 11, 29, 11, 0),
+          ),
+        ],
+        messages: {
+          'sess-a': [
+            ChatMessage(
+              id: 'ma-0',
+              role: ChatRole.user,
+              text: 'A 历史',
+              createdAt: DateTime(2026, 11, 29, 11, 0),
+            ),
+          ],
+          'sess-b': [
+            ChatMessage(
+              id: 'mb-0',
+              role: ChatRole.user,
+              text: 'B 历史',
+              createdAt: DateTime(2026, 11, 29, 10, 0),
+            ),
+          ],
+        },
+      );
+
+      final ctrl = AppController(
+        store: store,
+        notifier: _FakeLocalNotifier(),
+        connector: (uri, {required headers}) async {
+          return _FakeWebSocket(
+            onSend: (msg, sock) {
+              final id = msg['id'];
+              final method = msg['method'] as String?;
+              final params = msg['params'] as Map<String, dynamic>? ?? const {};
+              if (method == 'initialize') {
+                sock.emit({
+                  'jsonrpc': '2.0',
+                  'id': id,
+                  'result': {
+                    'agentInfo': {'name': 'agy', 'version': '1.5.0'},
+                    'agentCapabilities': {
+                      'sessionCapabilities': {'list': {}, 'resume': {}, 'load': {}},
+                    },
+                  },
+                });
+              } else if (method == 'session/list') {
+                sock.emit({
+                  'jsonrpc': '2.0',
+                  'id': id,
+                  'result': {
+                    'sessions': [
+                      {
+                        'sessionId': 'sess-a',
+                        'title': '会话 A',
+                        'cwd': '/root/workspace/agy-mobile',
+                      },
+                      {
+                        'sessionId': 'sess-b',
+                        'title': '会话 B',
+                        'cwd': '/root/workspace/agy-mobile',
+                      },
+                    ],
+                  },
+                });
+              } else if (method == 'bridge/notify_config') {
+                sock.emit({
+                  'jsonrpc': '2.0',
+                  'id': id,
+                  'result': {
+                    'enabled': true,
+                    'minDurationSec': 15,
+                    'onlyWhenDisconnected': true,
+                  },
+                });
+              } else if (method == 'bridge/stats') {
+                sock.emit({
+                  'jsonrpc': '2.0',
+                  'id': id,
+                  'result': {
+                    'range': 'session',
+                    'totalTurns': 1,
+                    'inputTokens': 10,
+                    'cacheReadTokens': 0,
+                    'outputTokens': 10,
+                    'cacheHitRate': 0,
+                    'sessionCount': 1,
+                    'latestContextTokens': 10,
+                    'contextWindowLimit': 1000000,
+                    'byModel': <dynamic>[],
+                  },
+                });
+              } else if (method == 'session/resume') {
+                sock.emit({
+                  'jsonrpc': '2.0',
+                  'id': id,
+                  'result': {'sessionId': params['sessionId']},
+                });
+              } else if (method == 'session/prompt') {
+                final sid = params['sessionId'] as String;
+                final c = Completer<void>();
+                promptCompleters[sid] = c;
+                c.future.then((_) {
+                  sock.emit({
+                    'jsonrpc': '2.0',
+                    'method': 'session/update',
+                    'params': {
+                      'sessionId': sid,
+                      'update': {
+                        'sessionUpdate': 'agent_message_chunk',
+                        'content': {'type': 'text', 'text': '$sid 完成'},
+                      },
+                    },
+                  });
+                  sock.emit({
+                    'jsonrpc': '2.0',
+                    'id': id,
+                    'result': {'stopReason': 'end_turn'},
+                  });
+                });
+              }
+            },
+          );
+        },
+      );
+
+      await ctrl.bootstrap();
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+
+      // 在会话 A 发起长任务并排队一条
+      final sendA = ctrl.sendMessage('A 任务一');
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+      expect(ctrl.isSending, isTrue);
+      await ctrl.sendMessage('A 排队任务');
+      expect(ctrl.queuedPrompts.length, 1);
+
+      // 切到会话 B：B 不受 A 发送态与排队列表影响，可直接发起新消息
+      await ctrl.selectSession('sess-b');
+      expect(ctrl.isSending, isFalse);
+      expect(ctrl.queuedPrompts, isEmpty);
+      expect(ctrl.sessionStatusOf('sess-a'), SessionRunStatus.running);
+
+      final sendB = ctrl.sendMessage('B 独立任务');
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+      expect(ctrl.isSending, isTrue);
+      promptCompleters['sess-b']!.complete();
+      await sendB;
+      expect(ctrl.isSending, isFalse);
+      expect(ctrl.activeMessages.last.text, 'sess-b 完成');
+
+      // 切回会话 A：仍处于运行中且排队保留
+      await ctrl.selectSession('sess-a');
+      expect(ctrl.isSending, isTrue);
+      expect(ctrl.queuedPrompts.length, 1);
+      promptCompleters['sess-a']!.complete();
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      promptCompleters['sess-a']!.complete();
+      await sendA;
+      expect(ctrl.isSending, isFalse);
+      expect(ctrl.queuedPrompts, isEmpty);
+
+      ctrl.dispose();
+    });
   });
 }

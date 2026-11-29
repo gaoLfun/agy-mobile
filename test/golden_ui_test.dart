@@ -432,6 +432,80 @@ void main() {
     ctrl.dispose();
   });
 
+  testWidgets('v0.7.0 斜杠命令联想、左抽屉仅看活跃筛选、宽表横滑与图片来源面板', (tester) async {
+    await setViewport(tester, const Size(375, 667));
+    final ctrl = buildRichController();
+    // 注入一条带 Markdown 链接、宽表格与 1x1 图片的消息验证全场景零溢出
+    final tinyPngBase64 =
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=';
+    ctrl.seedForTest(
+      messagesBySession: {
+        's1': [
+          ChatMessage(
+            id: 'img-u',
+            role: ChatRole.user,
+            text: '看这张截图',
+            images: [
+              ChatImageAttachment(
+                mimeType: 'image/png',
+                base64Data: tinyPngBase64,
+                name: 'screen.png',
+              ),
+            ],
+            createdAt: DateTime(2026, 11, 29, 14, 0),
+          ),
+          ChatMessage(
+            id: 'tbl-a',
+            role: ChatRole.assistant,
+            text: '参考 [发布页](https://github.com/gaoLfun/agy-mobile/releases)\n\n'
+                '| 模块名称 | 协议状态 | 延迟 | 覆盖端 | 备注说明 |\n'
+                '| --- | --- | --- | --- | --- |\n'
+                '| Bridge | active | 1.8ms | Tailnet | 防中断护栏已启用 |\n',
+            createdAt: DateTime(2026, 11, 29, 14, 1),
+          ),
+        ],
+      },
+    );
+
+    await tester.pumpWidget(AgyMobileApp(controller: ctrl));
+    await tester.pumpAndSettle();
+
+    // 1) 输入 /co 自动弹出命令联想条，点击填入 /compact
+    await tester.enterText(find.byType(TextField), '/co');
+    await tester.pumpAndSettle();
+    expect(find.text('/compact'), findsOneWidget);
+    await tester.tap(find.text('/compact'));
+    await tester.pumpAndSettle();
+    expect(find.text('/compact '), findsOneWidget);
+
+    // 2) 点击用户图片弹出全屏缩放查看器并可关闭
+    await tester.tap(find.byType(Image).first);
+    await tester.pumpAndSettle();
+    expect(find.byType(InteractiveViewer), findsOneWidget);
+    await tester.tap(find.byTooltip('关闭预览'));
+    await tester.pumpAndSettle();
+
+    // 3) 点击附加图片弹出相册/拍照双选项菜单
+    await tester.tap(find.byTooltip('附加图片'));
+    await tester.pumpAndSettle();
+    expect(find.text('从相册选取'), findsOneWidget);
+    expect(find.text('拍照上传'), findsOneWidget);
+    Navigator.of(tester.element(find.text('从相册选取'))).pop();
+    await tester.pumpAndSettle();
+
+    // 4) 左抽屉「仅看活跃任务 (1)」筛选正常生效
+    await tester.tap(find.byTooltip('会话列表'));
+    await tester.pumpAndSettle();
+    expect(find.text('仅看活跃任务 (1)'), findsOneWidget);
+    await tester.tap(find.text('仅看活跃任务 (1)'));
+    await tester.pumpAndSettle();
+    expect(find.text('断网续流与防并发重连验证'), findsNothing);
+    expect(find.text('Agy 手机端 v0.5.0 稳定性升级'), findsWidgets);
+
+    expect(tester.takeException(), isNull);
+    ctrl.dispose();
+  });
+
   testWidgets('05_settings (iPhone 15 390x844 浅色设置页)', (tester) async {
     await setViewport(tester, const Size(390, 844));
     final ctrl = buildRichController(themeMode: 'light');

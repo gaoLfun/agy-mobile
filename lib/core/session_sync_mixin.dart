@@ -66,8 +66,7 @@ mixin _SessionSyncMixin on _AppControllerState {
     if (isSessionActiveOrRunning(sessionId)) {
       if (remoteRunningSessionIds.contains(sessionId) ||
           remoteWaitingApprovalSessionIds.contains(sessionId)) {
-        isSending = true;
-        _sendingSessionId = sessionId;
+        _sendingSessionIds.add(sessionId);
         _materializedSessions.add(sessionId);
         _notifySafe();
       }
@@ -76,7 +75,8 @@ mixin _SessionSyncMixin on _AppControllerState {
       }
       return;
     }
-    final stale = !isSending && _isSessionStale(sessionId);
+    final stale = !isSessionActiveOrRunning(sessionId) &&
+        _isSessionStale(sessionId);
     if (stale) {
       _addLog('INFO', '切换会话 $sessionId 检测到远端更新，双缓冲拉新');
       await reloadSessionHistory(sessionId, true);
