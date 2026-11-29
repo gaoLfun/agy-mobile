@@ -146,6 +146,7 @@ mixin _ServerProfileMixin on _AppControllerState {
     serverProfiles = List.unmodifiable(nextList);
     await store.saveServerProfiles(serverProfiles);
     await store.saveTokenForServer(serverId, '');
+    await store.clearServerData(serverId);
 
     if (activeServerId != serverId) {
       _notifySafe();

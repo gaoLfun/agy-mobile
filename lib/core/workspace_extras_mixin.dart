@@ -431,12 +431,12 @@ mixin _WorkspaceExtrasMixin on _AppControllerState {
   Future<String> loadDraftForActive() async {
     final sid = activeSessionId;
     if (sid == null) return '';
-    return store.loadDraft(sid);
+    return store.loadDraft(sid, serverId: _currentServerId);
   }
 
   Future<void> saveDraftForActive(String text) async {
     final sid = activeSessionId;
     if (sid == null) return;
-    await store.saveDraft(sid, text);
+    await store.saveDraft(sid, text, serverId: _currentServerId);
   }
 }

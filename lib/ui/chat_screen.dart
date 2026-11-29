@@ -65,7 +65,8 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     if (state == AppLifecycleState.resumed) {
       unawaited(widget.controller.handleLifecycleChanged(true));
     } else if (state == AppLifecycleState.paused ||
-        state == AppLifecycleState.inactive) {
+        state == AppLifecycleState.hidden) {
+      // iOS 选图/拉通知栏/FaceID 会触发短暂 inactive，不视为进入后台，避免误停重连与误弹本地通知
       unawaited(widget.controller.handleLifecycleChanged(false));
     }
   }
@@ -93,8 +94,9 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
 
   Future<void> _syncDraftIfSessionChanged() async {
     final sid = widget.controller.activeSessionId;
-    if (sid == _loadedDraftSessionId) return;
-    _loadedDraftSessionId = sid;
+    final key = '${widget.controller.activeServerId ?? 'default'}::${sid ?? ''}';
+    if (key == _loadedDraftSessionId) return;
+    _loadedDraftSessionId = key;
     final draft = await widget.controller.loadDraftForActive();
     if (!mounted) return;
     if (_inputCtrl.text != draft) {

@@ -13,6 +13,7 @@ class MemoryLocalStore implements LocalStore {
   final Map<String, Map<String, List<ChatMessage>>> _messagesByServer = {};
   final Map<String, List<BookmarkedMessage>> _bookmarksByServer = {};
   final Map<String, String> drafts = {};
+  final Map<String, Map<String, String>> _draftsByServer = {};
   Set<String> pinnedSessionIds;
   final Map<String, Set<String>> _pinnedByServer = {};
   AppPreferences preferences;
@@ -177,10 +178,54 @@ class MemoryLocalStore implements LocalStore {
   }
 
   @override
-  Future<String> loadDraft(String sid) async => drafts[sid] ?? '';
+  Future<String> loadDraft(String sid, {String serverId = 'default'}) async {
+    final srv = _normServerId(serverId);
+    if (srv == 'default') return drafts[sid] ?? '';
+    return _draftsByServer[srv]?[sid] ?? '';
+  }
 
   @override
-  Future<void> saveDraft(String sid, String d) async => drafts[sid] = d;
+  Future<void> saveDraft(
+    String sid,
+    String d, {
+    String serverId = 'default',
+  }) async {
+    final srv = _normServerId(serverId);
+    if (srv == 'default') {
+      if (d.isEmpty) {
+        drafts.remove(sid);
+      } else {
+        drafts[sid] = d;
+      }
+    } else {
+      if (d.isEmpty) {
+        _draftsByServer[srv]?.remove(sid);
+      } else {
+        _draftsByServer.putIfAbsent(srv, () => {})[sid] = d;
+      }
+    }
+  }
+
+  @override
+  Future<void> clearServerData(String serverId) async {
+    final srv = _normServerId(serverId);
+    if (srv == 'default') {
+      lastSessionId = null;
+      sessions = [];
+      messages.clear();
+      drafts.clear();
+      pinnedSessionIds = <String>{};
+      syncedUpdatedAt = {};
+    } else {
+      _lastSessionIdByServer.remove(srv);
+      _sessionsByServer.remove(srv);
+      _messagesByServer.remove(srv);
+      _draftsByServer.remove(srv);
+      _pinnedByServer.remove(srv);
+      _syncedUpdatedAtByServer.remove(srv);
+    }
+    _bookmarksByServer.remove(srv);
+  }
 
   @override
   Future<Set<String>> loadPinnedSessionIds({

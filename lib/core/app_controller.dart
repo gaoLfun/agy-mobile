@@ -445,7 +445,7 @@ class AppController extends _AppControllerState
           createdAt: DateTime.now(),
         ),
       );
-      unawaited(store.saveDraft(sid, ''));
+      unawaited(store.saveDraft(sid, '', serverId: _currentServerId));
       _notifySafe();
       return;
     }
@@ -509,7 +509,7 @@ class AppController extends _AppControllerState
     errorMessage = null;
     _notifySafe();
     unawaited(store.saveMessages(sid, list, serverId: _currentServerId));
-    unawaited(store.saveDraft(sid, ''));
+    unawaited(store.saveDraft(sid, '', serverId: _currentServerId));
 
     var turnSucceeded = false;
     var stillRunningRemotely = false;

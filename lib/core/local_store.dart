@@ -44,8 +44,13 @@ abstract class LocalStore {
     String serverId = 'default',
   });
   Future<void> deleteBookmark(String id, {String serverId = 'default'});
-  Future<String> loadDraft(String sessionId);
-  Future<void> saveDraft(String sessionId, String draft);
+  Future<String> loadDraft(String sessionId, {String serverId = 'default'});
+  Future<void> saveDraft(
+    String sessionId,
+    String draft, {
+    String serverId = 'default',
+  });
+  Future<void> clearServerData(String serverId);
   Future<Set<String>> loadPinnedSessionIds({String serverId = 'default'});
   Future<void> savePinnedSessionIds(
     Set<String> ids, {
@@ -110,6 +115,13 @@ class DeviceLocalStore implements LocalStore {
   String _syncedUpdatedAtKey(String serverId) {
     final sid = _normServerId(serverId);
     return sid == 'default' ? _kSyncedUpdatedAt : '${_kSyncedUpdatedAt}_$sid';
+  }
+
+  String _draftKey(String sessionId, String serverId) {
+    final sid = _normServerId(serverId);
+    return sid == 'default'
+        ? '$_kDraftPrefix$sessionId'
+        : '${_kDraftPrefix}srv_${sid}_$sessionId';
   }
 
   @override
@@ -449,15 +461,57 @@ class DeviceLocalStore implements LocalStore {
   }
 
   @override
-  Future<String> loadDraft(String sessionId) async =>
-      _prefs?.getString('$_kDraftPrefix$sessionId') ?? '';
+  Future<String> loadDraft(
+    String sessionId, {
+    String serverId = 'default',
+  }) async =>
+      _prefs?.getString(_draftKey(sessionId, serverId)) ?? '';
 
   @override
-  Future<void> saveDraft(String sessionId, String draft) async {
+  Future<void> saveDraft(
+    String sessionId,
+    String draft, {
+    String serverId = 'default',
+  }) async {
+    final key = _draftKey(sessionId, serverId);
     if (draft.isEmpty) {
-      await _prefs?.remove('$_kDraftPrefix$sessionId');
+      await _prefs?.remove(key);
     } else {
-      await _prefs?.setString('$_kDraftPrefix$sessionId', draft);
+      await _prefs?.setString(key, draft);
+    }
+  }
+
+  @override
+  Future<void> clearServerData(String serverId) async {
+    final sid = _normServerId(serverId);
+    _memSessionsByServer.remove(sid);
+    _memMessagesByServer.remove(sid);
+    _memBookmarksByServer.remove(sid);
+    final db = _db;
+    if (db != null) {
+      await db.transaction((txn) async {
+        await txn.delete('sessions', where: 'server_id = ?', whereArgs: [sid]);
+        await txn.delete('messages', where: 'server_id = ?', whereArgs: [sid]);
+        await txn.delete('bookmarks', where: 'server_id = ?', whereArgs: [sid]);
+      });
+    }
+    final prefs = _prefs;
+    if (prefs != null) {
+      await prefs.remove(_lastSessionKey(sid));
+      await prefs.remove(_pinnedKey(sid));
+      await prefs.remove(_syncedUpdatedAtKey(sid));
+      final nonDefaultPrefix = '${_kDraftPrefix}srv_${sid}_';
+      final anyNonDefaultPrefix = '${_kDraftPrefix}srv_';
+      final keysToRemove = prefs.getKeys().where((k) {
+        if (sid == 'default') {
+          return k.startsWith(_kDraftPrefix) &&
+              !k.startsWith(anyNonDefaultPrefix);
+        }
+        return k.startsWith(nonDefaultPrefix);
+      }).toList();
+      for (final k in keysToRemove) {
+        await prefs.remove(k);
+      }
     }
   }
 

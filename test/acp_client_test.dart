@@ -3693,4 +3693,221 @@ void main() {
       ctrl.dispose();
     });
   });
+
+  group('v0.8.2 习惯审查 8 项修复回归', () {
+    test('P1-2: bridge_turn_finished 仅清同会话过期审批，bridge_restarted 清全量审批',
+        () async {
+      late _FakeWebSocket wsRef;
+      final store = MemoryLocalStore(
+        config: const ServerConfig(host: '127.0.0.1:8795'),
+        lastSessionId: 's-a',
+        sessions: [
+          SessionSummary(
+            sessionId: 's-a',
+            title: '会话A',
+            cwd: '/root',
+            updatedAt: DateTime.fromMillisecondsSinceEpoch(1000),
+          ),
+          SessionSummary(
+            sessionId: 's-b',
+            title: '会话B',
+            cwd: '/root',
+            updatedAt: DateTime.fromMillisecondsSinceEpoch(1000),
+          ),
+        ],
+      );
+
+      final ctrl = AppController(
+        store: store,
+        notifier: _FakeLocalNotifier(),
+        connector: (uri, {required headers}) async {
+          wsRef = _FakeWebSocket(
+            onSend: (msg, sock) {
+              final id = msg['id'];
+              final method = msg['method'] as String?;
+              if (method == 'initialize') {
+                sock.emit({
+                  'jsonrpc': '2.0',
+                  'id': id,
+                  'result': {
+                    'agentInfo': {'name': 'Agy', 'version': '1.5.20'},
+                    'agentCapabilities': {'sessionCapabilities': {'list': {}}},
+                  },
+                });
+              } else if (method == 'session/list') {
+                sock.emit({
+                  'jsonrpc': '2.0',
+                  'id': id,
+                  'result': {
+                    'sessions': [
+                      {'sessionId': 's-a', 'title': '会话A', 'cwd': '/root'},
+                      {'sessionId': 's-b', 'title': '会话B', 'cwd': '/root'},
+                    ],
+                  },
+                });
+              } else {
+                sock.emit({'jsonrpc': '2.0', 'id': id, 'result': {}});
+              }
+            },
+          );
+          return wsRef;
+        },
+      );
+
+      await ctrl.bootstrap();
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+
+      wsRef.emit({
+        'jsonrpc': '2.0',
+        'id': 501,
+        'method': 'session/request_permission',
+        'params': {
+          'sessionId': 's-a',
+          'toolCall': {'toolCallId': 'tc-a', 'title': 'A 审批'},
+          'options': [
+            {'optionId': 'allow_once', 'name': '允许', 'kind': 'allow_once'},
+          ],
+        },
+      });
+      wsRef.emit({
+        'jsonrpc': '2.0',
+        'id': 502,
+        'method': 'session/request_permission',
+        'params': {
+          'sessionId': 's-b',
+          'toolCall': {'toolCallId': 'tc-b', 'title': 'B 审批'},
+          'options': [
+            {'optionId': 'allow_once', 'name': '允许', 'kind': 'allow_once'},
+          ],
+        },
+      });
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(ctrl.currentPermission?.rpcId, 501);
+
+      // s-a 结束 -> 仅清理 s-a 的 501，保留 s-b 的 502
+      wsRef.emit({
+        'type': 'bridge_turn_finished',
+        'sessionId': 's-a',
+        'status': 'interrupted',
+      });
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(ctrl.currentPermission?.rpcId, 502);
+
+      // 运行时重启 bridge_restarted -> 清空全部过期审批
+      wsRef.emit({'type': 'bridge_restarted'});
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(ctrl.currentPermission, isNull);
+      ctrl.dispose();
+    });
+
+    test('P2-6: 草稿按 serverId 隔离且 deleteServerProfile 彻底清理该服孤儿数据',
+        () async {
+      final store = MemoryLocalStore(
+        serverProfiles: const [
+          ServerProfile(
+            id: 'default',
+            config: ServerConfig(name: '默认服', host: '127.0.0.1:8795'),
+          ),
+          ServerProfile(
+            id: 'srv-del',
+            config: ServerConfig(name: '待删服', host: '127.0.0.1:8796'),
+          ),
+        ],
+        activeServerId: 'default',
+        lastSessionId: 'same-sid',
+      );
+      await store.saveDraft('same-sid', '默认服草稿', serverId: 'default');
+      await store.saveDraft('same-sid', '待删服草稿', serverId: 'srv-del');
+      await store.saveLastSessionId('same-sid', serverId: 'srv-del');
+      await store.saveSessions(
+        [
+          SessionSummary(
+            sessionId: 'same-sid',
+            title: '待删服会话',
+            cwd: '/srv',
+            updatedAt: DateTime(2026, 11, 29),
+          ),
+        ],
+        serverId: 'srv-del',
+      );
+      await store.saveMessages(
+        'same-sid',
+        [
+          ChatMessage(
+            id: 'm-del',
+            role: ChatRole.user,
+            text: '待删服消息',
+            createdAt: DateTime(2026, 11, 29),
+          ),
+        ],
+        serverId: 'srv-del',
+      );
+      await store.saveBookmark(
+        BookmarkedMessage(
+          id: 'bm-del',
+          sessionId: 'same-sid',
+          sessionTitle: '待删服会话',
+          text: '待删服收藏',
+          savedAt: DateTime(2026, 11, 29),
+        ),
+        serverId: 'srv-del',
+      );
+      await store.savePinnedSessionIds({'same-sid'}, serverId: 'srv-del');
+      await store.saveSyncedUpdatedAt({'same-sid': 9999}, serverId: 'srv-del');
+
+      final ctrl = AppController(
+        store: store,
+        notifier: _FakeLocalNotifier(),
+        connector: (uri, {required headers}) async {
+          return _FakeWebSocket(
+            onSend: (msg, sock) {
+              final id = msg['id'];
+              final method = msg['method'] as String?;
+              if (method == 'initialize') {
+                sock.emit({
+                  'jsonrpc': '2.0',
+                  'id': id,
+                  'result': {
+                    'agentInfo': {'name': 'Agy', 'version': '1.5.20'},
+                    'agentCapabilities': {'sessionCapabilities': {'list': {}}},
+                  },
+                });
+              } else if (method == 'session/list') {
+                sock.emit({
+                  'jsonrpc': '2.0',
+                  'id': id,
+                  'result': {'sessions': const []},
+                });
+              } else {
+                sock.emit({'jsonrpc': '2.0', 'id': id, 'result': {}});
+              }
+            },
+          );
+        },
+      );
+
+      await ctrl.bootstrap();
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+
+      // 同 sessionId 在两个服的草稿严格隔离
+      expect(await ctrl.loadDraftForActive(), '默认服草稿');
+      await ctrl.switchServer('srv-del');
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+      expect(await ctrl.loadDraftForActive(), '待删服草稿');
+
+      // 删除 srv-del -> 自动切回 default 且 srv-del 孤儿缓存全部清零
+      await ctrl.deleteServerProfile('srv-del');
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+      expect(ctrl.activeServerId, 'default');
+      expect(await ctrl.loadDraftForActive(), '默认服草稿');
+      expect(await store.loadDraft('same-sid', serverId: 'srv-del'), '');
+      expect(await store.loadLastSessionId(serverId: 'srv-del'), isNull);
+      expect(await store.loadSessions(serverId: 'srv-del'), isEmpty);
+      expect(await store.loadMessages('same-sid', serverId: 'srv-del'), isEmpty);
+      expect(await store.loadBookmarks(serverId: 'srv-del'), isEmpty);
+      expect(await store.loadPinnedSessionIds(serverId: 'srv-del'), isEmpty);
+      expect(await store.loadSyncedUpdatedAt(serverId: 'srv-del'), isEmpty);
+      ctrl.dispose();
+    });
+  });
 }

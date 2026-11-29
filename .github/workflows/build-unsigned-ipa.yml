@@ -41,8 +41,8 @@ jobs:
           flutter pub get
           flutter analyze
 
-      - name: Run unit tests
-        run: flutter test test/acp_client_test.dart
+      - name: Run unit & widget tests
+        run: flutter test test/acp_client_test.dart test/ui_widget_test.dart
 
       - name: Build unsigned iOS Runner.app
         run: |

@@ -539,7 +539,8 @@ mixin _SessionSyncMixin on _AppControllerState {
     _materializedSessions.removeWhere((sid) => !inFlight.contains(sid));
     remoteRunningSessionIds = const {};
     remoteWaitingApprovalSessionIds = const {};
-    _addLog('WARN', '收到 bridge_restarted，已清理非加载中会话的 materialized 状态');
+    _permissionQueue.clear();
+    _addLog('WARN', '收到 bridge_restarted，已清理非加载中会话的 materialized 与过期审批状态');
     _notifySafe();
   }
 
@@ -582,6 +583,7 @@ mixin _SessionSyncMixin on _AppControllerState {
         ..remove(sid);
       remoteWaitingApprovalSessionIds = Set.unmodifiable(next);
     }
+    _permissionQueue.removeWhere((p) => p.sessionId == sid);
     final nextRunStatus = status == 'interrupted'
         ? SessionRunStatus.interrupted
         : SessionRunStatus.completed;
