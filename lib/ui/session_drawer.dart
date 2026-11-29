@@ -28,8 +28,15 @@ class SessionDrawer extends StatefulWidget {
 }
 
 class _SessionDrawerState extends State<SessionDrawer> {
+  final TextEditingController _searchCtrl = TextEditingController();
   String _query = '';
   bool _onlyActive = false;
+
+  @override
+  void dispose() {
+    _searchCtrl.dispose();
+    super.dispose();
+  }
 
   bool _matchesFilter(AppController ctrl, SessionSummary s) {
     if (_onlyActive && !ctrl.isSessionActiveOrRunning(s.sessionId)) {
@@ -234,9 +241,20 @@ class _SessionDrawerState extends State<SessionDrawer> {
             Padding(
               padding: const EdgeInsets.fromLTRB(14, 2, 14, 6),
               child: TextField(
-                decoration: const InputDecoration(
+                controller: _searchCtrl,
+                decoration: InputDecoration(
                   hintText: '搜索历史会话…',
-                  prefixIcon: Icon(Icons.search_rounded, size: 18),
+                  prefixIcon: const Icon(Icons.search_rounded, size: 18),
+                  suffixIcon: _query.isEmpty
+                      ? null
+                      : IconButton(
+                          tooltip: '清空搜索',
+                          icon: const Icon(Icons.close_rounded, size: 18),
+                          onPressed: () {
+                            _searchCtrl.clear();
+                            setState(() => _query = '');
+                          },
+                        ),
                   isDense: true,
                 ),
                 onChanged: (v) => setState(() => _query = v),
@@ -505,6 +523,7 @@ class _SessionDrawerState extends State<SessionDrawer> {
     }
 
     return ListView(
+      keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
       padding: const EdgeInsets.symmetric(vertical: 6),
       children: children,
     );

@@ -6,7 +6,9 @@ import 'package:agy_mobile/ui/bookmarks_screen.dart';
 import 'package:agy_mobile/ui/settings_screen.dart';
 import 'package:agy_mobile/ui/theme.dart';
 import 'package:agy_mobile/ui/usage_stats_screen.dart';
+import 'package:agy_mobile/ui/widgets/chat_search_bar.dart';
 import 'package:agy_mobile/ui/widgets/composer_bar.dart';
+import 'package:agy_mobile/ui/widgets/expanded_composer_sheet.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -576,6 +578,277 @@ void main() {
     expect(textBlock['text'], rawUserText.trim());
     expect(imageBlock['data'], tinyPngBase64);
     expect(imageBlock['mimeType'], 'image/png');
+    expect(tester.takeException(), isNull);
+    ctrl.dispose();
+  });
+
+  testWidgets('v0.8.3 切长会话直达最新消息、重置搜索、去下拉误触、空输入禁发与发送回底',
+      (tester) async {
+    await setTestViewport(tester, const Size(390, 844));
+    List<ChatMessage> makeLongMessages(String prefix) => List.generate(
+          30,
+          (i) => ChatMessage(
+            id: '$prefix-m$i',
+            role: i.isEven ? ChatRole.user : ChatRole.assistant,
+            text: '$prefix 第$i条消息：用于验证长会话切入时直接落在最新消息底部而不是顶部。',
+            createdAt: DateTime(2026, 11, 29, 10, i),
+          ),
+        );
+
+    final store = MemoryLocalStore(
+      config: const ServerConfig(host: '127.0.0.1:8795'),
+      lastSessionId: 's1',
+      sessions: [
+        SessionSummary(
+          sessionId: 's1',
+          title: '长会话一',
+          cwd: '/root/p1',
+          updatedAt: DateTime(2026, 11, 29, 10, 30),
+        ),
+        SessionSummary(
+          sessionId: 's2',
+          title: '长会话二',
+          cwd: '/root/p2',
+          updatedAt: DateTime(2026, 11, 29, 10, 31),
+        ),
+      ],
+      messages: {
+        's1': makeLongMessages('S1'),
+        's2': makeLongMessages('S2'),
+      },
+    );
+    final ctrl = AppController(
+      store: store,
+      notifier: NoopLocalNotifier(),
+      connector: (_, {required headers}) async => RetryFakeWebSocket(),
+    );
+    await ctrl.bootstrap();
+    await ctrl.connectAndSync();
+    await tester.pumpWidget(AgyMobileApp(controller: ctrl));
+    await tester.pumpAndSettle();
+
+    // 1) 无顶部误触 RefreshIndicator，消息列表 reverse=true 且滑动收键盘
+    expect(find.byType(RefreshIndicator), findsNothing);
+    final listFinder = find.byKey(const ValueKey('msg_list_default::s1'));
+    final listView = tester.widget<ListView>(listFinder);
+    expect(listView.reverse, isTrue);
+    expect(
+      listView.keyboardDismissBehavior,
+      ScrollViewKeyboardDismissBehavior.onDrag,
+    );
+    // 冷启动即停在最新消息 S1 第29条，且无回底悬浮按钮
+    expect(find.textContaining('S1 第29条消息'), findsOneWidget);
+    expect(find.byIcon(Icons.arrow_downward_rounded), findsNothing);
+
+    // 2) 空输入时发送按钮禁用，输入后启用
+    final sendBtnBefore = tester.widget<IconButton>(
+      find.widgetWithIcon(IconButton, Icons.arrow_upward_rounded),
+    );
+    expect(sendBtnBefore.onPressed, isNull);
+
+    // 3) 在 s1 往上翻老历史并打开会话内搜索，再切换到 s2
+    await tester.drag(listFinder, const Offset(0, 800));
+    await tester.pumpAndSettle();
+    expect(find.byIcon(Icons.arrow_downward_rounded), findsOneWidget);
+
+    await tester.tap(find.byTooltip('更多操作'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('搜索对话'));
+    await tester.pumpAndSettle();
+    expect(find.byType(ChatSearchBar), findsOneWidget);
+
+    await ctrl.selectSession('s2');
+    await tester.pumpAndSettle();
+
+    // 切到 s2 后：旧搜索条关闭、回底按钮复位、直达最新消息 S2 第29条
+    expect(find.byType(ChatSearchBar), findsNothing);
+    expect(find.byIcon(Icons.arrow_downward_rounded), findsNothing);
+    expect(find.textContaining('S2 第29条消息'), findsOneWidget);
+
+    // 4) 在 s2 上翻历史后发新消息，自动回到底部看到刚发的内容
+    final list2Finder = find.byKey(const ValueKey('msg_list_default::s2'));
+    await tester.drag(list2Finder, const Offset(0, 800));
+    await tester.pumpAndSettle();
+    expect(find.byIcon(Icons.arrow_downward_rounded), findsOneWidget);
+
+    await tester.enterText(
+      find.widgetWithText(TextField, '输入指令，切后台不刷新…'),
+      '刚发的新指令',
+    );
+    await tester.pump();
+    final sendBtnAfter = tester.widget<IconButton>(
+      find.widgetWithIcon(IconButton, Icons.arrow_upward_rounded),
+    );
+    expect(sendBtnAfter.onPressed, isNotNull);
+    await tester.tap(find.widgetWithIcon(IconButton, Icons.arrow_upward_rounded));
+    await tester.pumpAndSettle();
+    expect(find.byIcon(Icons.arrow_downward_rounded), findsNothing);
+    expect(find.text('刚发的新指令'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    ctrl.dispose();
+  });
+
+  testWidgets('v0.8.3 抽屉搜索一键清空与滑动收键盘、全屏编辑器纯图发送及隐藏开关过滤搜索',
+      (tester) async {
+    await setTestViewport(tester, const Size(390, 844));
+    // 1) 隐藏思考/工具开关过滤搜索结果
+    final sampleMsgs = [
+      ChatMessage(
+        id: 'm1',
+        role: ChatRole.assistant,
+        thinking: '秘密思考关键词ALPHA',
+        toolCalls: const [
+          ToolCallItem(
+            toolCallId: 't1',
+            title: '工具关键词BETA',
+            status: 'completed',
+          ),
+        ],
+        text: '正文关键词GAMMA',
+        createdAt: DateTime(2026, 11, 29),
+      ),
+    ];
+    expect(
+      matchChatMessageIndices(sampleMsgs, 'ALPHA', searchThinking: false),
+      isEmpty,
+    );
+    expect(
+      matchChatMessageIndices(sampleMsgs, 'BETA', searchToolCalls: false),
+      isEmpty,
+    );
+    expect(
+      matchChatMessageIndices(
+        sampleMsgs,
+        'GAMMA',
+        searchThinking: false,
+        searchToolCalls: false,
+      ),
+      [0],
+    );
+
+    // 2) 抽屉搜索框清除按钮与列表滑动收键盘
+    final ctrl = buildRichController();
+    await tester.pumpWidget(AgyMobileApp(controller: ctrl));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byTooltip('会话列表'));
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('清空搜索'), findsNothing);
+    await tester.enterText(
+      find.widgetWithText(TextField, '搜索历史会话…'),
+      '测试过滤词',
+    );
+    await tester.pump();
+    expect(find.byTooltip('清空搜索'), findsOneWidget);
+    await tester.tap(find.byTooltip('清空搜索'));
+    await tester.pump();
+    expect(find.byTooltip('清空搜索'), findsNothing);
+
+    // 3) 全屏编辑器支持纯图发送并显示图数徽标
+    var sentFromExpanded = false;
+    final expandedInputCtrl = TextEditingController();
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AgyTheme.light(),
+        home: Scaffold(
+          body: Builder(
+            builder: (ctx) => TextButton(
+              onPressed: () => showExpandedComposerSheet(
+                context: ctx,
+                controller: ctrl,
+                inputController: expandedInputCtrl,
+                pendingImageCount: 2,
+                onDraftChanged: (_) {},
+                onSend: () => sentFromExpanded = true,
+              ),
+              child: const Text('打开大编辑框'),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('打开大编辑框'));
+    await tester.pumpAndSettle();
+    expect(find.text('0 字 · 图 x2'), findsOneWidget);
+    await tester.tap(find.text('发送'));
+    await tester.pumpAndSettle();
+    expect(sentFromExpanded, isTrue);
+    expect(tester.takeException(), isNull);
+    expandedInputCtrl.dispose();
+    ctrl.dispose();
+  });
+
+  testWidgets('v0.8.3 收藏夹跳回原会话自动切换并滚动定位目标消息', (tester) async {
+    await setTestViewport(tester, const Size(390, 844));
+    final s1Msgs = List.generate(
+      24,
+      (i) => ChatMessage(
+        id: 's1-msg-$i',
+        role: i.isEven ? ChatRole.user : ChatRole.assistant,
+        text: i == 3 ? '被收藏的目标关键结论BM_TARGET_3' : '普通历史消息第$i条用于撑开列表高度',
+        createdAt: DateTime(2026, 11, 29, 11, i),
+      ),
+    );
+    final store = MemoryLocalStore(
+      config: const ServerConfig(host: '127.0.0.1:8795'),
+      lastSessionId: 's2',
+      sessions: [
+        SessionSummary(
+          sessionId: 's1',
+          title: '历史目标会话',
+          cwd: '/root',
+          updatedAt: DateTime(2026, 11, 29, 11, 30),
+        ),
+        SessionSummary(
+          sessionId: 's2',
+          title: '当前浏览会话',
+          cwd: '/root',
+          updatedAt: DateTime(2026, 11, 29, 11, 31),
+        ),
+      ],
+      messages: {
+        's1': s1Msgs,
+        's2': [
+          ChatMessage(
+            id: 's2-m0',
+            role: ChatRole.assistant,
+            text: '会话二消息',
+            createdAt: DateTime(2026, 11, 29, 11, 31),
+          ),
+        ],
+      },
+      bookmarks: [
+        BookmarkedMessage(
+          id: 's1-msg-3',
+          sessionId: 's1',
+          sessionTitle: '历史目标会话',
+          text: '被收藏的目标关键结论BM_TARGET_3',
+          savedAt: DateTime(2026, 11, 29, 11, 32),
+        ),
+      ],
+    );
+    final ctrl = AppController(
+      store: store,
+      notifier: NoopLocalNotifier(),
+      connector: (_, {required headers}) async => RetryFakeWebSocket(),
+    );
+    await ctrl.bootstrap();
+    await tester.pumpWidget(AgyMobileApp(controller: ctrl));
+    await tester.pumpAndSettle();
+    expect(ctrl.activeSessionId, 's2');
+
+    await tester.tap(find.byTooltip('会话列表'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('收藏夹'));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('跳回原会话'));
+    await tester.pumpAndSettle();
+    // 清除 2.6s 高亮定时器避免 pending timer 报错
+    await tester.pump(const Duration(seconds: 3));
+
+    expect(ctrl.activeSessionId, 's1');
+    expect(find.text('被收藏的目标关键结论BM_TARGET_3'), findsOneWidget);
     expect(tester.takeException(), isNull);
     ctrl.dispose();
   });

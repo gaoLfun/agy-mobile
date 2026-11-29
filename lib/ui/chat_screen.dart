@@ -33,12 +33,16 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   final TextEditingController _searchCtrl = TextEditingController();
   final ScrollController _scrollCtrl = ScrollController();
   final List<ChatImageAttachment> _pendingImages = [];
+  final Map<String, List<ChatImageAttachment>> _pendingImagesBySession = {};
   final Map<String, GlobalKey> _messageKeys = {};
   String? _loadedDraftSessionId;
   bool _showScrollToBottom = false;
   bool _isSearching = false;
   String _searchQuery = '';
   int _activeMatchCursor = 0;
+  BookmarkedMessage? _pendingJumpBookmark;
+  String? _highlightedMessageId;
+  Timer? _highlightTimer;
 
   @override
   void initState() {
@@ -46,11 +50,12 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     WidgetsBinding.instance.addObserver(this);
     widget.controller.addListener(_onControllerChanged);
     _scrollCtrl.addListener(_onScroll);
-    unawaited(_syncDraftIfSessionChanged());
+    unawaited(_syncSessionStateIfChanged());
   }
 
   @override
   void dispose() {
+    _highlightTimer?.cancel();
     WidgetsBinding.instance.removeObserver(this);
     widget.controller.removeListener(_onControllerChanged);
     _scrollCtrl.dispose();
@@ -58,6 +63,34 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     _inputCtrl.dispose();
     _searchCtrl.dispose();
     super.dispose();
+  }
+
+  String _currentSessionKey() {
+    final sid = widget.controller.activeSessionId;
+    return '${widget.controller.activeServerId ?? 'default'}::${sid ?? ''}';
+  }
+
+  void _dismissKeyboard() {
+    FocusManager.instance.primaryFocus?.unfocus();
+  }
+
+  void _scrollToLatest({bool animate = false}) {
+    if (_showScrollToBottom && mounted) {
+      setState(() => _showScrollToBottom = false);
+    }
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_scrollCtrl.hasClients) return;
+      if (_scrollCtrl.offset <= 0.5) return;
+      if (animate) {
+        _scrollCtrl.animateTo(
+          0,
+          duration: const Duration(milliseconds: 220),
+          curve: Curves.easeOut,
+        );
+      } else {
+        _scrollCtrl.jumpTo(0);
+      }
+    });
   }
 
   @override
@@ -72,11 +105,25 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   }
 
   void _onControllerChanged() {
-    unawaited(_syncDraftIfSessionChanged());
-    if (_scrollCtrl.hasClients && !_showScrollToBottom && !_isSearching) {
+    final switched = _syncSessionStateIfChangedSync();
+    if (switched) {
+      unawaited(_loadDraftForCurrentSession());
+    }
+    _tryConsumePendingBookmarkJump();
+    // reverse=true 时最新消息位于 offset=0；用户未上翻历史且未搜索时，保持轻贴底即可
+    if (!switched &&
+        _pendingJumpBookmark == null &&
+        _scrollCtrl.hasClients &&
+        !_showScrollToBottom &&
+        !_isSearching &&
+        _scrollCtrl.offset > 0.5) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (_scrollCtrl.hasClients && !_showScrollToBottom && !_isSearching) {
-          _scrollCtrl.jumpTo(_scrollCtrl.position.maxScrollExtent);
+        if (mounted &&
+            _scrollCtrl.hasClients &&
+            !_showScrollToBottom &&
+            !_isSearching &&
+            _scrollCtrl.offset > 0.5) {
+          _scrollCtrl.jumpTo(0);
         }
       });
     }
@@ -84,24 +131,100 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
 
   void _onScroll() {
     if (!_scrollCtrl.hasClients) return;
-    final distFromBottom =
-        _scrollCtrl.position.maxScrollExtent - _scrollCtrl.offset;
-    final shouldShow = distFromBottom > 180;
+    // reverse=true：offset 即距离底部最新消息的像素距离
+    final shouldShow = _scrollCtrl.offset > 180;
     if (shouldShow != _showScrollToBottom) {
       setState(() => _showScrollToBottom = shouldShow);
     }
   }
 
-  Future<void> _syncDraftIfSessionChanged() async {
-    final sid = widget.controller.activeSessionId;
-    final key = '${widget.controller.activeServerId ?? 'default'}::${sid ?? ''}';
-    if (key == _loadedDraftSessionId) return;
-    _loadedDraftSessionId = key;
-    final draft = await widget.controller.loadDraftForActive();
-    if (!mounted) return;
-    if (_inputCtrl.text != draft) {
-      _inputCtrl.text = draft;
+  /// 切会话/切服时立刻同步隔离待发图片、搜索状态、滚动位置与消息 Key，防止跨会话串台。
+  bool _syncSessionStateIfChangedSync() {
+    final key = _currentSessionKey();
+    if (key == _loadedDraftSessionId) return false;
+    final prevKey = _loadedDraftSessionId;
+    if (prevKey != null) {
+      if (_pendingImages.isNotEmpty) {
+        _pendingImagesBySession[prevKey] =
+            List<ChatImageAttachment>.from(_pendingImages);
+      } else {
+        _pendingImagesBySession.remove(prevKey);
+      }
     }
+    _loadedDraftSessionId = key;
+    final restoredImages =
+        _pendingImagesBySession[key] ?? const <ChatImageAttachment>[];
+    final hadSearch = _isSearching || _searchQuery.isNotEmpty;
+    if (hadSearch) {
+      _searchCtrl.clear();
+    }
+    _messageKeys.clear();
+    if (mounted) {
+      setState(() {
+        _pendingImages
+          ..clear()
+          ..addAll(restoredImages);
+        _showScrollToBottom = false;
+        _isSearching = false;
+        _searchQuery = '';
+        _activeMatchCursor = 0;
+        if (_pendingJumpBookmark?.sessionId != widget.controller.activeSessionId) {
+          _highlightedMessageId = null;
+        }
+      });
+    } else {
+      _pendingImages
+        ..clear()
+        ..addAll(restoredImages);
+      _showScrollToBottom = false;
+      _isSearching = false;
+      _searchQuery = '';
+      _activeMatchCursor = 0;
+    }
+    return true;
+  }
+
+  Future<void> _syncSessionStateIfChanged() async {
+    _syncSessionStateIfChangedSync();
+    await _loadDraftForCurrentSession();
+  }
+
+  Future<void> _loadDraftForCurrentSession() async {
+    final targetKey = _loadedDraftSessionId;
+    final draft = await widget.controller.loadDraftForActive();
+    if (!mounted || targetKey != _loadedDraftSessionId) return;
+    if (_inputCtrl.text != draft) {
+      _inputCtrl.value = TextEditingValue(
+        text: draft,
+        selection: TextSelection.collapsed(offset: draft.length),
+      );
+    }
+  }
+
+  void _tryConsumePendingBookmarkJump() {
+    final target = _pendingJumpBookmark;
+    if (target == null) return;
+    if (widget.controller.activeSessionId != target.sessionId) return;
+    final messages = widget.controller.activeMessages;
+    if (messages.isEmpty) return;
+    var idx = messages.indexWhere((m) => m.id == target.id);
+    if (idx < 0 && target.text.trim().isNotEmpty) {
+      final needle = target.text.trim();
+      idx = messages.indexWhere((m) => m.text.trim() == needle);
+    }
+    _pendingJumpBookmark = null;
+    if (idx < 0) return;
+    final hitId = messages[idx].id;
+    _highlightTimer?.cancel();
+    if (mounted) {
+      setState(() => _highlightedMessageId = hitId);
+    }
+    _highlightTimer = Timer(const Duration(milliseconds: 2600), () {
+      if (mounted && _highlightedMessageId == hitId) {
+        setState(() => _highlightedMessageId = null);
+      }
+    });
+    _scrollToMessage(messages, idx);
   }
 
   Future<void> _pickImage() async {
@@ -127,7 +250,9 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     }
     final imgs = List<ChatImageAttachment>.from(_pendingImages);
     _inputCtrl.clear();
+    _pendingImagesBySession.remove(_currentSessionKey());
     setState(() => _pendingImages.clear());
+    _scrollToLatest();
     await widget.controller.sendMessage(text, images: imgs);
   }
 
@@ -143,11 +268,21 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
         ),
       );
 
-  void _openBookmarks() => Navigator.of(context).push(
-        MaterialPageRoute<void>(
-          builder: (_) => BookmarksScreen(controller: widget.controller),
-        ),
-      );
+  Future<void> _openBookmarks() async {
+    final jumped = await Navigator.of(context).push<BookmarkedMessage>(
+      MaterialPageRoute<BookmarkedMessage>(
+        builder: (_) => BookmarksScreen(controller: widget.controller),
+      ),
+    );
+    if (!mounted || jumped == null) return;
+    _pendingJumpBookmark = jumped;
+    if (widget.controller.activeSessionId == jumped.sessionId) {
+      _tryConsumePendingBookmarkJump();
+    } else {
+      await widget.controller.selectSession(jumped.sessionId);
+      if (mounted) _tryConsumePendingBookmarkJump();
+    }
+  }
 
   void _exportMarkdown() {
     final md = widget.controller.exportActiveSessionMarkdown();
@@ -163,6 +298,16 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     );
   }
 
+  List<int> _findSearchMatches(List<ChatMessage> messages, String query) {
+    final prefs = widget.controller.preferences;
+    return matchChatMessageIndices(
+      messages,
+      query,
+      searchThinking: prefs.showThinking,
+      searchToolCalls: prefs.showToolCalls,
+    );
+  }
+
   void _scrollToMessage(List<ChatMessage> messages, int msgIndex) {
     scrollToMatchedMessage(
       scrollController: _scrollCtrl,
@@ -170,11 +315,12 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       msgIndex: msgIndex,
       messageKeys: _messageKeys,
       isMounted: () => mounted,
+      reverse: true,
     );
   }
 
   void _stepSearchMatch(List<ChatMessage> messages, int delta) {
-    final matches = matchChatMessageIndices(messages, _searchQuery);
+    final matches = _findSearchMatches(messages, _searchQuery);
     if (matches.isEmpty) return;
     final nextCursor = (_activeMatchCursor + delta) % matches.length;
     setState(() => _activeMatchCursor = nextCursor);
@@ -182,8 +328,10 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   }
 
   void _fillInput(String text, {bool focus = false}) {
-    _inputCtrl.text = text;
-    _inputCtrl.selection = TextSelection.collapsed(offset: text.length);
+    _inputCtrl.value = TextEditingValue(
+      text: text,
+      selection: TextSelection.collapsed(offset: text.length),
+    );
     unawaited(widget.controller.saveDraftForActive(text));
     if (focus) {
       _inputFocusNode.requestFocus();
@@ -191,14 +339,14 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   }
 
   void _applySlashCommand(SlashCommandOption cmd) =>
-      _fillInput('/${cmd.name} ');
+      _fillInput('/${cmd.name} ', focus: true);
 
   void _insertQuickPrompt(String prompt) {
     final current = _inputCtrl.text;
     final next = current.trim().isEmpty
         ? prompt
         : '${current.trimRight()}\n$prompt';
-    _fillInput(next);
+    _fillInput(next, focus: true);
   }
 
   void _hapticSelect() {
@@ -230,24 +378,28 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
         final perm = ctrl.currentPermission;
         final activeSid = ctrl.activeSessionId;
         final searchMatches = _isSearching
-            ? matchChatMessageIndices(messages, _searchQuery)
+            ? _findSearchMatches(messages, _searchQuery)
             : const <int>[];
         final clampedCursor = searchMatches.isEmpty
             ? 0
             : _activeMatchCursor.clamp(0, searchMatches.length - 1);
         final activeMatchMsgIdx =
             searchMatches.isEmpty ? -1 : searchMatches[clampedCursor];
+        final sessionKey = _currentSessionKey();
 
         return Scaffold(
           key: _scaffoldKey,
           onDrawerChanged: (isOpened) {
-            if (isOpened) ctrl.handleDrawerOpened();
+            if (isOpened) {
+              _dismissKeyboard();
+              ctrl.handleDrawerOpened();
+            }
           },
           drawer: SessionDrawer(
             controller: ctrl,
             onOpenSettings: _openSettings,
             onOpenUsageStats: _openUsageStats,
-            onOpenBookmarks: _openBookmarks,
+            onOpenBookmarks: () => unawaited(_openBookmarks()),
           ),
           appBar: ChatAppBar(
             activeSession: ctrl.activeSession,
@@ -256,7 +408,10 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
             hasActiveSession: activeSid != null,
             hasMessages: messages.isNotEmpty,
             isPinned: activeSid != null && ctrl.isPinned(activeSid),
-            onOpenDrawer: () => _scaffoldKey.currentState?.openDrawer(),
+            onOpenDrawer: () {
+              _dismissKeyboard();
+              _scaffoldKey.currentState?.openDrawer();
+            },
             onSearch: () => setState(() {
               _isSearching = true;
               _activeMatchCursor = 0;
@@ -290,7 +445,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                       _searchQuery = v;
                       _activeMatchCursor = 0;
                     });
-                    final hits = matchChatMessageIndices(messages, v);
+                    final hits = _findSearchMatches(messages, v);
                     if (hits.isNotEmpty) {
                       _scrollToMessage(messages, hits.first);
                     }
@@ -314,85 +469,107 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                           messages.isEmpty
                               ? EmptyChatHint(
                                   isLoading: ctrl.isLoadingHistory,
-                                  onOpenDrawer: () =>
-                                      _scaffoldKey.currentState?.openDrawer(),
+                                  onOpenDrawer: () {
+                                    _dismissKeyboard();
+                                    _scaffoldKey.currentState?.openDrawer();
+                                  },
                                 )
-                              : RefreshIndicator(
-                                  onRefresh: _handleSafeReload,
-                                  child: ListView.builder(
-                                    controller: _scrollCtrl,
-                                    physics:
-                                        const AlwaysScrollableScrollPhysics(),
-                                    padding: const EdgeInsets.only(
-                                      top: 8,
-                                      bottom: 16,
-                                    ),
-                                    itemCount: messages.length,
-                                    itemBuilder: (_, i) {
-                                      final msg = messages[i];
-                                      final isMatch = searchMatches.contains(i);
-                                      final isActive = i == activeMatchMsgIdx;
-                                      final key = isMatch
-                                          ? _messageKeys.putIfAbsent(
-                                              msg.id,
-                                              GlobalKey.new,
-                                            )
-                                          : null;
-                                      final canRetry = !ctrl.isSending &&
-                                          i == messages.length - 1 &&
-                                          msg.role == ChatRole.assistant &&
-                                          !msg.isStreaming &&
-                                          i > 0 &&
-                                          messages[i - 1].role ==
-                                              ChatRole.user &&
-                                          (messages[i - 1]
-                                                  .text
-                                                  .trim()
-                                                  .isNotEmpty ||
-                                              messages[i - 1]
-                                                  .images
-                                                  .isNotEmpty);
-                                      final retryPrevMsg =
-                                          canRetry ? messages[i - 1] : null;
-                                      return KeyedSubtree(
-                                        key: key,
-                                        child: MessageBubble(
-                                          message: msg,
-                                          isSearchMatch: isMatch,
-                                          isActiveSearchMatch: isActive,
-                                          isBookmarked:
-                                              ctrl.isMessageBookmarked(msg.id),
-                                          hapticEnabled:
-                                              ctrl.preferences.hapticEnabled,
-                                          showThinking:
-                                              ctrl.preferences.showThinking,
-                                          showToolCalls:
-                                              ctrl.preferences.showToolCalls,
-                                          onToggleBookmark: () =>
-                                              unawaited(ctrl.toggleBookmark(msg)),
-                                          onRetry: retryPrevMsg == null
-                                              ? null
-                                              : () => unawaited(
-                                                    ctrl.sendMessage(
-                                                      retryPrevMsg.text,
-                                                      images: List<
-                                                          ChatImageAttachment>.from(
-                                                        retryPrevMsg.images,
-                                                      ),
-                                                    ),
-                                                  ),
-                                          onLongPressUser: () =>
-                                              showUserMessageActionsSheet(
-                                            context: context,
+                              : GestureDetector(
+                                  behavior: HitTestBehavior.translucent,
+                                  onTap: _dismissKeyboard,
+                                  child: Align(
+                                    alignment: Alignment.topCenter,
+                                    child: ListView.builder(
+                                      key: ValueKey('msg_list_$sessionKey'),
+                                      controller: _scrollCtrl,
+                                      reverse: true,
+                                      shrinkWrap: messages.length <= 12,
+                                      keyboardDismissBehavior:
+                                          ScrollViewKeyboardDismissBehavior
+                                              .onDrag,
+                                      physics:
+                                          const AlwaysScrollableScrollPhysics(),
+                                      padding: const EdgeInsets.only(
+                                        top: 8,
+                                        bottom: 16,
+                                      ),
+                                      itemCount: messages.length,
+                                      itemBuilder: (_, reversedIdx) {
+                                        final i =
+                                            messages.length - 1 - reversedIdx;
+                                        final msg = messages[i];
+                                        final isMatch =
+                                            searchMatches.contains(i);
+                                        final isActive = i == activeMatchMsgIdx;
+                                        final isHighlighted =
+                                            _highlightedMessageId == msg.id;
+                                        final key = (isMatch || isHighlighted)
+                                            ? _messageKeys.putIfAbsent(
+                                                msg.id,
+                                                GlobalKey.new,
+                                              )
+                                            : null;
+                                        final canRetry = !ctrl.isSending &&
+                                            i == messages.length - 1 &&
+                                            msg.role == ChatRole.assistant &&
+                                            !msg.isStreaming &&
+                                            i > 0 &&
+                                            messages[i - 1].role ==
+                                                ChatRole.user &&
+                                            (messages[i - 1]
+                                                    .text
+                                                    .trim()
+                                                    .isNotEmpty ||
+                                                messages[i - 1]
+                                                    .images
+                                                    .isNotEmpty);
+                                        final retryPrevMsg =
+                                            canRetry ? messages[i - 1] : null;
+                                        return KeyedSubtree(
+                                          key: key,
+                                          child: MessageBubble(
                                             message: msg,
+                                            isSearchMatch: isMatch,
+                                            isActiveSearchMatch:
+                                                isActive || isHighlighted,
+                                            isBookmarked:
+                                                ctrl.isMessageBookmarked(msg.id),
                                             hapticEnabled:
                                                 ctrl.preferences.hapticEnabled,
-                                            onEditAndResend: (t) =>
-                                                _fillInput(t, focus: true),
+                                            showThinking:
+                                                ctrl.preferences.showThinking,
+                                            showToolCalls:
+                                                ctrl.preferences.showToolCalls,
+                                            onToggleBookmark: () => unawaited(
+                                              ctrl.toggleBookmark(msg),
+                                            ),
+                                            onRetry: retryPrevMsg == null
+                                                ? null
+                                                : () {
+                                                    _scrollToLatest();
+                                                    unawaited(
+                                                      ctrl.sendMessage(
+                                                        retryPrevMsg.text,
+                                                        images: List<
+                                                            ChatImageAttachment>.from(
+                                                          retryPrevMsg.images,
+                                                        ),
+                                                      ),
+                                                    );
+                                                  },
+                                            onLongPressUser: () =>
+                                                showUserMessageActionsSheet(
+                                              context: context,
+                                              message: msg,
+                                              hapticEnabled:
+                                                  ctrl.preferences.hapticEnabled,
+                                              onEditAndResend: (t) =>
+                                                  _fillInput(t, focus: true),
+                                            ),
                                           ),
-                                        ),
-                                      );
-                                    },
+                                        );
+                                      },
+                                    ),
                                   ),
                                 ),
                           if (_showScrollToBottom)
@@ -401,15 +578,8 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                               bottom: 12,
                               child: FloatingActionButton.small(
                                 heroTag: 'scroll_bottom',
-                                onPressed: () {
-                                  if (_scrollCtrl.hasClients) {
-                                    _scrollCtrl.animateTo(
-                                      _scrollCtrl.position.maxScrollExtent,
-                                      duration: const Duration(milliseconds: 220),
-                                      curve: Curves.easeOut,
-                                    );
-                                  }
-                                },
+                                onPressed: () =>
+                                    _scrollToLatest(animate: true),
                                 child: const Icon(Icons.arrow_downward_rounded),
                               ),
                             ),
@@ -442,6 +612,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                   context: context,
                   controller: ctrl,
                   inputController: _inputCtrl,
+                  pendingImageCount: _pendingImages.length,
                   onDraftChanged: (v) =>
                       unawaited(ctrl.saveDraftForActive(v)),
                   onSend: _send,

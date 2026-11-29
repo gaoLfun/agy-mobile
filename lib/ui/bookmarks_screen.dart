@@ -183,7 +183,7 @@ class _BookmarksScreenState extends State<BookmarksScreen> {
                                       unawaited(
                                         ctrl.selectSession(bm.sessionId),
                                       );
-                                      Navigator.of(context).pop();
+                                      Navigator.of(context).pop(bm);
                                     },
                               onDelete: () {
                                 if (ctrl.preferences.hapticEnabled) {

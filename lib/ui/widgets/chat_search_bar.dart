@@ -2,20 +2,27 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../core/acp_models.dart';
 
-/// 匹配当前会话内含关键词的消息下标列表（覆盖正文、思考过程与工具摘要）。
-List<int> matchChatMessageIndices(List<ChatMessage> messages, String query) {
+/// 匹配当前会话内含关键词的消息下标列表（按可见开关覆盖正文、思考过程与工具摘要）。
+List<int> matchChatMessageIndices(
+  List<ChatMessage> messages,
+  String query, {
+  bool searchThinking = true,
+  bool searchToolCalls = true,
+}) {
   final q = query.trim().toLowerCase();
   if (q.isEmpty) return const [];
   final hits = <int>[];
   for (var i = 0; i < messages.length; i++) {
     final m = messages[i];
     final inText = m.text.toLowerCase().contains(q);
-    final inThinking = m.thinking.toLowerCase().contains(q);
-    final inTools = m.toolCalls.any(
-      (t) =>
-          t.title.toLowerCase().contains(q) ||
-          (t.detail ?? '').toLowerCase().contains(q),
-    );
+    final inThinking =
+        searchThinking && m.thinking.toLowerCase().contains(q);
+    final inTools = searchToolCalls &&
+        m.toolCalls.any(
+          (t) =>
+              t.title.toLowerCase().contains(q) ||
+              (t.detail ?? '').toLowerCase().contains(q),
+        );
     if (inText || inThinking || inTools) {
       hits.add(i);
     }
@@ -23,13 +30,14 @@ List<int> matchChatMessageIndices(List<ChatMessage> messages, String query) {
   return hits;
 }
 
-/// 滚动并定位到指定会话消息气泡（支持屏幕外估算跳点后二次精确定位）。
+/// 滚动并定位到指定会话消息气泡（支持逆序列表与屏幕外估算跳点后二次精确定位）。
 void scrollToMatchedMessage({
   required ScrollController scrollController,
   required List<ChatMessage> messages,
   required int msgIndex,
   required Map<String, GlobalKey> messageKeys,
   required bool Function() isMounted,
+  bool reverse = true,
 }) {
   if (msgIndex < 0 || msgIndex >= messages.length) return;
   final key = messageKeys[messages[msgIndex].id];
@@ -44,8 +52,11 @@ void scrollToMatchedMessage({
         curve: Curves.easeOut,
       );
     } else if (scrollController.hasClients && messages.isNotEmpty) {
-      final target = (scrollController.position.maxScrollExtent *
-              (msgIndex / messages.length))
+      final denom = messages.length > 1 ? messages.length - 1 : 1;
+      // reverse=true 时最新消息（末尾下标）在 offset=0，最旧消息（下标 0）在 maxScrollExtent
+      final ratio =
+          reverse ? (messages.length - 1 - msgIndex) / denom : msgIndex / denom;
+      final target = (scrollController.position.maxScrollExtent * ratio)
           .clamp(0.0, scrollController.position.maxScrollExtent);
       scrollController.jumpTo(target);
       WidgetsBinding.instance.addPostFrameCallback((_) {

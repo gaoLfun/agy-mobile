@@ -343,7 +343,10 @@ class ComposerBar extends StatelessWidget {
                         child: IconButton.filled(
                           padding: EdgeInsets.zero,
                           tooltip: '发送',
-                          onPressed: controller.isConnected ? onSend : null,
+                          onPressed:
+                              (controller.isConnected && hasContent)
+                                  ? onSend
+                                  : null,
                           icon: const Icon(Icons.arrow_upward_rounded, size: 20),
                         ),
                       );

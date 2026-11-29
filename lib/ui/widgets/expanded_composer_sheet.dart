@@ -9,6 +9,7 @@ void showExpandedComposerSheet({
   required BuildContext context,
   required AppController controller,
   required TextEditingController inputController,
+  int pendingImageCount = 0,
   required ValueChanged<String> onDraftChanged,
   required VoidCallback onSend,
 }) {
@@ -20,6 +21,7 @@ void showExpandedComposerSheet({
     builder: (_) => _ExpandedComposerBody(
       controller: controller,
       inputController: inputController,
+      pendingImageCount: pendingImageCount,
       onDraftChanged: onDraftChanged,
       onSend: onSend,
     ),
@@ -29,12 +31,14 @@ void showExpandedComposerSheet({
 class _ExpandedComposerBody extends StatefulWidget {
   final AppController controller;
   final TextEditingController inputController;
+  final int pendingImageCount;
   final ValueChanged<String> onDraftChanged;
   final VoidCallback onSend;
 
   const _ExpandedComposerBody({
     required this.controller,
     required this.inputController,
+    this.pendingImageCount = 0,
     required this.onDraftChanged,
     required this.onSend,
   });
@@ -89,7 +93,9 @@ class _ExpandedComposerBodyState extends State<_ExpandedComposerBody> {
   }
 
   void _handleSend() {
-    if (_editCtrl.text.trim().isEmpty || !widget.controller.isConnected) {
+    final hasContent =
+        _editCtrl.text.trim().isNotEmpty || widget.pendingImageCount > 0;
+    if (!hasContent || !widget.controller.isConnected) {
       return;
     }
     _syncToMain(_editCtrl.text);
@@ -137,7 +143,9 @@ class _ExpandedComposerBodyState extends State<_ExpandedComposerBody> {
                             borderRadius: BorderRadius.circular(10),
                           ),
                           child: Text(
-                            '${val.text.length} 字',
+                            widget.pendingImageCount > 0
+                                ? '${val.text.length} 字 · 图 x${widget.pendingImageCount}'
+                                : '${val.text.length} 字',
                             style: theme.textTheme.labelSmall?.copyWith(
                               color: theme.colorScheme.onSurfaceVariant,
                             ),
@@ -179,7 +187,8 @@ class _ExpandedComposerBodyState extends State<_ExpandedComposerBody> {
                   child: ValueListenableBuilder<TextEditingValue>(
                     valueListenable: _editCtrl,
                     builder: (_, val, _) {
-                      final hasText = val.text.trim().isNotEmpty;
+                      final hasContent = val.text.trim().isNotEmpty ||
+                          widget.pendingImageCount > 0;
                       return Row(
                         children: [
                           TextButton.icon(
@@ -218,8 +227,9 @@ class _ExpandedComposerBodyState extends State<_ExpandedComposerBody> {
                           ),
                           const SizedBox(width: 8),
                           FilledButton(
-                            onPressed:
-                                (hasText && ctrl.isConnected) ? _handleSend : null,
+                            onPressed: (hasContent && ctrl.isConnected)
+                                ? _handleSend
+                                : null,
                             style: FilledButton.styleFrom(
                               visualDensity: VisualDensity.compact,
                               minimumSize: const Size(68, 38),
