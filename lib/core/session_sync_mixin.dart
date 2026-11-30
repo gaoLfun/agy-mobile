@@ -142,12 +142,23 @@ mixin _SessionSyncMixin on _AppControllerState {
 
   @override
   Future<void> refreshSessions({bool allowAutoSync = true}) async {
-    if (!isConnected) return;
+    if (!isConnected) {
+      lastSessionRefreshError = '未连接到服务器';
+      return;
+    }
+    if (isRefreshingSessions) return;
+    isRefreshingSessions = true;
+    lastSessionRefreshError = null;
+    _notifySafe();
     try {
       final list = await client.listSessions();
       await _applySessionList(list, allowAutoSync: allowAutoSync);
     } catch (e) {
+      lastSessionRefreshError = '$e';
       _addLog('WARN', '获取会话列表失败: $e');
+    } finally {
+      isRefreshingSessions = false;
+      _notifySafe();
     }
   }
 
@@ -332,6 +343,7 @@ mixin _SessionSyncMixin on _AppControllerState {
   }) async {
     final cwd = _cwdFor(sid);
     isLoadingHistory = true;
+    lastHistoryReloadError = null;
     _cancelLoadTailWindow(sid);
     _stagingMessages[sid] = <ChatMessage>[];
     _notifySafe();
@@ -353,6 +365,7 @@ mixin _SessionSyncMixin on _AppControllerState {
       // 开启 200ms 非阻塞尾包吸收窗，捕获回包后晚到的历史通知并自动补落盘
       _armLoadTailWindow(sid);
     } catch (e) {
+      lastHistoryReloadError = '$e';
       _stagingMessages.remove(sid);
       _cancelLoadTailWindow(sid);
       _addLog('WARN', '加载历史失败: $e');

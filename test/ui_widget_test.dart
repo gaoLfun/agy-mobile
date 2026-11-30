@@ -11,6 +11,7 @@ import 'package:agy_mobile/ui/widgets/composer_bar.dart';
 import 'package:agy_mobile/ui/widgets/diff_viewer_sheet.dart';
 import 'package:agy_mobile/ui/widgets/expanded_composer_sheet.dart';
 import 'package:agy_mobile/ui/widgets/media_preview_sheets.dart';
+import 'package:agy_mobile/ui/widgets/refresh_feedback.dart';
 import 'package:agy_mobile/ui/widgets/tool_call_sheet.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -2028,6 +2029,108 @@ void main() {
     expect(find.textContaining('void main() => runApp();'), findsOneWidget);
     await tester.tap(find.byTooltip('关闭'));
     await tester.pumpAndSettle();
+
+    expect(tester.takeException(), isNull);
+    ctrl.dispose();
+  });
+
+  testWidgets(
+      'v0.10.2 方案A刷新反馈回归：顶部同步条、抽屉刷新、历史重载与用量统计轻提示胶囊 (375x667)',
+      (tester) async {
+    tester.view.physicalSize = const Size(375, 667);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    // 1) 相对更新时间格式化单测
+    final baseNow = DateTime(2026, 11, 30, 12, 30, 0);
+    expect(
+      formatRelativeSyncTime(DateTime(2026, 11, 30, 12, 29, 55), now: baseNow),
+      '刚刚更新',
+    );
+    expect(
+      formatRelativeSyncTime(DateTime(2026, 11, 30, 12, 29, 30), now: baseNow),
+      '30 秒前更新',
+    );
+    expect(
+      formatRelativeSyncTime(DateTime(2026, 11, 30, 12, 25, 0), now: baseNow),
+      '5 分钟前更新',
+    );
+
+    final fakeWs = RetryFakeWebSocket();
+    final ctrl = AppController(
+      store: MemoryLocalStore(),
+      notifier: NoopLocalNotifier(),
+      connector: (_, {required headers}) async => fakeWs,
+    );
+    ctrl.seedForTest(
+      config: const ServerConfig(
+        name: '主控服务器',
+        scheme: 'ws',
+        host: '100.64.0.1:8795',
+        defaultCwd: '/root/workspace/demo',
+      ),
+      sessions: [
+        SessionSummary(
+          sessionId: 's1',
+          title: '刷新反馈会话',
+          cwd: '/root/workspace/demo',
+          updatedAt: DateTime(2026, 11, 30, 0, 20),
+        ),
+      ],
+      activeSessionId: 's1',
+      messagesBySession: {
+        's1': [
+          ChatMessage(
+            id: 'm1',
+            role: ChatRole.assistant,
+            text: '已有历史消息，测试顶部同步条与重载提示',
+            createdAt: DateTime(2026, 11, 30, 0, 21),
+          ),
+        ],
+      },
+    );
+    await ctrl.connectAndSync();
+    await tester.pumpWidget(AgyMobileApp(controller: ctrl));
+    await tester.pumpAndSettle();
+
+    // 2) 聊天页已有消息重载进行中：显示顶部 2.5px 细同步条 + 「正在同步历史消息…」
+    ctrl.isLoadingHistory = true;
+    // ignore: invalid_use_of_protected_member, invalid_use_of_visible_for_testing_member
+    ctrl.notifyListeners();
+    await tester.pump();
+    expect(find.text('正在同步历史消息…'), findsOneWidget);
+    ctrl.isLoadingHistory = false;
+    // ignore: invalid_use_of_protected_member, invalid_use_of_visible_for_testing_member
+    ctrl.notifyListeners();
+    await tester.pumpAndSettle();
+    expect(find.text('正在同步历史消息…'), findsNothing);
+
+    // 3) 顶栏更多菜单点「重新加载历史」→ 弹出轻提示胶囊
+    await tester.tap(find.byTooltip('更多操作'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('重新加载历史'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('历史已'), findsOneWidget);
+
+    // 4) 打开左抽屉点「刷新列表」→ 弹出「已刷新 · 共 1 个会话」胶囊
+    await tester.tap(find.byTooltip('会话列表'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('刷新列表'));
+    await tester.pumpAndSettle();
+    expect(find.text('已刷新 · 共 1 个会话'), findsOneWidget);
+
+    // 5) 进入用量统计页点右上角「刷新统计」→ 弹出「用量统计已更新」胶囊
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AgyTheme.light(),
+        home: UsageStatsScreen(controller: ctrl),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('刷新统计'));
+    await tester.pumpAndSettle();
+    expect(find.text('用量统计已更新'), findsOneWidget);
 
     expect(tester.takeException(), isNull);
     ctrl.dispose();

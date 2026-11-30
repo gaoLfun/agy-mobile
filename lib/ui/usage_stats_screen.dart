@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../core/app_controller.dart';
 import 'widgets/account_quota_card.dart';
+import 'widgets/refresh_feedback.dart';
 import 'widgets/usage_stats_cards.dart';
 
 /// 纯本地离线用量统计页：展示 4 档时间窗口、2x2 KPI 网格与按模型用量分布。
@@ -29,6 +30,43 @@ class _UsageStatsScreenState extends State<UsageStatsScreen> {
         }
       });
     }
+  }
+
+  Future<void> _handleManualRefreshStats() async {
+    final ctrl = widget.controller;
+    await ctrl.loadUsageStats();
+    if (!mounted) return;
+    final haptic = ctrl.preferences.hapticEnabled;
+    if (ctrl.usageStatsError != null) {
+      showRefreshToast(
+        context,
+        message: '刷新用量统计失败',
+        isError: true,
+        haptic: haptic,
+        onRetry: () => unawaited(_handleManualRefreshStats()),
+      );
+      return;
+    }
+    showRefreshToast(context, message: '用量统计已更新', haptic: haptic);
+  }
+
+  Future<void> _handleManualRefreshQuota() async {
+    final ctrl = widget.controller;
+    await ctrl.loadAccountQuota(force: ctrl.accountQuota != null);
+    if (!mounted) return;
+    final haptic = ctrl.preferences.hapticEnabled;
+    if (ctrl.quotaError != null) {
+      showRefreshToast(
+        context,
+        message: '官方额度查询失败',
+        isError: true,
+        haptic: haptic,
+        onRetry: () => unawaited(_handleManualRefreshQuota()),
+      );
+      return;
+    }
+    final cachedHint = ctrl.accountQuota?.cached == true ? '（冷却缓存）' : '';
+    showRefreshToast(context, message: '官方额度已更新$cachedHint', haptic: haptic);
   }
 
   String _formatTokens(int value) {
@@ -74,24 +112,28 @@ class _UsageStatsScreenState extends State<UsageStatsScreen> {
                     : const Icon(Icons.refresh_rounded),
                 onPressed: ctrl.isLoadingUsageStats
                     ? null
-                    : () => unawaited(ctrl.loadUsageStats()),
+                    : () => unawaited(_handleManualRefreshStats()),
               ),
             ],
           ),
           body: SafeArea(
-            child: ListView(
-              padding: const EdgeInsets.fromLTRB(16, 12, 16, 20),
+            child: Column(
               children: [
-                // 将官方账号剩余额度卡片置顶，无需翻过长账本即可查看 5h / 周额度
-                AccountQuotaCard(
-                  report: ctrl.accountQuota,
-                  isLoading: ctrl.isLoadingQuota,
-                  error: ctrl.quotaError,
-                  isConnected: ctrl.isConnected,
-                  onRefresh: () => unawaited(
-                    ctrl.loadAccountQuota(force: ctrl.accountQuota != null),
-                  ),
+                TopSyncProgressBar(
+                  visible: ctrl.isLoadingUsageStats || ctrl.isLoadingQuota,
                 ),
+                Expanded(
+                  child: ListView(
+                    padding: const EdgeInsets.fromLTRB(16, 12, 16, 20),
+                    children: [
+                      // 将官方账号剩余额度卡片置顶，无需翻过长账本即可查看 5h / 周额度
+                      AccountQuotaCard(
+                        report: ctrl.accountQuota,
+                        isLoading: ctrl.isLoadingQuota,
+                        error: ctrl.quotaError,
+                        isConnected: ctrl.isConnected,
+                        onRefresh: () => unawaited(_handleManualRefreshQuota()),
+                      ),
                 const SizedBox(height: 14),
                 SegmentedButton<String>(
                   showSelectedIcon: false,
@@ -239,10 +281,13 @@ class _UsageStatsScreenState extends State<UsageStatsScreen> {
                     ],
                   ),
                 ),
-              ],
+                      ],
+                    ),
+                  ),
+                ],
+              ),
             ),
-          ),
-        );
+          );
       },
     );
   }

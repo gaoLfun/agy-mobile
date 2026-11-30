@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../core/app_controller.dart';
 import '../theme.dart';
 import 'account_quota_card.dart';
+import 'refresh_feedback.dart';
 
 /// 弹出聊天页「上下文与额度」聚合底部面板：
 /// 集中展示当前上下文窗口占用、一键填入 `/compact`、本会话 Token 用量、官方 5h/周剩余额度与全量账本跳转入口。
@@ -83,6 +84,41 @@ class _ContextQuotaSheetState extends State<ContextQuotaSheet> {
     return theme.colorScheme.primary;
   }
 
+  Future<void> _refreshSessionUsage(AppController ctrl) async {
+    await ctrl.loadUsageStats(range: 'session');
+    if (!mounted) return;
+    final haptic = ctrl.preferences.hapticEnabled;
+    if (ctrl.usageStatsError != null) {
+      showRefreshToast(
+        context,
+        message: '本会话用量刷新失败',
+        isError: true,
+        haptic: haptic,
+        onRetry: () => unawaited(_refreshSessionUsage(ctrl)),
+      );
+      return;
+    }
+    showRefreshToast(context, message: '本会话用量已更新', haptic: haptic);
+  }
+
+  Future<void> _refreshQuota(AppController ctrl) async {
+    await ctrl.loadAccountQuota(force: ctrl.accountQuota != null);
+    if (!mounted) return;
+    final haptic = ctrl.preferences.hapticEnabled;
+    if (ctrl.quotaError != null) {
+      showRefreshToast(
+        context,
+        message: '官方额度查询失败',
+        isError: true,
+        haptic: haptic,
+        onRetry: () => unawaited(_refreshQuota(ctrl)),
+      );
+      return;
+    }
+    final cachedHint = ctrl.accountQuota?.cached == true ? '（冷却缓存）' : '';
+    showRefreshToast(context, message: '官方额度已更新$cachedHint', haptic: haptic);
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
@@ -147,9 +183,7 @@ class _ContextQuotaSheetState extends State<ContextQuotaSheet> {
                       isLoading: ctrl.isLoadingQuota,
                       error: ctrl.quotaError,
                       isConnected: ctrl.isConnected,
-                      onRefresh: () => unawaited(
-                        ctrl.loadAccountQuota(force: ctrl.accountQuota != null),
-                      ),
+                      onRefresh: () => unawaited(_refreshQuota(ctrl)),
                     ),
                     const SizedBox(height: 14),
                     SizedBox(
@@ -294,17 +328,29 @@ class _ContextQuotaSheetState extends State<ContextQuotaSheet> {
                 ),
                 const SizedBox(width: 6),
                 Expanded(
-                  child: Text(
-                    '本会话 Token 用量',
-                    style: theme.textTheme.titleSmall?.copyWith(
-                      fontWeight: FontWeight.w600,
-                    ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        '本会话 Token 用量',
+                        style: theme.textTheme.titleSmall?.copyWith(
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      if (hasStats && stats.updatedAt != null)
+                        Text(
+                          formatRelativeSyncTime(stats.updatedAt),
+                          style: theme.textTheme.labelSmall?.copyWith(
+                            color: theme.colorScheme.onSurfaceVariant,
+                          ),
+                        ),
+                    ],
                   ),
                 ),
                 TextButton.icon(
                   onPressed: (!ctrl.isConnected || ctrl.isLoadingUsageStats)
                       ? null
-                      : () => unawaited(ctrl.loadUsageStats(range: 'session')),
+                      : () => unawaited(_refreshSessionUsage(ctrl)),
                   style: TextButton.styleFrom(
                     visualDensity: VisualDensity.compact,
                     padding: const EdgeInsets.symmetric(horizontal: 8),

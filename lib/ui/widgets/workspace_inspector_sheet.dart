@@ -8,6 +8,7 @@ import '../../core/acp_models.dart';
 import '../../core/app_controller.dart';
 import '../theme.dart';
 import 'diff_viewer_sheet.dart';
+import 'refresh_feedback.dart';
 
 /// 工作区审查底部弹窗（0 Token）：Tab 1 查看 Git 分支与 Diff；Tab 2 浏览可折叠目录树并支持勾选行号 `@path:L10-L35` 引用。
 void showWorkspaceInspectorSheet({
@@ -90,6 +91,24 @@ class _WorkspaceInspectorBodyState extends State<_WorkspaceInspectorBody> {
     });
   }
 
+  Future<void> _handleManualRefresh() async {
+    if (_loadingGit || _loadingFiles) return;
+    await Future.wait([_refreshGit(), _refreshFiles(query: _query)]);
+    if (!mounted) return;
+    final haptic = widget.controller.preferences.hapticEnabled;
+    if (_gitStatus == null && _files.isEmpty && !widget.controller.isConnected) {
+      showRefreshToast(context, message: '工作区刷新失败：未连接服务器', isError: true, haptic: haptic, onRetry: () => unawaited(_handleManualRefresh()));
+      return;
+    }
+    showRefreshToast(
+      context,
+      message: _gitStatus?.isRepo == true
+          ? '工作区已更新（${_gitStatus!.files.length} 处变更 · ${_files.length} 项）'
+          : '文件列表已更新（共 ${_files.length} 项）',
+      haptic: haptic,
+    );
+  }
+
   Future<void> _refreshFiles({String query = ''}) async {
     setState(() => _loadingFiles = true);
     final res = await widget.controller.searchWorkspaceFiles(query);
@@ -151,15 +170,15 @@ class _WorkspaceInspectorBodyState extends State<_WorkspaceInspectorBody> {
                   IconButton(
                     tooltip: '刷新',
                     visualDensity: VisualDensity.compact,
-                    icon: const Icon(Icons.refresh_rounded, size: 20),
-                    onPressed: () {
-                      unawaited(_refreshGit());
-                      unawaited(_refreshFiles(query: _query));
-                    },
+                    icon: (_loadingGit || _loadingFiles)
+                        ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
+                        : const Icon(Icons.refresh_rounded, size: 20),
+                    onPressed: (_loadingGit || _loadingFiles) ? null : () => unawaited(_handleManualRefresh()),
                   ),
                 ],
               ),
             ),
+            TopSyncProgressBar(visible: _loadingGit || _loadingFiles),
             Padding(
               padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
               child: SizedBox(
@@ -747,9 +766,7 @@ class _FilePreviewSheetState extends State<_FilePreviewSheet> {
                               fontFamilyFallback: AgyTheme.fontFallback,
                               fontSize: 11,
                               height: 1.48,
-                              color: selected
-                                  ? theme.colorScheme.primary
-                                  : theme.colorScheme.onSurfaceVariant.withValues(alpha: 0.65),
+                              color: selected ? theme.colorScheme.primary : theme.colorScheme.onSurfaceVariant.withValues(alpha: 0.65),
                               fontWeight: selected ? FontWeight.w700 : FontWeight.normal,
                             ),
                           ),
@@ -761,13 +778,7 @@ class _FilePreviewSheetState extends State<_FilePreviewSheet> {
                             child: Text(
                               _lines[idx],
                               softWrap: false,
-                              style: TextStyle(
-                                fontFamily: AgyTheme.monoFont,
-                                fontFamilyFallback: AgyTheme.fontFallback,
-                                fontSize: 12,
-                                height: 1.48,
-                                color: theme.colorScheme.onSurface,
-                              ),
+                              style: TextStyle(fontFamily: AgyTheme.monoFont, fontFamilyFallback: AgyTheme.fontFallback, fontSize: 12, height: 1.48, color: theme.colorScheme.onSurface),
                             ),
                           ),
                         ),

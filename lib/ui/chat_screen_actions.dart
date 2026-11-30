@@ -179,4 +179,43 @@ extension _ChatScreenActions on _ChatScreenState {
       const SnackBar(content: Text('已导出并复制 Markdown 到剪贴板')),
     );
   }
+
+  /// 安全重载当前会话历史：执行中跳过保护任务，完成后弹出轻提示胶囊反馈条数或错误重试。
+  Future<void> _handleSafeReload() async {
+    final ctrl = widget.controller;
+    final sid = ctrl.activeSessionId;
+    if (sid != null && ctrl.isSessionActiveOrRunning(sid)) {
+      if (mounted) {
+        showRefreshToast(
+          context,
+          message: '当前会话正在执行中，已跳过重载以保护任务不中断',
+          haptic: ctrl.preferences.hapticEnabled,
+        );
+      }
+      return;
+    }
+    final beforeCount = ctrl.activeMessages.length;
+    await ctrl.reloadSessionHistory(null, true);
+    if (!mounted) return;
+    final err = ctrl.lastHistoryReloadError;
+    if (err != null) {
+      showRefreshToast(
+        context,
+        message: '同步历史失败，请稍后重试',
+        isError: true,
+        haptic: ctrl.preferences.hapticEnabled,
+        onRetry: () => unawaited(_handleSafeReload()),
+      );
+      return;
+    }
+    final afterCount = ctrl.activeMessages.length;
+    final msg = afterCount != beforeCount
+        ? '历史已同步（共 $afterCount 条）'
+        : '历史已是最新（共 $afterCount 条）';
+    showRefreshToast(
+      context,
+      message: msg,
+      haptic: ctrl.preferences.hapticEnabled,
+    );
+  }
 }

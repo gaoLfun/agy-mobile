@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/acp_models.dart';
+import 'refresh_feedback.dart';
 
 /// 官方账号剩余额度卡片（按需手动触发官方 CLI `/usage`，绝不后台轮询或调私有接口）。
 class AccountQuotaCard extends StatelessWidget {
@@ -94,7 +95,9 @@ class AccountQuotaCard extends StatelessWidget {
             ),
             const SizedBox(height: 4),
             Text(
-              '仅手动点击时按需执行官方 CLI /usage（30 秒冷却，0 私有接口）',
+              report?.fetchedAt != null
+                  ? '仅手动按需查询 · ${formatRelativeSyncTime(report!.fetchedAt)}${report!.cached ? '（冷却缓存）' : ''}'
+                  : '仅手动点击时按需执行官方 CLI /usage（30 秒冷却，0 私有接口）',
               style: theme.textTheme.labelSmall?.copyWith(
                 color: theme.colorScheme.onSurfaceVariant,
               ),

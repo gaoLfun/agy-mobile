@@ -128,6 +128,9 @@ abstract class _AppControllerState extends ChangeNotifier {
   final Set<String> _reconcileAfterTurnFinish = {};
   final Set<String> _turnNotifiedSessions = {};
   bool isLoadingHistory = false;
+  bool isRefreshingSessions = false;
+  String? lastSessionRefreshError;
+  String? lastHistoryReloadError;
   Set<String> remoteRunningSessionIds = const {};
   Set<String> remoteWaitingApprovalSessionIds = const {};
   final Set<String> _expandedProjectCwds = {};

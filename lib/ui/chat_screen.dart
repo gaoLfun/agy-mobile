@@ -21,6 +21,7 @@ import 'widgets/elicitation_banner.dart';
 import 'widgets/expanded_composer_sheet.dart';
 import 'widgets/permission_sheet.dart';
 import 'widgets/plan_progress_bar.dart';
+import 'widgets/refresh_feedback.dart';
 import 'widgets/server_profiles_sheet.dart';
 import 'widgets/workspace_inspector_sheet.dart';
 
@@ -479,19 +480,6 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     }
   }
 
-  Future<void> _handleSafeReload() async {
-    final sid = widget.controller.activeSessionId;
-    if (sid != null && widget.controller.isSessionActiveOrRunning(sid)) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('当前会话正在执行中，已跳过重载以保护任务不中断')),
-        );
-      }
-      return;
-    }
-    await widget.controller.reloadSessionHistory(null, true);
-  }
-
   @override
   Widget build(BuildContext context) {
     return ListenableBuilder(
@@ -578,6 +566,10 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                   onRetry: ctrl.connectAndSync,
                   onOpenSettings: _openSettings,
                 ),
+              TopSyncProgressBar(
+                visible: ctrl.isLoadingHistory && messages.isNotEmpty,
+                label: '正在同步历史消息…',
+              ),
               if (_isSearching)
                 ChatSearchBar(
                   controller: _searchCtrl,

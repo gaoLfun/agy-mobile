@@ -8,6 +8,7 @@ import 'bookmarks_screen.dart';
 import 'usage_stats_screen.dart';
 import 'widgets/drawer_tiles.dart';
 import 'widgets/new_session_sheet.dart';
+import 'widgets/refresh_feedback.dart';
 import 'widgets/server_profiles_sheet.dart';
 
 class SessionDrawer extends StatefulWidget {
@@ -33,6 +34,27 @@ class _SessionDrawerState extends State<SessionDrawer> {
   String _query = '';
   bool _onlyActive = false;
   bool _showArchived = false;
+
+  Future<void> _handleManualRefresh(AppController ctrl) async {
+    await ctrl.refreshSessions();
+    if (!mounted) return;
+    final err = ctrl.lastSessionRefreshError;
+    if (err != null) {
+      showRefreshToast(
+        context,
+        message: '刷新会话列表失败',
+        isError: true,
+        haptic: ctrl.preferences.hapticEnabled,
+        onRetry: () => unawaited(_handleManualRefresh(ctrl)),
+      );
+      return;
+    }
+    showRefreshToast(
+      context,
+      message: '已刷新 · 共 ${ctrl.sessions.length} 个会话',
+      haptic: ctrl.preferences.hapticEnabled,
+    );
+  }
 
   @override
   void dispose() {
@@ -294,8 +316,16 @@ class _SessionDrawerState extends State<SessionDrawer> {
                   const SizedBox(width: 6),
                   IconButton.filledTonal(
                     tooltip: '刷新列表',
-                    onPressed: ctrl.isConnected ? ctrl.refreshSessions : null,
-                    icon: const Icon(Icons.refresh_rounded, size: 20),
+                    onPressed: (!ctrl.isConnected || ctrl.isRefreshingSessions)
+                        ? null
+                        : () => unawaited(_handleManualRefresh(ctrl)),
+                    icon: ctrl.isRefreshingSessions
+                        ? const SizedBox(
+                            width: 16,
+                            height: 16,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : const Icon(Icons.refresh_rounded, size: 20),
                   ),
                   const SizedBox(width: 6),
                   IconButton.filledTonal(
@@ -317,6 +347,7 @@ class _SessionDrawerState extends State<SessionDrawer> {
                 ],
               ),
             ),
+            TopSyncProgressBar(visible: ctrl.isRefreshingSessions),
             Padding(
               padding: const EdgeInsets.fromLTRB(14, 2, 14, 6),
               child: TextField(
