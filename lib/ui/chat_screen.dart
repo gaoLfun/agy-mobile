@@ -1,3 +1,6 @@
+/// 聊天主页面视图：承载消息时间线、流式状态条、审批/问答卡片与底部复合输入栏。
+library;
+
 import 'dart:async';
 
 import 'package:flutter/services.dart';

@@ -224,7 +224,9 @@ Widget buildMarkdownImageWidget(
             ),
           ),
         );
-      } catch (_) {}
+      } catch (_) {
+        // 忽略关闭预览期间上下文卸载引发的提示条异常
+      }
     }
   }
 

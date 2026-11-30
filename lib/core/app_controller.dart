@@ -1,3 +1,6 @@
+/// 应用核心状态编排控制器（单向依赖 AcpClient 与 LocalStore，按 Mixin 拆分会话同步与工作区能力）。
+library;
+
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';

@@ -1,3 +1,6 @@
+/// Web 平台 WebSocket 传输层实现（基于 web_socket_channel）。
+library;
+
 import 'dart:async';
 
 import 'package:web_socket_channel/web_socket_channel.dart';
@@ -35,7 +38,9 @@ class _WebAcpWebSocket implements AcpWebSocket {
   Future<void> close() async {
     try {
       await _channel.sink.close();
-    } catch (_) {}
+    } catch (_) {
+      // WebSocket Sink 可能已关闭，忽略收尾异常
+    }
   }
 }
 

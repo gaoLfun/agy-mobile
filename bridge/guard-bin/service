@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# 防自杀护栏（service 命令镜像）：仅在 AGY_RUNTIME_UNIT cgroup 内部拦截对自身的停止/重启。
+set -u
+
+REAL_SERVICE="${AGY_REAL_SERVICE:-/usr/sbin/service}"
+SELF_UNIT_RAW="${AGY_RUNTIME_UNIT:-agy-acp-runtime}"
+SELF_UNIT="${SELF_UNIT_RAW%.service}"
+SELF_UNIT_FULL="${SELF_UNIT}.service"
+
+if [ "${AGY_RUNTIME_SELF_GUARD_TEST:-0}" = "1" ] || { [ -r /proc/self/cgroup ] && grep -Fq "$SELF_UNIT_FULL" /proc/self/cgroup; }; then
+  UNIT="${1:-}"
+  ACTION="${2:-}"
+  case "$UNIT" in
+    "$SELF_UNIT"|"$SELF_UNIT_FULL")
+      case "$ACTION" in
+        stop|restart|force-reload|reload)
+          echo "[SELF-SUICIDE GUARD] 已拦截：禁止在 ${SELF_UNIT_FULL} 内部通过 service 停止/重启自身！" >&2
+          exit 126
+          ;;
+      esac
+      ;;
+  esac
+fi
+
+exec "$REAL_SERVICE" "$@"

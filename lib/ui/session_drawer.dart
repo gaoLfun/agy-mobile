@@ -1,3 +1,6 @@
+/// 左侧历史会话抽屉：支持按工作目录分组、活跃筛选、重命名/归档、下拉刷新与跨会话离线搜索入口。
+library;
+
 import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';

@@ -599,7 +599,9 @@ mixin _WorkspaceExtrasMixin on _AppControllerState {
         activeContextLimit = report.contextWindowLimit;
       }
       _notifySafe();
-    } catch (_) {}
+    } catch (_) {
+      // 桥接未支持目录索引或暂不可达时静默忽略，下次连接再同步
+    }
   }
 
   Future<void> loadUsageStats({String? range}) async {

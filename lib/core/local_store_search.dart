@@ -129,7 +129,9 @@ List<ToolCallItem> _parseToolCallsJson(String? rawTools) {
           .map(ToolCallItem.fromJson)
           .toList();
     }
-  } catch (_) {}
+  } catch (_) {
+    // 跳过损坏的单条会话 JSON，确保其余会话离线检索继续执行
+  }
   return const [];
 }
 

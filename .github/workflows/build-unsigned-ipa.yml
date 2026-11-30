@@ -42,7 +42,13 @@ jobs:
           flutter analyze
 
       - name: Run unit & widget tests
-        run: flutter test test/acp_client_test.dart test/ui_widget_test.dart
+        run: |
+          flutter test \
+            test/acp_client_test.dart \
+            test/ui_widget_test.dart \
+            test/cross_session_search_test.dart \
+            test/ux_reading_test.dart \
+            test/ios_workspace_test.dart
 
       - name: Build unsigned iOS Runner.app
         run: |

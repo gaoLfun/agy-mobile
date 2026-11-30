@@ -1,3 +1,7 @@
+/// ACP（Agent Client Protocol）JSON-RPC over WebSocket 客户端实现。
+/// 负责握手初始化、会话读写、流式通知分发、审批回包与桥接只读扩展调用。
+library;
+
 import 'dart:async';
 import 'dart:convert';
 

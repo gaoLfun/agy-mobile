@@ -1,3 +1,6 @@
+/// WebSocket 传输层平台条件导入兜底桩实现。
+library;
+
 import 'ws_transport.dart';
 
 Future<AcpWebSocket> createPlatformWebSocket(

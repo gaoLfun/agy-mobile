@@ -176,7 +176,7 @@ class _NewSessionSheetBodyState extends State<_NewSessionSheetBody> {
                       autocorrect: false,
                       textInputAction: TextInputAction.done,
                       decoration: const InputDecoration(
-                        hintText: '输入或选择工作目录，如 /root/workspace/xxx',
+                        hintText: '输入或选择工作目录，如 ~/workspace/my-app',
                         prefixIcon: Icon(Icons.folder_outlined, size: 18),
                         isDense: true,
                       ),

@@ -206,7 +206,9 @@ class DeviceLocalStore implements LocalStore {
       if (map is Map<String, dynamic>) {
         return ServerConfig.fromJson(map);
       }
-    } catch (_) {}
+    } catch (_) {
+      // 旧配置 JSON 损坏时回退默认空配置，避免阻塞启动
+    }
     return const ServerConfig();
   }
 
@@ -531,7 +533,9 @@ class DeviceLocalStore implements LocalStore {
     try {
       final decoded = jsonDecode(raw);
       if (decoded is Map<String, dynamic>) return decoded;
-    } catch (_) {}
+    } catch (_) {
+      // 损坏的元数据缓存按缺失处理，交由远端刷新重写
+    }
     return null;
   }
 
@@ -570,7 +574,9 @@ class DeviceLocalStore implements LocalStore {
               .toList();
           if (list.isNotEmpty) return list;
         }
-      } catch (_) {}
+      } catch (_) {
+        // 多服务器列表缓存格式异常时回落到旧版单配置迁移逻辑
+      }
     }
 
     // 零丢失迁移：若首次升级且旧单配置已配置，自动迁移为 id='default' 档案并继承旧 Token
@@ -624,7 +630,9 @@ class DeviceLocalStore implements LocalStore {
     try {
       final v2 = await _secureStorage.read(key: '$_kServerTokenPrefix$serverId');
       if (v2 != null && v2.isNotEmpty) return v2;
-    } catch (_) {}
+    } catch (_) {
+      // Keychain/KeyStore 读取失败时回退旧键或返回空令牌
+    }
     return serverId == 'default' ? loadToken() : '';
   }
 

@@ -49,7 +49,9 @@ class DeviceLocalNotifier implements LocalNotifier {
         ),
       );
       _initialized = true;
-    } catch (_) {}
+    } catch (_) {
+      // 通知插件在测试环境或无权限设备上可能不可用，静默降级不阻断主流程
+    }
   }
 
   @override
@@ -76,6 +78,8 @@ class DeviceLocalNotifier implements LocalNotifier {
           ),
         ),
       );
-    } catch (_) {}
+    } catch (_) {
+      // 本地通知投递失败时静默降级，避免影响主业务状态更新
+    }
   }
 }

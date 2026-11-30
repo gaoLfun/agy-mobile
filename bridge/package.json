@@ -1,0 +1,24 @@
+{
+  "name": "agy-acp-bridge",
+  "version": "0.11.0",
+  "description": "Decoupled WebSocket + Unix Socket ACP bridge for Antigravity CLI (agy acp) and Agy Mobile",
+  "license": "MIT",
+  "type": "module",
+  "main": "server.mjs",
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/gaoLfun/agy-mobile.git",
+    "directory": "bridge"
+  },
+  "scripts": {
+    "start": "node server.mjs",
+    "start:runtime": "node runtime_daemon.mjs",
+    "test": "node --test test/*.test.mjs"
+  },
+  "dependencies": {
+    "ws": "^8.18.0"
+  }
+}

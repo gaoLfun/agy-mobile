@@ -1,3 +1,6 @@
+/// Agy Mobile 应用入口：初始化控制器并按偏好独立驱动 MaterialApp，避免流式输出触发全树重建。
+library;
+
 import 'dart:async';
 
 import 'package:cupertino_ui/cupertino_ui.dart'

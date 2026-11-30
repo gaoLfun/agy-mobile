@@ -1,3 +1,6 @@
+/// 应用设置页面：管理多服务器连接档案、外观与字体缩放、本地/离线提醒偏好及诊断日志入口。
+library;
+
 import 'dart:async';
 
 import 'package:flutter/services.dart';
@@ -438,7 +441,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   controller: _nameCtrl,
                   decoration: const InputDecoration(
                     labelText: '显示名称',
-                    hintText: '例如：主控服务器',
+                    hintText: '例如：我的开发机',
                   ),
                 ),
                 const SizedBox(height: 12),

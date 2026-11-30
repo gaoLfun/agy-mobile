@@ -1,3 +1,6 @@
+/// iOS 原生能力 MethodChannel 桥接（外链跳转、语音听写、系统文件选择与 Deep Link 监听）。
+library;
+
 import 'dart:convert';
 
 import 'package:flutter/services.dart';
@@ -87,7 +90,9 @@ Future<bool> startNativeVoiceInput() async {
 Future<void> stopNativeVoiceInput() async {
   try {
     await _nativeChannel.invokeMethod<bool>('stopVoiceInput');
-  } catch (_) {}
+  } catch (_) {
+    // 非 iOS 或未处于语音识别态时原生通道可忽略停止异常
+  }
 }
 
 ChatFileAttachment? _parseNativeFileMap(Map<dynamic, dynamic> raw) {

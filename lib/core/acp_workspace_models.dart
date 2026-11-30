@@ -1,3 +1,6 @@
+/// 工作区、用量账本、收藏夹、离线通知与跨会话离线搜索领域数据模型。
+library;
+
 import 'dart:convert';
 
 import 'acp_models.dart';

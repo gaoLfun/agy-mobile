@@ -1,0 +1,109 @@
+#!/usr/bin/env bash
+# 防自杀护栏：仅在 AGY_RUNTIME_UNIT 所属 systemd cgroup 内部生效，
+# 拦截在会话内对运行时自身执行 stop/restart/kill 等自杀操作；
+# 其他服务（含上层桥接服务）及所有只读命令 100% 透明透传。
+set -u
+
+REAL_SYSTEMCTL="${AGY_REAL_SYSTEMCTL:-/usr/bin/systemctl}"
+SELF_UNIT_RAW="${AGY_RUNTIME_UNIT:-agy-acp-runtime}"
+SELF_UNIT="${SELF_UNIT_RAW%.service}"
+SELF_UNIT_FULL="${SELF_UNIT}.service"
+BRIDGE_UNIT_FULL="${AGY_BRIDGE_UNIT:-agy-acp-bridge.service}"
+
+in_runtime_cgroup() {
+  [ "${AGY_RUNTIME_SELF_GUARD_TEST:-0}" = "1" ] && return 0
+  [ -r /proc/self/cgroup ] && grep -Fq "$SELF_UNIT_FULL" /proc/self/cgroup
+}
+
+if ! in_runtime_cgroup; then
+  exec "$REAL_SYSTEMCTL" "$@"
+fi
+
+VERB=""
+HAS_NOW=0
+TARGETS=()
+SKIP_NEXT=0
+END_OPTS=0
+
+for arg in "$@"; do
+  if [ "$SKIP_NEXT" -eq 1 ]; then
+    SKIP_NEXT=0
+    continue
+  fi
+  if [ "$END_OPTS" -eq 0 ]; then
+    case "$arg" in
+      --)
+        END_OPTS=1
+        continue
+        ;;
+      --now)
+        HAS_NOW=1
+        continue
+        ;;
+      -H|--host|-M|--machine|-p|--property|-s|--signal|-t|--type|-o|--output|-n|--lines|--root|--kill-who|--kill-whom|--timestamp|--state|--job-mode|--marked)
+        SKIP_NEXT=1
+        continue
+        ;;
+      -*)
+        continue
+        ;;
+    esac
+  fi
+  if [ -z "$VERB" ]; then
+    VERB="$arg"
+  else
+    TARGETS+=("$arg")
+  fi
+done
+
+is_self_target() {
+  local pat="$1"
+  [ -z "$pat" ] && return 1
+  case "$pat" in
+    "$SELF_UNIT"|"$SELF_UNIT_FULL") return 0 ;;
+  esac
+  # 通配符匹配检测（如 agy-acp-* / *runtime* / *）
+  # shellcheck disable=SC2254
+  case "$SELF_UNIT_FULL" in
+    $pat) return 0 ;;
+  esac
+  # shellcheck disable=SC2254
+  case "$SELF_UNIT" in
+    $pat) return 0 ;;
+  esac
+  return 1
+}
+
+SHOULD_BLOCK=0
+case "$VERB" in
+  stop|restart|reload-or-restart|try-restart|try-reload-or-restart|condrestart|kill|freeze)
+    for t in "${TARGETS[@]}"; do
+      if is_self_target "$t"; then
+        SHOULD_BLOCK=1
+        break
+      fi
+    done
+    ;;
+  disable|mask)
+    if [ "$HAS_NOW" -eq 1 ]; then
+      for t in "${TARGETS[@]}"; do
+        if is_self_target "$t"; then
+          SHOULD_BLOCK=1
+          break
+        fi
+      done
+    fi
+    ;;
+esac
+
+if [ "$SHOULD_BLOCK" -eq 1 ]; then
+  cat >&2 <<EOF
+[SELF-SUICIDE GUARD] 已拦截：禁止在 ${SELF_UNIT_FULL} 内部对其自身执行 stop/restart/kill！
+直接重启运行时会立刻 SIGTERM/SIGKILL 当前会话进程并导致任务中断。
+- 如仅需热重启桥接层（零中断）：请只执行 systemctl restart ${BRIDGE_UNIT_FULL}
+- 如确需重启运行时：请从独立 SSH 终端执行，严禁绕过护栏调用 ${REAL_SYSTEMCTL} 自杀。
+EOF
+  exit 126
+fi
+
+exec "$REAL_SYSTEMCTL" "$@"

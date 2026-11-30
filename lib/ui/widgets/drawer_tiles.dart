@@ -1,3 +1,6 @@
+/// 会话抽屉列表项与目录分组折叠头纯展示子组件。
+library;
+
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/acp_models.dart';

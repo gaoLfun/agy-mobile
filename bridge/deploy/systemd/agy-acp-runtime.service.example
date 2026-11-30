@@ -1,0 +1,22 @@
+[Unit]
+Description=Agy ACP Persistent Runtime Daemon
+After=network.target
+
+[Service]
+Type=simple
+User=YOUR_USER
+WorkingDirectory=/path/to/agy-mobile/bridge
+RuntimeDirectory=agy-acp-bridge
+RuntimeDirectoryMode=0700
+Environment=HOME=/home/YOUR_USER
+Environment=AGY_RUNTIME_SOCK=/run/agy-acp-bridge/acp.sock
+Environment=AGY_RUNTIME_UNIT=agy-acp-runtime.service
+Environment=AGY_BRIDGE_UNIT=agy-acp-bridge.service
+Environment=PATH=/path/to/agy-mobile/bridge/guard-bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+Environment=BASH_ENV=/path/to/agy-mobile/bridge/guard-bin/bash_env.sh
+ExecStart=/usr/bin/env node /path/to/agy-mobile/bridge/runtime_daemon.mjs
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

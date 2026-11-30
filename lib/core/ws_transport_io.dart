@@ -1,3 +1,6 @@
+/// 原生 IO 平台（iOS/macOS/Linux）WebSocket 传输层实现，支持自定义 Bearer 鉴权请求头。
+library;
+
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -43,7 +46,9 @@ class _IoAcpWebSocket implements AcpWebSocket {
   Future<void> close() async {
     try {
       await _socket.close();
-    } catch (_) {}
+    } catch (_) {
+      // Socket 可能已由对端关闭，忽略收尾异常
+    }
   }
 }
 
