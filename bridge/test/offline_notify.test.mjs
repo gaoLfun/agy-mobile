@@ -106,7 +106,10 @@ describe('offline_notify 多通道推送与深链构造', () => {
     const mockFetch = (url, init) => {
       if (url.includes('slow')) {
         return new Promise((_resolve, reject) => {
+          // 模拟真实挂起中的网络套接字，防止 Node 22 在超时 timer 被 unref 时提前判定事件循环空闲
+          const keepAlive = setTimeout(() => {}, 1000);
           init.signal.addEventListener('abort', () => {
+            clearTimeout(keepAlive);
             reject(new Error('Aborted by timeout'));
           });
         });
