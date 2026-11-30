@@ -373,6 +373,10 @@ class AppController extends _AppControllerState
   /// 删除单条离线待发消息并持久化。
   Future<bool> removeOutboxItem(String id) => outbox.removeOutboxItem(id);
 
+  /// 将已删除的离线待发条目重新加入发件箱并持久化。
+  Future<OutboxPromptItem?> restoreOutboxItem(OutboxPromptItem item) =>
+      outbox.enqueueOutbox(item.sessionId, item.text);
+
   List<QueuedPromptItem> get queuedPrompts {
     final sid = activeSessionId;
     if (sid == null) return const [];

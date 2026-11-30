@@ -168,6 +168,105 @@ class PermissionBanner extends StatelessWidget {
     return null;
   }
 
+  static bool _isRejectOption(PermissionOptionItem opt) =>
+      opt.kind.startsWith('reject') || opt.optionId.startsWith('reject');
+
+  String _criticalSummaryText(_ParsedPermissionInput parsed) {
+    for (final s in [parsed.command, parsed.diff?.path, parsed.text]) {
+      final t = s?.trim();
+      if (t != null && t.isNotEmpty) return t;
+    }
+    return request.title;
+  }
+
+  /// 高危命令点击允许类选项时先弹二次确认弹窗，拒绝类与普通/中危仍一键直达。
+  Future<void> _handleOptionTap(
+    BuildContext context,
+    PermissionOptionItem opt,
+    CommandRiskAssessment risk,
+    _ParsedPermissionInput parsed,
+  ) async {
+    if (hapticEnabled) HapticFeedback.lightImpact();
+    if (!risk.isCritical || _isRejectOption(opt)) {
+      onAnswer(opt.optionId);
+      return;
+    }
+    final summary = _criticalSummaryText(parsed);
+    final label = _localizeOptionName(opt);
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) {
+        final theme = Theme.of(ctx);
+        return AlertDialog(
+          title: Row(children: [
+            Icon(Icons.warning_amber_rounded, size: 20, color: theme.colorScheme.error),
+            const SizedBox(width: 8),
+            const Expanded(child: Text('确认执行高危操作？')),
+          ]),
+          content: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 320, maxHeight: 220),
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.all(8),
+                    decoration: BoxDecoration(
+                      color: theme.colorScheme.surfaceContainerHighest,
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    child: Text(
+                      summary,
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        fontFamily: AgyTheme.monoFont,
+                        fontFamilyFallback: AgyTheme.fontFallback,
+                      ),
+                      maxLines: 5,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                  if (risk.reason.isNotEmpty) ...[
+                    const SizedBox(height: 8),
+                    Text(
+                      risk.reason,
+                      style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.error, fontWeight: FontWeight.w600),
+                    ),
+                  ],
+                  const SizedBox(height: 6),
+                  Text('操作：$label', style: theme.textTheme.labelSmall?.copyWith(color: theme.colorScheme.onSurfaceVariant)),
+                ],
+              ),
+            ),
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.of(ctx).pop(false), child: const Text('取消')),
+            FilledButton(
+              onPressed: () => Navigator.of(ctx).pop(true),
+              style: FilledButton.styleFrom(backgroundColor: theme.colorScheme.error, foregroundColor: theme.colorScheme.onError),
+              child: const Text('确认执行'),
+            ),
+          ],
+        );
+      },
+    );
+    if (confirmed == true) onAnswer(opt.optionId);
+  }
+
+  Widget _buildOptionButton(BuildContext context, PermissionOptionItem opt, CommandRiskAssessment risk, _ParsedPermissionInput parsed) {
+    final label = _localizeOptionName(opt);
+    void onPressed() => _handleOptionTap(context, opt, risk, parsed);
+    final allowStyle = FilledButton.styleFrom(minimumSize: const Size(84, 38), padding: const EdgeInsets.symmetric(horizontal: 14));
+    if (opt.kind == 'allow_once') return FilledButton(onPressed: onPressed, style: allowStyle, child: Text(label));
+    if (opt.kind.startsWith('allow')) return FilledButton.tonal(onPressed: onPressed, style: allowStyle, child: Text(label));
+    return OutlinedButton(
+      onPressed: onPressed,
+      style: OutlinedButton.styleFrom(minimumSize: const Size(76, 38), padding: const EdgeInsets.symmetric(horizontal: 14)),
+      child: Text(label),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
@@ -291,53 +390,9 @@ class PermissionBanner extends StatelessWidget {
           Wrap(
             spacing: 8,
             runSpacing: 8,
-            children: request.options.map((opt) {
-              final isAllowOnce = opt.kind == 'allow_once';
-              final isAllow = opt.kind.startsWith('allow');
-              final label = _localizeOptionName(opt);
-              if (isAllowOnce) {
-                return FilledButton(
-                  onPressed: () {
-                    if (hapticEnabled) {
-                      HapticFeedback.lightImpact();
-                    }
-                    onAnswer(opt.optionId);
-                  },
-                  style: FilledButton.styleFrom(
-                    minimumSize: const Size(84, 38),
-                    padding: const EdgeInsets.symmetric(horizontal: 14),
-                  ),
-                  child: Text(label),
-                );
-              }
-              return isAllow
-                  ? FilledButton.tonal(
-                      onPressed: () {
-                        if (hapticEnabled) {
-                          HapticFeedback.lightImpact();
-                        }
-                        onAnswer(opt.optionId);
-                      },
-                      style: FilledButton.styleFrom(
-                        minimumSize: const Size(84, 38),
-                        padding: const EdgeInsets.symmetric(horizontal: 14),
-                      ),
-                      child: Text(label),
-                    )
-                  : OutlinedButton(
-                      onPressed: () {
-                        if (hapticEnabled) {
-                          HapticFeedback.lightImpact();
-                        }
-                        onAnswer(opt.optionId);
-                      },
-                      style: OutlinedButton.styleFrom(
-                        minimumSize: const Size(76, 38),
-                        padding: const EdgeInsets.symmetric(horizontal: 14),
-                      ),
-                      child: Text(label),
-                    );
-            }).toList(),
+            children: request.options
+                .map((opt) => _buildOptionButton(context, opt, risk, parsed))
+                .toList(),
           ),
         ],
       ),
@@ -427,6 +482,26 @@ class _QueuePager extends StatelessWidget {
     this.onNext,
   });
 
+  Widget _pagerBtn(ThemeData theme, IconData icon, VoidCallback? onTap) => InkWell(
+        borderRadius: BorderRadius.circular(8),
+        onTap: onTap == null
+            ? null
+            : () {
+                if (hapticEnabled) HapticFeedback.selectionClick();
+                onTap();
+              },
+        child: Padding(
+          padding: const EdgeInsets.all(2),
+          child: Icon(
+            icon,
+            size: 16,
+            color: onTap != null
+                ? theme.colorScheme.onSurface
+                : theme.colorScheme.onSurface.withValues(alpha: 0.35),
+          ),
+        ),
+      );
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
@@ -439,25 +514,7 @@ class _QueuePager extends StatelessWidget {
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          InkWell(
-            borderRadius: BorderRadius.circular(8),
-            onTap: onPrev == null
-                ? null
-                : () {
-                    if (hapticEnabled) HapticFeedback.selectionClick();
-                    onPrev!();
-                  },
-            child: Padding(
-              padding: const EdgeInsets.all(2),
-              child: Icon(
-                Icons.chevron_left_rounded,
-                size: 16,
-                color: onPrev != null
-                    ? theme.colorScheme.onSurface
-                    : theme.colorScheme.onSurface.withValues(alpha: 0.35),
-              ),
-            ),
-          ),
+          _pagerBtn(theme, Icons.chevron_left_rounded, onPrev),
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 4),
             child: Text(
@@ -469,25 +526,7 @@ class _QueuePager extends StatelessWidget {
               ),
             ),
           ),
-          InkWell(
-            borderRadius: BorderRadius.circular(8),
-            onTap: onNext == null
-                ? null
-                : () {
-                    if (hapticEnabled) HapticFeedback.selectionClick();
-                    onNext!();
-                  },
-            child: Padding(
-              padding: const EdgeInsets.all(2),
-              child: Icon(
-                Icons.chevron_right_rounded,
-                size: 16,
-                color: onNext != null
-                    ? theme.colorScheme.onSurface
-                    : theme.colorScheme.onSurface.withValues(alpha: 0.35),
-              ),
-            ),
-          ),
+          _pagerBtn(theme, Icons.chevron_right_rounded, onNext),
         ],
       ),
     );

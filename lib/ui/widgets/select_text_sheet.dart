@@ -1,6 +1,9 @@
 /// 纯净选字与局部引用弹窗组件，提供无滚动干扰选区、自定义「引用选区」菜单及助手气泡扩展菜单入口。
 library;
 
+import 'dart:math' as math;
+
+import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -136,6 +139,9 @@ class _SelectTextSheetState extends State<SelectTextSheet> {
                     label: '全文朗读',
                     onTap: () {
                       if (widget.hapticEnabled) HapticFeedback.selectionClick();
+                      if (Navigator.of(context).canPop()) {
+                        Navigator.of(context).pop();
+                      }
                       widget.onReadAloud!();
                     },
                   ),
@@ -258,6 +264,84 @@ class _SheetHeaderActionButton extends StatelessWidget {
   }
 }
 
+/// 保持视觉占位尺寸不变，同时将子组件的实际布局与触控热区扩大到至少 [minHitSize]。
+class CompactHitTarget extends SingleChildRenderObjectWidget {
+  final Size visualSize;
+  final Size minHitSize;
+
+  const CompactHitTarget({
+    super.key,
+    required this.visualSize,
+    this.minHitSize = const Size(32, 32),
+    required Widget super.child,
+  });
+
+  @override
+  RenderObject createRenderObject(BuildContext context) =>
+      _RenderCompactHitTarget(visualSize, minHitSize);
+
+  @override
+  void updateRenderObject(
+    BuildContext context,
+    covariant RenderObject renderObject,
+  ) {
+    (renderObject as _RenderCompactHitTarget)
+      ..visualSize = visualSize
+      ..minHitSize = minHitSize;
+  }
+}
+
+class _RenderCompactHitTarget extends RenderShiftedBox {
+  Size _visualSize;
+  Size _minHitSize;
+
+  _RenderCompactHitTarget(this._visualSize, this._minHitSize) : super(null);
+
+  set visualSize(Size value) {
+    if (_visualSize == value) return;
+    _visualSize = value;
+    markNeedsLayout();
+  }
+
+  set minHitSize(Size value) {
+    if (_minHitSize == value) return;
+    _minHitSize = value;
+    markNeedsLayout();
+  }
+
+  @override
+  void performLayout() {
+    size = constraints.constrain(_visualSize);
+    final child = this.child;
+    if (child == null) return;
+    final hitW = math.max(size.width, _minHitSize.width);
+    final hitH = math.max(size.height, _minHitSize.height);
+    child.layout(
+      BoxConstraints.tightFor(width: hitW, height: hitH),
+      parentUsesSize: true,
+    );
+    final parentData = child.parentData! as BoxParentData;
+    parentData.offset = Offset(
+      (size.width - child.size.width) / 2,
+      (size.height - child.size.height) / 2,
+    );
+  }
+
+  @override
+  bool hitTest(BoxHitTestResult result, {required Offset position}) {
+    final child = this.child;
+    if (child == null) return false;
+    final parentData = child.parentData! as BoxParentData;
+    final expanded = parentData.offset & child.size;
+    if (!expanded.contains(position)) return false;
+    if (hitTestChildren(result, position: position) || hitTestSelf(position)) {
+      result.add(BoxHitTestEntry(this, position));
+      return true;
+    }
+    return false;
+  }
+}
+
 /// 助手气泡底部操作栏末尾的紧凑「更多操作」弹出菜单，收纳「选字 / 局部引用」与「语音朗读」。
 class AssistantMoreActionsButton extends StatelessWidget {
   final String text;
@@ -276,52 +360,55 @@ class AssistantMoreActionsButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    return PopupMenuButton<String>(
-      tooltip: '消息更多操作',
-      onSelected: (value) {
-        if (hapticEnabled) HapticFeedback.selectionClick();
-        if (value == 'select_quote' && onQuoteSelection != null) {
-          showSelectTextSheet(
-            context: context,
-            text: text,
-            onQuoteSelection: onQuoteSelection!,
-            onReadAloud: onReadAloud,
-            hapticEnabled: hapticEnabled,
-          );
-        } else if (value == 'read_aloud') {
-          onReadAloud?.call();
-        }
-      },
-      itemBuilder: (_) => [
-        if (onQuoteSelection != null)
-          const PopupMenuItem(
-            value: 'select_quote',
-            child: Row(
-              children: [
-                Icon(Icons.text_fields_rounded, size: 18),
-                SizedBox(width: 10),
-                Text('选字 / 局部引用'),
-              ],
+    return CompactHitTarget(
+      visualSize: const Size(28, 24),
+      minHitSize: const Size(32, 32),
+      child: PopupMenuButton<String>(
+        tooltip: '消息更多操作',
+        onSelected: (value) {
+          if (hapticEnabled) HapticFeedback.selectionClick();
+          if (value == 'select_quote' && onQuoteSelection != null) {
+            showSelectTextSheet(
+              context: context,
+              text: text,
+              onQuoteSelection: onQuoteSelection!,
+              onReadAloud: onReadAloud,
+              hapticEnabled: hapticEnabled,
+            );
+          } else if (value == 'read_aloud') {
+            onReadAloud?.call();
+          }
+        },
+        itemBuilder: (_) => [
+          if (onQuoteSelection != null)
+            const PopupMenuItem(
+              value: 'select_quote',
+              child: Row(
+                children: [
+                  Icon(Icons.text_fields_rounded, size: 18),
+                  SizedBox(width: 10),
+                  Text('选字 / 局部引用'),
+                ],
+              ),
             ),
-          ),
-        if (onReadAloud != null)
-          const PopupMenuItem(
-            value: 'read_aloud',
-            child: Row(
-              children: [
-                Icon(Icons.volume_up_rounded, size: 18),
-                SizedBox(width: 10),
-                Text('语音朗读'),
-              ],
+          if (onReadAloud != null)
+            const PopupMenuItem(
+              value: 'read_aloud',
+              child: Row(
+                children: [
+                  Icon(Icons.volume_up_rounded, size: 18),
+                  SizedBox(width: 10),
+                  Text('语音朗读'),
+                ],
+              ),
             ),
+        ],
+        child: Center(
+          child: Icon(
+            Icons.more_horiz_rounded,
+            size: 16,
+            color: theme.colorScheme.onSurfaceVariant,
           ),
-      ],
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
-        child: Icon(
-          Icons.more_horiz_rounded,
-          size: 16,
-          color: theme.colorScheme.onSurfaceVariant,
         ),
       ),
     );

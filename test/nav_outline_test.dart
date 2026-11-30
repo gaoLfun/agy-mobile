@@ -544,13 +544,13 @@ void main() {
       await tester.pumpAndSettle();
       expect(ctrl.activeSessionId, 's4');
 
-      // 切回 s1 后点顶栏标题打开会话信息卡，再点击「查看轮次大纲（1 轮）」
+      // 切回 s1 后点顶栏标题打开会话信息卡，再点击「轮次大纲（1 轮）」
       await ctrl.selectSession('s1');
       await tester.pumpAndSettle();
       await tester.tap(find.text('Agy 手机端 v0.5.0 稳定性升级'));
       await tester.pumpAndSettle();
-      expect(find.text('查看轮次大纲（1 轮）'), findsOneWidget);
-      await tester.tap(find.text('查看轮次大纲（1 轮）'));
+      expect(find.text('轮次大纲（1 轮）'), findsOneWidget);
+      await tester.tap(find.text('轮次大纲（1 轮）'));
       await tester.pumpAndSettle();
       expect(find.text('会话轮次大纲'), findsOneWidget);
       expect(tester.takeException(), isNull);

@@ -55,7 +55,8 @@ jobs:
             test/tts_and_awake_test.dart \
             test/bubble_gestures_test.dart \
             test/composer_snippets_test.dart \
-            test/nav_outline_test.dart
+            test/nav_outline_test.dart \
+            test/ops_polish_test.dart
 
       - name: Build unsigned iOS Runner.app
         run: |

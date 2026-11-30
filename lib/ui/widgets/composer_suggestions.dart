@@ -1,6 +1,7 @@
 /// 输入栏智能联想面板与离线待发折叠条（斜杠命令、@ 文件提及、离线发件箱列表）。
 library;
 
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/acp_models.dart';
@@ -316,12 +317,14 @@ class SlashSuggestPanel extends StatelessWidget {
   }
 }
 
-/// 离线待发折叠条：展示当前会话的离线暂存提示词数量，支持展开逐条删除或连线后一键发送。
+/// 离线待发折叠条：展示当前会话的离线暂存提示词数量，支持展开预览全文、撤回编辑、可撤销删除及连线后一键发送。
 class OutboxPromptsStrip extends StatefulWidget {
   final List<OutboxPromptItem> items;
   final bool isConnected;
   final ValueChanged<String>? onRemove;
   final VoidCallback? onFlush;
+  final ValueChanged<OutboxPromptItem>? onWithdrawItem;
+  final ValueChanged<OutboxPromptItem>? onUndoRemoveItem;
 
   const OutboxPromptsStrip({
     super.key,
@@ -329,6 +332,8 @@ class OutboxPromptsStrip extends StatefulWidget {
     required this.isConnected,
     this.onRemove,
     this.onFlush,
+    this.onWithdrawItem,
+    this.onUndoRemoveItem,
   });
 
   @override
@@ -337,6 +342,99 @@ class OutboxPromptsStrip extends StatefulWidget {
 
 class _OutboxPromptsStripState extends State<OutboxPromptsStrip> {
   bool _expanded = false;
+
+  void _removeWithUndo(BuildContext ctx, OutboxPromptItem item) {
+    final onRemove = widget.onRemove;
+    if (onRemove == null) return;
+    final messenger = ScaffoldMessenger.maybeOf(ctx);
+    onRemove(item.id);
+    if (messenger == null) return;
+    messenger.hideCurrentSnackBar();
+    messenger.showSnackBar(
+      SnackBar(
+        content: const Text('已删除离线待发'),
+        duration: const Duration(seconds: 3),
+        action: widget.onUndoRemoveItem == null
+            ? null
+            : SnackBarAction(
+                label: '撤销',
+                onPressed: () => widget.onUndoRemoveItem!(item),
+              ),
+      ),
+    );
+  }
+
+  Future<void> _showOutboxDetailDialog(
+    BuildContext outerCtx,
+    OutboxPromptItem item,
+  ) async {
+    final messenger = ScaffoldMessenger.maybeOf(outerCtx);
+    await showDialog<void>(
+      context: outerCtx,
+      builder: (ctx) {
+        final theme = Theme.of(ctx);
+        return AlertDialog(
+          title: Row(
+            children: [
+              Icon(
+                Icons.schedule_send_rounded,
+                size: 18,
+                color: theme.colorScheme.tertiary,
+              ),
+              const SizedBox(width: 8),
+              const Expanded(child: Text('离线待发详情')),
+            ],
+          ),
+          content: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 320, maxHeight: 240),
+            child: SingleChildScrollView(
+              child: SelectableText(
+                item.text,
+                style: theme.textTheme.bodyMedium?.copyWith(height: 1.45),
+              ),
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () {
+                Clipboard.setData(ClipboardData(text: item.text));
+                Navigator.of(ctx).pop();
+                messenger?.hideCurrentSnackBar();
+                messenger?.showSnackBar(
+                  const SnackBar(
+                    content: Text('已复制离线待发内容'),
+                    duration: Duration(seconds: 1),
+                  ),
+                );
+              },
+              child: const Text('复制'),
+            ),
+            TextButton(
+              onPressed: widget.onWithdrawItem == null
+                  ? null
+                  : () {
+                      Navigator.of(ctx).pop();
+                      widget.onWithdrawItem!(item);
+                    },
+              child: const Text('撤回输入框编辑'),
+            ),
+            TextButton(
+              onPressed: widget.onRemove == null
+                  ? null
+                  : () {
+                      Navigator.of(ctx).pop();
+                      _removeWithUndo(outerCtx, item);
+                    },
+              style: TextButton.styleFrom(
+                foregroundColor: theme.colorScheme.error,
+              ),
+              child: const Text('删除'),
+            ),
+          ],
+        );
+      },
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -417,18 +515,28 @@ class _OutboxPromptsStripState extends State<OutboxPromptsStrip> {
                   return Row(
                     children: [
                       Expanded(
-                        child: Text(
-                          item.text,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: theme.textTheme.bodySmall?.copyWith(
-                            color: theme.colorScheme.onTertiaryContainer,
+                        child: InkWell(
+                          borderRadius: BorderRadius.circular(6),
+                          onTap: () => _showOutboxDetailDialog(context, item),
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 4,
+                              vertical: 4,
+                            ),
+                            child: Text(
+                              item.text,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: theme.textTheme.bodySmall?.copyWith(
+                                color: theme.colorScheme.onTertiaryContainer,
+                              ),
+                            ),
                           ),
                         ),
                       ),
                       if (widget.onRemove != null)
                         IconButton(
-                          onPressed: () => widget.onRemove!(item.id),
+                          onPressed: () => _removeWithUndo(context, item),
                           tooltip: '删除离线暂存',
                           padding: EdgeInsets.zero,
                           visualDensity: VisualDensity.compact,
@@ -436,7 +544,10 @@ class _OutboxPromptsStripState extends State<OutboxPromptsStrip> {
                             minWidth: 28,
                             minHeight: 28,
                           ),
-                          icon: const Icon(Icons.close_rounded, size: 15),
+                          icon: const Icon(
+                            Icons.delete_outline_rounded,
+                            size: 16,
+                          ),
                         ),
                     ],
                   );
@@ -445,6 +556,76 @@ class _OutboxPromptsStripState extends State<OutboxPromptsStrip> {
             ),
           ],
         ],
+      ),
+    );
+  }
+}
+
+/// 输入栏上方横滑快捷设置胶囊按钮。
+class QuickChip extends StatelessWidget {
+  final IconData? icon;
+  final Widget? leading;
+  final String label;
+  final Color? accentColor;
+  final Color? backgroundColor;
+  final VoidCallback onTap;
+
+  const QuickChip({
+    super.key,
+    this.icon,
+    this.leading,
+    required this.label,
+    this.accentColor,
+    this.backgroundColor,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final fg = accentColor ?? theme.colorScheme.primary;
+    final bg = backgroundColor ??
+        theme.colorScheme.surfaceContainerHighest.withValues(alpha: 0.65);
+    final borderColor = accentColor != null
+        ? accentColor!.withValues(alpha: 0.55)
+        : theme.colorScheme.outlineVariant.withValues(alpha: 0.5);
+    return InkWell(
+      borderRadius: BorderRadius.circular(16),
+      onTap: onTap,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 8),
+        decoration: BoxDecoration(
+          color: bg,
+          borderRadius: BorderRadius.circular(16),
+          border: Border.all(
+            color: borderColor,
+            width: accentColor != null ? 0.9 : 0.5,
+          ),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (leading != null) ...[
+              leading!,
+              const SizedBox(width: 5),
+            ] else if (icon != null) ...[
+              Icon(icon, size: 14, color: fg),
+              const SizedBox(width: 4),
+            ],
+            ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 112),
+              child: Text(
+                label,
+                style: theme.textTheme.labelSmall?.copyWith(
+                  color: accentColor,
+                  fontWeight: accentColor != null ? FontWeight.w600 : null,
+                ),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }

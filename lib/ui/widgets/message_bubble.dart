@@ -1,6 +1,7 @@
 /// 聊天消息气泡组件：支持用户/助手消息渲染、长按快捷操作菜单与底部扩展操作入口。
 library;
 
+import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 import 'package:material_ui/material_ui.dart';
@@ -546,100 +547,105 @@ class _AssistantBubble extends StatelessWidget {
       padding: const EdgeInsets.fromLTRB(12, 6, 12, 6),
       child: Container(
         width: double.infinity,
-          padding: const EdgeInsets.fromLTRB(14, 14, 14, 10),
-          decoration: BoxDecoration(
-            color: cardBg,
-            borderRadius: BorderRadius.circular(18),
-            border: Border.all(color: borderColor, width: borderWidth),
-            boxShadow: isDark
-                ? null
-                : [
-                    BoxShadow(
-                      color: Colors.black.withValues(alpha: 0.03),
-                      blurRadius: 10,
-                      offset: const Offset(0, 2),
-                    ),
-                  ],
-          ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              ...timelineWidgets,
-              if (showToolCalls && fileDiffs.isNotEmpty) ...[
-                ChangedFilesPill(
-                  count: fileDiffs.length,
-                  addedLines: diffStat.isEmpty ? null : diffStat.added,
-                  removedLines: diffStat.isEmpty ? null : diffStat.removed,
-                  onTap: () => showDiffViewerSheet(
-                    context: context,
-                    diffs: fileDiffs,
+        padding: const EdgeInsets.fromLTRB(14, 14, 14, 10),
+        decoration: BoxDecoration(
+          color: cardBg,
+          borderRadius: BorderRadius.circular(18),
+          border: Border.all(color: borderColor, width: borderWidth),
+          boxShadow: isDark
+              ? null
+              : [
+                  BoxShadow(
+                    color: Colors.black.withValues(alpha: 0.03),
+                    blurRadius: 10,
+                    offset: const Offset(0, 2),
                   ),
+                ],
+        ),
+        child: _ExpandedHitFlex(
+          direction: Axis.vertical,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            ...timelineWidgets,
+            if (showToolCalls && fileDiffs.isNotEmpty) ...[
+              ChangedFilesPill(
+                count: fileDiffs.length,
+                addedLines: diffStat.isEmpty ? null : diffStat.added,
+                removedLines: diffStat.isEmpty ? null : diffStat.removed,
+                onTap: () => showDiffViewerSheet(
+                  context: context,
+                  diffs: fileDiffs,
                 ),
-                const SizedBox(height: 6),
-              ],
-              if (!hasRenderedBody && message.isStreaming)
-                Row(
+              ),
+              const SizedBox(height: 6),
+            ],
+            if (!hasRenderedBody && message.isStreaming)
+              Row(
+                children: [
+                  SizedBox(
+                    width: 14,
+                    height: 14,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2,
+                      color: theme.colorScheme.primary,
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      _streamingStatusText(),
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: theme.colorScheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ),
+                ],
+              )
+            else if (message.isStreaming && !hasText)
+              Padding(
+                padding: const EdgeInsets.only(top: 2),
+                child: Row(
                   children: [
                     SizedBox(
-                      width: 14,
-                      height: 14,
+                      width: 12,
+                      height: 12,
                       child: CircularProgressIndicator(
-                        strokeWidth: 2,
+                        strokeWidth: 1.8,
                         color: theme.colorScheme.primary,
                       ),
                     ),
-                    const SizedBox(width: 8),
+                    const SizedBox(width: 6),
                     Expanded(
                       child: Text(
                         _streamingStatusText(),
-                        style: theme.textTheme.bodySmall?.copyWith(
+                        style: theme.textTheme.labelSmall?.copyWith(
                           color: theme.colorScheme.onSurfaceVariant,
                         ),
                       ),
                     ),
                   ],
-                )
-              else if (message.isStreaming && !hasText)
-                Padding(
-                  padding: const EdgeInsets.only(top: 2),
-                  child: Row(
-                    children: [
-                      SizedBox(
-                        width: 12,
-                        height: 12,
-                        child: CircularProgressIndicator(
-                          strokeWidth: 1.8,
-                          color: theme.colorScheme.primary,
-                        ),
-                      ),
-                      const SizedBox(width: 6),
-                      Expanded(
-                        child: Text(
-                          _streamingStatusText(),
-                          style: theme.textTheme.labelSmall?.copyWith(
-                            color: theme.colorScheme.onSurfaceVariant,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
                 ),
-              if (showFooter) ...[
-                const SizedBox(height: 8),
-                Divider(
-                  height: 1,
-                  color: theme.colorScheme.outlineVariant.withValues(alpha: 0.45),
-                ),
-                const SizedBox(height: 6),
-                Row(
-                  crossAxisAlignment: CrossAxisAlignment.center,
-                  children: [
-                    if (metricsBar.hasAnyMetric)
-                      Expanded(child: metricsBar)
-                    else
-                      const Spacer(),
-                    if (onToggleBookmark != null && hasText) ...[
-                      Tooltip(
+              ),
+            if (showFooter) ...[
+              const SizedBox(height: 8),
+              Divider(
+                height: 1,
+                color: theme.colorScheme.outlineVariant.withValues(alpha: 0.45),
+              ),
+              const SizedBox(height: 6),
+              _ExpandedHitFlex(
+                direction: Axis.horizontal,
+                crossAxisAlignment: CrossAxisAlignment.center,
+                children: [
+                  if (metricsBar.hasAnyMetric)
+                    Expanded(child: metricsBar)
+                  else
+                    const Spacer(),
+                  if (onToggleBookmark != null && hasText) ...[
+                    CompactHitTarget(
+                      visualSize: const Size(28, 24),
+                      minHitSize: const Size(32, 32),
+                      child: Tooltip(
                         message: isBookmarked ? '取消收藏' : '收藏回复',
                         child: InkWell(
                           borderRadius: BorderRadius.circular(8),
@@ -649,11 +655,7 @@ class _AssistantBubble extends StatelessWidget {
                             }
                             onToggleBookmark!();
                           },
-                          child: Padding(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 6,
-                              vertical: 4,
-                            ),
+                          child: Center(
                             child: Icon(
                               isBookmarked
                                   ? Icons.star_rounded
@@ -666,63 +668,105 @@ class _AssistantBubble extends StatelessWidget {
                           ),
                         ),
                       ),
-                    ],
-                    if (onScrollToTop != null && message.text.length > 2000)
-                      MessageFooterActionButton(
-                        icon: Icons.vertical_align_top_rounded,
-                        label: '回开头',
-                        onTap: () {
-                          if (hapticEnabled) HapticFeedback.selectionClick();
-                          onScrollToTop!();
-                        },
-                      ),
-                    if (onRetry != null)
-                      MessageFooterActionButton(
-                        icon: Icons.refresh_rounded,
-                        label: '重试',
-                        onTap: () {
-                          if (hapticEnabled) HapticFeedback.lightImpact();
-                          onRetry!();
-                        },
-                      ),
-                    if (onQuoteReply != null && hasText)
-                      MessageFooterActionButton(
-                        icon: Icons.format_quote_rounded,
-                        label: '引用',
-                        onTap: () {
-                          if (hapticEnabled) HapticFeedback.selectionClick();
-                          onQuoteReply!();
-                        },
-                      ),
-                    if (hasText)
-                      MessageFooterActionButton(
-                        icon: Icons.copy_rounded,
-                        label: '复制',
-                        onTap: () {
-                          if (hapticEnabled) HapticFeedback.selectionClick();
-                          Clipboard.setData(ClipboardData(text: message.text));
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            const SnackBar(
-                              content: Text('已复制回复内容'),
-                              duration: Duration(seconds: 1),
-                            ),
-                          );
-                        },
-                      ),
-                    if (hasText &&
-                        (onQuoteSelection != null || onReadAloud != null))
-                      AssistantMoreActionsButton(
-                        text: message.text,
-                        hapticEnabled: hapticEnabled,
-                        onQuoteSelection: onQuoteSelection,
-                        onReadAloud: onReadAloud,
-                      ),
+                    ),
                   ],
-                ),
-              ],
+                  if (onScrollToTop != null && message.text.length > 2000)
+                    MessageFooterActionButton(
+                      icon: Icons.vertical_align_top_rounded,
+                      label: '回开头',
+                      onTap: () {
+                        if (hapticEnabled) HapticFeedback.selectionClick();
+                        onScrollToTop!();
+                      },
+                    ),
+                  if (onRetry != null)
+                    MessageFooterActionButton(
+                      icon: Icons.refresh_rounded,
+                      label: '重试',
+                      onTap: () {
+                        if (hapticEnabled) HapticFeedback.lightImpact();
+                        onRetry!();
+                      },
+                    ),
+                  if (onQuoteReply != null && hasText)
+                    MessageFooterActionButton(
+                      icon: Icons.format_quote_rounded,
+                      label: '引用',
+                      onTap: () {
+                        if (hapticEnabled) HapticFeedback.selectionClick();
+                        onQuoteReply!();
+                      },
+                    ),
+                  if (hasText)
+                    MessageFooterActionButton(
+                      icon: Icons.copy_rounded,
+                      label: '复制',
+                      onTap: () {
+                        if (hapticEnabled) HapticFeedback.selectionClick();
+                        Clipboard.setData(ClipboardData(text: message.text));
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          const SnackBar(
+                            content: Text('已复制回复内容'),
+                            duration: Duration(seconds: 1),
+                          ),
+                        );
+                      },
+                    ),
+                  if (hasText &&
+                      (onQuoteSelection != null || onReadAloud != null))
+                    AssistantMoreActionsButton(
+                      text: message.text,
+                      hapticEnabled: hapticEnabled,
+                      onQuoteSelection: onQuoteSelection,
+                      onReadAloud: onReadAloud,
+                    ),
+                ],
+              ),
             ],
-          ),
+          ],
         ),
+      ),
+    );
+  }
+}
+
+/// 保持既有 Flex 布局不变，允许子组件略微外扩的触控热区（如 32×32 页脚按钮）正常接收命中测试。
+class _ExpandedHitFlex extends Flex {
+  const _ExpandedHitFlex({
+    required super.direction,
+    super.crossAxisAlignment = CrossAxisAlignment.center,
+    super.children,
+  });
+
+  @override
+  RenderFlex createRenderObject(BuildContext context) => _RenderExpandedHitFlex(
+        direction: direction,
+        crossAxisAlignment: crossAxisAlignment,
+        textDirection: getEffectiveTextDirection(context),
+        verticalDirection: verticalDirection,
       );
+}
+
+class _RenderExpandedHitFlex extends RenderFlex {
+  _RenderExpandedHitFlex({
+    required super.direction,
+    super.crossAxisAlignment,
+    super.textDirection,
+    super.verticalDirection,
+  });
+
+  @override
+  bool hitTest(BoxHitTestResult result, {required Offset position}) {
+    const slop = 6.0;
+    if (position.dx >= -slop &&
+        position.dx <= size.width + slop &&
+        position.dy >= -slop &&
+        position.dy <= size.height + slop) {
+      if (hitTestChildren(result, position: position) || hitTestSelf(position)) {
+        result.add(BoxHitTestEntry(this, position));
+        return true;
+      }
+    }
+    return false;
   }
 }

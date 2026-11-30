@@ -110,4 +110,159 @@ extension _ChatScreenUx on _ChatScreenState {
     });
     _scrollToMessage(messages, idx);
   }
+
+  /// 切换本会话免审，由关变开时弹出 3 秒带「关闭」撤销的提示条。
+  void _toggleAutoApproveWithUndo(AppController ctrl) {
+    _hapticSelect();
+    final wasOff = !ctrl.activeSessionAutoApprove;
+    ctrl.toggleSessionAutoApprove();
+    if (!wasOff || !ctrl.activeSessionAutoApprove) return;
+    final messenger = ScaffoldMessenger.of(context);
+    messenger.hideCurrentSnackBar();
+    messenger.showSnackBar(
+      SnackBar(
+        content: const Text('已开启本会话免审，仅放行普通工具、高危命令仍拦截'),
+        duration: const Duration(seconds: 3),
+        action: SnackBarAction(
+          label: '关闭',
+          onPressed: () {
+            if (ctrl.activeSessionAutoApprove) {
+              ctrl.toggleSessionAutoApprove();
+            }
+          },
+        ),
+      ),
+    );
+  }
+
+  /// 将历史消息填入输入框重发；若覆盖了非空草稿，提供 3 秒「恢复原草稿」撤销条。
+  void _handleEditAndResend(
+    String text,
+    List<ChatImageAttachment> imgs,
+    List<ChatFileAttachment> files,
+  ) {
+    final prevDraft = _inputCtrl.text;
+    final shouldOfferRestore =
+        prevDraft.trim().isNotEmpty && prevDraft.trim() != text.trim();
+    if (imgs.isNotEmpty || files.isNotEmpty) {
+      _updateUi(() {
+        if (imgs.isNotEmpty) {
+          _pendingImages
+            ..clear()
+            ..addAll(imgs);
+        }
+        if (files.isNotEmpty) {
+          _pendingFiles
+            ..clear()
+            ..addAll(files);
+        }
+      });
+    }
+    _fillInput(text, focus: true);
+    if (!shouldOfferRestore) return;
+    final messenger = ScaffoldMessenger.of(context);
+    messenger.hideCurrentSnackBar();
+    messenger.showSnackBar(
+      SnackBar(
+        content: const Text('已填入历史消息，原草稿已暂存'),
+        duration: const Duration(seconds: 3),
+        action: SnackBarAction(
+          label: '恢复原草稿',
+          onPressed: () => _fillInput(prevDraft, focus: true),
+        ),
+      ),
+    );
+  }
+
+  /// 从离线待发箱撤回指定条目并回填输入框继续编辑。
+  void _withdrawOutboxItem(AppController ctrl, OutboxPromptItem item) {
+    unawaited(ctrl.removeOutboxItem(item.id));
+    _fillInput(item.text, focus: true);
+  }
+
+  /// 从会话信息卡快捷打开新建会话弹窗并在确认后创建会话。
+  Future<void> _openNewSessionSheet(AppController ctrl) async {
+    _dismissKeyboard();
+    final selection = await showNewSessionSheet(
+      context: context,
+      controller: ctrl,
+    );
+    if (selection == null || !mounted) return;
+    unawaited(
+      ctrl.createNewSession(
+        cwd: selection.cwd,
+        additionalDirectories: selection.additionalDirectories,
+      ),
+    );
+  }
+
+  /// 在 48% 屏幕高度安全容器内渲染问答卡与高危审批卡，防止小屏叠加软键盘溢出。
+  Widget _buildPromptOverlayCards(
+    BuildContext context,
+    AppController ctrl,
+    String? activeSid,
+    ElicitationRequestItem? elicitation,
+    List<PermissionRequestItem> perms,
+    int permIdx,
+    PermissionRequestItem? perm,
+  ) {
+    return ConstrainedBox(
+      constraints: BoxConstraints(
+        maxHeight: MediaQuery.sizeOf(context).height * 0.48,
+      ),
+      child: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (elicitation != null)
+              ElicitationBanner(
+                request: elicitation,
+                hapticEnabled: ctrl.preferences.hapticEnabled,
+                sourceSessionTitle: (elicitation.sessionId.isNotEmpty &&
+                        elicitation.sessionId != activeSid)
+                    ? ctrl.sessionTitleFor(elicitation.sessionId)
+                    : null,
+                onJumpToSession: (elicitation.sessionId.isNotEmpty &&
+                        elicitation.sessionId != activeSid)
+                    ? () => unawaited(ctrl.selectSession(elicitation.sessionId))
+                    : null,
+                onSubmit: (content) =>
+                    ctrl.answerElicitation(elicitation, content),
+                onDecline: () => ctrl.declineElicitation(elicitation),
+                onCancel: () =>
+                    ctrl.declineElicitation(elicitation, cancelled: true),
+              ),
+            if (perm != null)
+              PermissionBanner(
+                request: perm,
+                hapticEnabled: ctrl.preferences.hapticEnabled,
+                totalCount: perms.length,
+                currentIndex: permIdx,
+                onPrev: perms.length > 1
+                    ? () => _updateUi(
+                        () => _permissionCursor =
+                            (permIdx - 1 + perms.length) % perms.length,
+                      )
+                    : null,
+                onNext: perms.length > 1
+                    ? () => _updateUi(
+                        () => _permissionCursor = (permIdx + 1) % perms.length,
+                      )
+                    : null,
+                sourceSessionTitle:
+                    (perm.sessionId.isNotEmpty && perm.sessionId != activeSid)
+                        ? ctrl.sessionTitleFor(perm.sessionId)
+                        : null,
+                onJumpToSession:
+                    (perm.sessionId.isNotEmpty && perm.sessionId != activeSid)
+                        ? () => unawaited(ctrl.selectSession(perm.sessionId))
+                        : null,
+                onAnswer: (optId) =>
+                    ctrl.answerPermission(perm, optionId: optId),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
 }

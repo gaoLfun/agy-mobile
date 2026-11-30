@@ -1,6 +1,6 @@
 {
   "name": "agy-acp-bridge",
-  "version": "0.13.0",
+  "version": "0.13.1",
   "description": "Decoupled WebSocket + Unix Socket ACP bridge for Antigravity CLI (agy acp) and Agy Mobile",
   "license": "MIT",
   "type": "module",

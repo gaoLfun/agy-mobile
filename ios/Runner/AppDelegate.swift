@@ -1,3 +1,4 @@
+/// iOS 原生宿主代理：处理生命周期宽限任务、DeepLink、文件选择、端侧语音听写与 TTS 语音朗读桥接。
 import AVFoundation
 import Flutter
 import Photos
@@ -140,10 +141,14 @@ import UserNotifications
         object: nil,
         queue: .main
       ) { [weak self] note in
-        guard let rawType = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
+        guard let self = self,
+              let rawType = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
               let type = AVAudioSession.InterruptionType(rawValue: rawType),
               type == .began else { return }
-        self?.stopVoiceEngine(notifyFlutter: true)
+        self.stopVoiceEngine(notifyFlutter: true)
+        if self.speechSynthesizer?.isSpeaking == true {
+          _ = self.speechSynthesizer?.pauseSpeaking(at: .immediate)
+        }
       }
     )
     return super.application(application, didFinishLaunchingWithOptions: launchOptions)

@@ -8,13 +8,14 @@ import '../../core/app_controller.dart';
 import '../../core/snippet_cursor.dart';
 import 'composer_sheets.dart';
 
-/// 80% 高度原生大编辑框：支持长文本撰写、实时字数统计、插入常用语、清空与发送。
+/// 80% 高度原生大编辑框：支持长文本撰写、粘贴片段计数、离线暂存、撤销清空与发送。
 void showExpandedComposerSheet({
   required BuildContext context,
   required AppController controller,
   required TextEditingController inputController,
   int pendingImageCount = 0,
   int pendingFileCount = 0,
+  int pendingPasteCount = 0,
   required ValueChanged<String> onDraftChanged,
   required VoidCallback onSend,
 }) {
@@ -28,6 +29,7 @@ void showExpandedComposerSheet({
       inputController: inputController,
       pendingImageCount: pendingImageCount,
       pendingFileCount: pendingFileCount,
+      pendingPasteCount: pendingPasteCount,
       onDraftChanged: onDraftChanged,
       onSend: onSend,
     ),
@@ -39,6 +41,7 @@ class _ExpandedComposerBody extends StatefulWidget {
   final TextEditingController inputController;
   final int pendingImageCount;
   final int pendingFileCount;
+  final int pendingPasteCount;
   final ValueChanged<String> onDraftChanged;
   final VoidCallback onSend;
 
@@ -47,6 +50,7 @@ class _ExpandedComposerBody extends StatefulWidget {
     required this.inputController,
     this.pendingImageCount = 0,
     this.pendingFileCount = 0,
+    this.pendingPasteCount = 0,
     required this.onDraftChanged,
     required this.onSend,
   });
@@ -57,6 +61,8 @@ class _ExpandedComposerBody extends StatefulWidget {
 
 class _ExpandedComposerBodyState extends State<_ExpandedComposerBody> {
   late final TextEditingController _editCtrl;
+  final GlobalKey<ScaffoldMessengerState> _messengerKey =
+      GlobalKey<ScaffoldMessengerState>();
 
   @override
   void initState() {
@@ -94,16 +100,39 @@ class _ExpandedComposerBodyState extends State<_ExpandedComposerBody> {
   }
 
   void _clearText() {
-    if (_editCtrl.text.isEmpty) return;
+    final prevValue = _editCtrl.value;
+    if (prevValue.text.isEmpty) return;
     if (widget.controller.preferences.hapticEnabled) {
       HapticFeedback.selectionClick();
     }
     _editCtrl.clear();
     _syncToMain('');
+    final messenger = _messengerKey.currentState;
+    if (messenger == null) return;
+    messenger.hideCurrentSnackBar();
+    messenger.showSnackBar(
+      SnackBar(
+        content: const Text('已清空编辑内容'),
+        duration: const Duration(seconds: 3),
+        action: SnackBarAction(
+          label: '撤销',
+          onPressed: () {
+            if (!mounted) return;
+            _editCtrl.value = prevValue;
+            if (widget.inputController.value != prevValue) {
+              widget.inputController.value = prevValue;
+            }
+            widget.onDraftChanged(prevValue.text);
+          },
+        ),
+      ),
+    );
   }
 
   bool get _hasPendingAttachment =>
       widget.pendingImageCount > 0 || widget.pendingFileCount > 0;
+
+  bool get _hasPendingPaste => widget.pendingPasteCount > 0;
 
   String _countBadgeText(int charCount) {
     final parts = <String>['$charCount 字'];
@@ -113,9 +142,14 @@ class _ExpandedComposerBodyState extends State<_ExpandedComposerBody> {
   }
 
   void _handleSend() {
-    final hasContent =
-        _editCtrl.text.trim().isNotEmpty || _hasPendingAttachment;
-    if (!hasContent || !widget.controller.isConnected) {
+    final ctrl = widget.controller;
+    final hasTextOrPaste =
+        _editCtrl.text.trim().isNotEmpty || _hasPendingPaste;
+    final hasContent = hasTextOrPaste || _hasPendingAttachment;
+    final canOfflineStage =
+        !ctrl.isConnected && !_hasPendingAttachment && hasTextOrPaste;
+    final canSendOnline = ctrl.isConnected && hasContent;
+    if (!canSendOnline && !canOfflineStage) {
       return;
     }
     _syncToMain(_editCtrl.text);
@@ -138,129 +172,182 @@ class _ExpandedComposerBodyState extends State<_ExpandedComposerBody> {
           padding: EdgeInsets.only(bottom: media.viewInsets.bottom),
           child: SizedBox(
             height: sheetHeight,
-            child: Column(
-              children: [
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
-                  child: Row(
-                    children: [
-                      Text(
-                        '长文本编辑',
-                        style: theme.textTheme.titleMedium?.copyWith(
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      ValueListenableBuilder<TextEditingValue>(
-                        valueListenable: _editCtrl,
-                        builder: (_, val, _) => Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 8,
-                            vertical: 2,
-                          ),
-                          decoration: BoxDecoration(
-                            color: theme.colorScheme.surfaceContainerHighest,
-                            borderRadius: BorderRadius.circular(10),
-                          ),
-                          child: Text(
-                            _countBadgeText(val.text.length),
-                            style: theme.textTheme.labelSmall?.copyWith(
-                              color: theme.colorScheme.onSurfaceVariant,
-                            ),
-                          ),
-                        ),
-                      ),
-                      const Spacer(),
-                      IconButton(
-                        tooltip: '收起',
-                        visualDensity: VisualDensity.compact,
-                        icon: const Icon(Icons.close_fullscreen_rounded, size: 19),
-                        onPressed: () => Navigator.of(context).pop(),
-                      ),
-                    ],
-                  ),
-                ),
-                const Divider(height: 1),
-                Expanded(
-                  child: Padding(
-                    padding: const EdgeInsets.fromLTRB(14, 10, 14, 8),
-                    child: TextField(
-                      controller: _editCtrl,
-                      autofocus: true,
-                      expands: true,
-                      maxLines: null,
-                      minLines: null,
-                      textAlignVertical: TextAlignVertical.top,
-                      style: theme.textTheme.bodyLarge?.copyWith(height: 1.5),
-                      decoration: const InputDecoration(
-                        hintText: '输入详细需求、代码片段或长段说明…',
-                        contentPadding: EdgeInsets.all(14),
-                      ),
-                      onChanged: _syncToMain,
-                    ),
-                  ),
-                ),
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(12, 2, 14, 12),
-                  child: ValueListenableBuilder<TextEditingValue>(
-                    valueListenable: _editCtrl,
-                    builder: (_, val, _) {
-                      final hasContent =
-                          val.text.trim().isNotEmpty || _hasPendingAttachment;
-                      return Row(
+            child: ScaffoldMessenger(
+              key: _messengerKey,
+              child: Scaffold(
+                backgroundColor: Colors.transparent,
+                resizeToAvoidBottomInset: false,
+                body: Column(
+                  children: [
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
+                      child: Row(
                         children: [
-                          TextButton.icon(
-                            onPressed: () => showQuickPromptsSheet(
-                              context: context,
-                              controller: ctrl,
-                              onSelectPrompt: _insertQuickPrompt,
+                          Text(
+                            '长文本编辑',
+                            style: theme.textTheme.titleMedium?.copyWith(
+                              fontWeight: FontWeight.w600,
                             ),
-                            style: TextButton.styleFrom(
-                              visualDensity: VisualDensity.compact,
-                              padding: const EdgeInsets.symmetric(horizontal: 8),
-                            ),
-                            icon: const Icon(
-                              Icons.chat_bubble_outline_rounded,
-                              size: 16,
-                            ),
-                            label: const Text('常用语'),
-                          ),
-                          TextButton(
-                            onPressed: val.text.isEmpty ? null : _clearText,
-                            style: TextButton.styleFrom(
-                              visualDensity: VisualDensity.compact,
-                              padding: const EdgeInsets.symmetric(horizontal: 8),
-                            ),
-                            child: const Text('清空'),
-                          ),
-                          const Spacer(),
-                          OutlinedButton(
-                            onPressed: () => Navigator.of(context).pop(),
-                            style: OutlinedButton.styleFrom(
-                              visualDensity: VisualDensity.compact,
-                              minimumSize: const Size(64, 38),
-                              padding: const EdgeInsets.symmetric(horizontal: 12),
-                            ),
-                            child: const Text('完成'),
                           ),
                           const SizedBox(width: 8),
-                          FilledButton(
-                            onPressed: (hasContent && ctrl.isConnected)
-                                ? _handleSend
-                                : null,
-                            style: FilledButton.styleFrom(
-                              visualDensity: VisualDensity.compact,
-                              minimumSize: const Size(68, 38),
-                              padding: const EdgeInsets.symmetric(horizontal: 14),
+                          ValueListenableBuilder<TextEditingValue>(
+                            valueListenable: _editCtrl,
+                            builder: (_, val, _) => Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 8,
+                                vertical: 2,
+                              ),
+                              decoration: BoxDecoration(
+                                color: theme.colorScheme.surfaceContainerHighest,
+                                borderRadius: BorderRadius.circular(10),
+                              ),
+                              child: Text(
+                                _countBadgeText(val.text.length),
+                                style: theme.textTheme.labelSmall?.copyWith(
+                                  color: theme.colorScheme.onSurfaceVariant,
+                                ),
+                              ),
                             ),
-                            child: Text(ctrl.isSending ? '排队' : '发送'),
+                          ),
+                          const Spacer(),
+                          IconButton(
+                            tooltip: '收起',
+                            visualDensity: VisualDensity.compact,
+                            icon: const Icon(Icons.close_fullscreen_rounded, size: 19),
+                            onPressed: () => Navigator.of(context).pop(),
                           ),
                         ],
-                      );
-                    },
-                  ),
+                      ),
+                    ),
+                    const Divider(height: 1),
+                    if (_hasPendingPaste)
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(14, 8, 14, 0),
+                        child: Container(
+                          width: double.infinity,
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 5,
+                          ),
+                          decoration: BoxDecoration(
+                            color: theme.colorScheme.primaryContainer
+                                .withValues(alpha: 0.45),
+                            borderRadius: BorderRadius.circular(8),
+                          ),
+                          child: Row(
+                            children: [
+                              Icon(
+                                Icons.content_paste_rounded,
+                                size: 14,
+                                color: theme.colorScheme.primary,
+                              ),
+                              const SizedBox(width: 6),
+                              Expanded(
+                                child: Text(
+                                  '已附带 ${widget.pendingPasteCount} 条粘贴片段',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: theme.textTheme.labelSmall?.copyWith(
+                                    color: theme.colorScheme.onPrimaryContainer,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    Expanded(
+                      child: Padding(
+                        padding: const EdgeInsets.fromLTRB(14, 10, 14, 8),
+                        child: TextField(
+                          controller: _editCtrl,
+                          autofocus: true,
+                          expands: true,
+                          maxLines: null,
+                          minLines: null,
+                          textAlignVertical: TextAlignVertical.top,
+                          style: theme.textTheme.bodyLarge?.copyWith(height: 1.5),
+                          decoration: const InputDecoration(
+                            hintText: '输入详细需求、代码片段或长段说明…',
+                            contentPadding: EdgeInsets.all(14),
+                          ),
+                          onChanged: _syncToMain,
+                        ),
+                      ),
+                    ),
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(12, 2, 14, 12),
+                      child: ValueListenableBuilder<TextEditingValue>(
+                        valueListenable: _editCtrl,
+                        builder: (_, val, _) {
+                          final hasTextOrPaste =
+                              val.text.trim().isNotEmpty || _hasPendingPaste;
+                          final hasContent =
+                              hasTextOrPaste || _hasPendingAttachment;
+                          final canOfflineStage = !ctrl.isConnected &&
+                              !_hasPendingAttachment &&
+                              hasTextOrPaste;
+                          final canSubmit =
+                              (ctrl.isConnected && hasContent) || canOfflineStage;
+                          final submitLabel =
+                              (!ctrl.isConnected && !_hasPendingAttachment)
+                                  ? '离线暂存'
+                                  : (ctrl.isSending ? '排队' : '发送');
+                          return Row(
+                            children: [
+                              TextButton.icon(
+                                onPressed: () => showQuickPromptsSheet(
+                                  context: context,
+                                  controller: ctrl,
+                                  onSelectPrompt: _insertQuickPrompt,
+                                ),
+                                style: TextButton.styleFrom(
+                                  visualDensity: VisualDensity.compact,
+                                  padding: const EdgeInsets.symmetric(horizontal: 8),
+                                ),
+                                icon: const Icon(
+                                  Icons.chat_bubble_outline_rounded,
+                                  size: 16,
+                                ),
+                                label: const Text('常用语'),
+                              ),
+                              TextButton(
+                                onPressed: val.text.isEmpty ? null : _clearText,
+                                style: TextButton.styleFrom(
+                                  visualDensity: VisualDensity.compact,
+                                  padding: const EdgeInsets.symmetric(horizontal: 8),
+                                ),
+                                child: const Text('清空'),
+                              ),
+                              const Spacer(),
+                              OutlinedButton(
+                                onPressed: () => Navigator.of(context).pop(),
+                                style: OutlinedButton.styleFrom(
+                                  visualDensity: VisualDensity.compact,
+                                  minimumSize: const Size(64, 38),
+                                  padding: const EdgeInsets.symmetric(horizontal: 12),
+                                ),
+                                child: const Text('完成'),
+                              ),
+                              const SizedBox(width: 8),
+                              FilledButton(
+                                onPressed: canSubmit ? _handleSend : null,
+                                style: FilledButton.styleFrom(
+                                  visualDensity: VisualDensity.compact,
+                                  minimumSize: const Size(68, 38),
+                                  padding: const EdgeInsets.symmetric(horizontal: 14),
+                                ),
+                                child: Text(submitLabel),
+                              ),
+                            ],
+                          );
+                        },
+                      ),
+                    ),
+                  ],
                 ),
-              ],
+              ),
             ),
           ),
         );

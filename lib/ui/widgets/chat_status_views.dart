@@ -472,7 +472,7 @@ class ChatMoreMenuButton extends StatelessWidget {
   }
 }
 
-/// 点击聊天顶栏标题弹出的会话信息卡片：展示完整标题、完整工作目录（可复制）、关联目录与消息条数。
+/// 点击聊天顶栏标题弹出的会话信息卡片：展示完整标题、完整工作目录（可复制）、关联目录、消息条数与快捷入口。
 void showSessionInfoSheet({
   required BuildContext context,
   required SessionSummary session,
@@ -481,17 +481,23 @@ void showSessionInfoSheet({
   List<String> additionalDirectories = const [],
   int turnCount = 0,
   VoidCallback? onOpenOutline,
+  VoidCallback? onOpenRecentSessions,
+  VoidCallback? onNewSession,
 }) {
   showModalBottomSheet<void>(
     context: context,
     showDragHandle: true,
+    isScrollControlled: true,
     builder: (ctx) {
       final theme = Theme.of(ctx);
       final titleText = (displayTitle != null && displayTitle.trim().isNotEmpty)
           ? displayTitle.trim()
           : session.title;
+      final showOutlineBtn = onOpenOutline != null && turnCount > 0;
+      final hasQuickSwitchOrNew =
+          onOpenRecentSessions != null || onNewSession != null;
       return SafeArea(
-        child: Padding(
+        child: SingleChildScrollView(
           padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
           child: Column(
             mainAxisSize: MainAxisSize.min,
@@ -591,7 +597,45 @@ void showSessionInfoSheet({
                 maxLines: 2,
                 overflow: TextOverflow.ellipsis,
               ),
-              if (onOpenOutline != null && turnCount > 0) ...[
+              if (hasQuickSwitchOrNew) ...[
+                const SizedBox(height: 12),
+                SizedBox(
+                  width: double.infinity,
+                  child: Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      if (onOpenRecentSessions != null)
+                        OutlinedButton.icon(
+                          onPressed: () {
+                            Navigator.of(ctx).pop();
+                            onOpenRecentSessions();
+                          },
+                          icon: const Icon(Icons.history_rounded, size: 17),
+                          label: const Text('最近会话'),
+                        ),
+                      if (showOutlineBtn)
+                        FilledButton.tonalIcon(
+                          onPressed: () {
+                            Navigator.of(ctx).pop();
+                            onOpenOutline();
+                          },
+                          icon: const Icon(Icons.format_list_numbered_rounded, size: 17),
+                          label: Text('轮次大纲（$turnCount 轮）'),
+                        ),
+                      if (onNewSession != null)
+                        FilledButton.icon(
+                          onPressed: () {
+                            Navigator.of(ctx).pop();
+                            onNewSession();
+                          },
+                          icon: const Icon(Icons.add_comment_outlined, size: 17),
+                          label: const Text('新建会话'),
+                        ),
+                    ],
+                  ),
+                ),
+              ] else if (showOutlineBtn) ...[
                 const SizedBox(height: 12),
                 SizedBox(
                   width: double.infinity,

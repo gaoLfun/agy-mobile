@@ -163,7 +163,7 @@ class AcpClient {
           'url': <String, dynamic>{},
         },
       },
-      'clientInfo': {'name': 'agy-mobile', 'version': '0.13.0'},
+      'clientInfo': {'name': 'agy-mobile', 'version': '0.13.1'},
     });
     return parseInitializeResult(res);
   }

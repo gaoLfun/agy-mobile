@@ -6,6 +6,7 @@ import 'package:agy_mobile/core/app_controller.dart';
 import 'package:agy_mobile/core/local_store.dart';
 import 'package:agy_mobile/ui/theme.dart';
 import 'package:agy_mobile/ui/widgets/chat_message_list.dart';
+import 'package:agy_mobile/ui/widgets/chat_status_views.dart';
 import 'package:agy_mobile/ui/widgets/message_bubble.dart';
 import 'package:agy_mobile/ui/widgets/select_text_sheet.dart';
 import 'package:agy_mobile/ui/widgets/swipe_quote_wrapper.dart';
@@ -77,8 +78,14 @@ void main() {
     expect(find.text('复制全文'), findsOneWidget);
 
     await tester.tap(find.text('全文朗读'));
-    await tester.pump();
+    await tester.pumpAndSettle();
     expect(readAloudCount, 1);
+    expect(find.byType(SelectTextSheet), findsNothing);
+
+    // 重新打开选字弹窗验证「复制全文」与「引用选区」
+    await tester.tap(find.text('打开选字'));
+    await tester.pumpAndSettle();
+    expect(find.byType(SelectTextSheet), findsOneWidget);
 
     await tester.tap(find.text('复制全文'));
     await tester.pump();
@@ -138,7 +145,7 @@ void main() {
     );
   });
 
-  testWidgets('SwipeToQuoteWrapper 左滑 >48px 触发且震动、<48px 不触发、右滑不触发',
+  testWidgets('SwipeToQuoteWrapper 左滑 >68px 触发且震动、<68px 不触发、右滑不触发',
       (tester) async {
     await setTestViewport(tester, const Size(375, 667));
     var hapticCalls = 0;
@@ -188,18 +195,18 @@ void main() {
     expect(triggerCount, 0);
     expect(hapticCalls, 0);
 
-    // 2) 左滑未超阈值（< 48px）松手仅回弹不触发
-    await tester.drag(find.text('测试气泡内容'), const Offset(-36, 0));
+    // 2) 左滑未超阈值（DragStartBehavior.start 下含 slop 总位移 60px < 68px）松手仅回弹不触发
+    await tester.drag(find.text('测试气泡内容'), const Offset(-60, 0));
     await tester.pumpAndSettle();
     expect(triggerCount, 0);
     expect(hapticCalls, 0);
 
-    // 3) 左滑超过阈值（> 48px）松手触发一次震动与回调，并校验最大阻尼位移 <= 64px
+    // 3) 左滑超过阈值（> 68px）松手触发一次震动与回调，并校验最大阻尼位移 <= 80px
     final gesture = await tester.startGesture(
       tester.getCenter(find.text('测试气泡内容')),
       kind: PointerDeviceKind.touch,
     );
-    await gesture.moveBy(const Offset(-140, 0));
+    await gesture.moveBy(const Offset(-160, 0));
     await tester.pump();
     expect(find.text('引用'), findsOneWidget);
     expect(hapticCalls, 1);
@@ -214,11 +221,46 @@ void main() {
     );
     final translatedX = transformWidget.transform.getTranslation().x;
     expect(translatedX, lessThan(0));
-    expect(translatedX.abs(), lessThanOrEqualTo(64.0));
+    expect(translatedX.abs(), lessThanOrEqualTo(80.0));
 
     await gesture.up();
     await tester.pumpAndSettle();
     expect(triggerCount, 1);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('SwipeToQuoteWrapper 斜向滑动（|dx| <= |dy| * 1.4）立即让给列表上下滚而不误触',
+      (tester) async {
+    await setTestViewport(tester, const Size(375, 667));
+    var triggerCount = 0;
+    final vCtrl = ScrollController();
+    addTearDown(vCtrl.dispose);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AgyTheme.light(),
+        home: Scaffold(
+          body: ListView.builder(
+            controller: vCtrl,
+            itemCount: 20,
+            itemBuilder: (_, idx) => SwipeToQuoteWrapper(
+              onTrigger: () => triggerCount++,
+              child: SizedBox(
+                height: 80,
+                child: Center(child: Text('列表气泡_$idx')),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // 斜向左上划：|-60| <= 50 * 1.4 (70)，应立即 reject 让列表垂直滚动
+    await tester.drag(find.text('列表气泡_2'), const Offset(-60, -50));
+    await tester.pumpAndSettle();
+    expect(triggerCount, 0);
+    expect(vCtrl.offset, greaterThan(0));
     expect(tester.takeException(), isNull);
   });
 
@@ -435,12 +477,12 @@ void main() {
     expect(quotedMsg, isNull);
 
     // 在正文文本上左滑助手气泡触发引用（iOS 平台下 SelectionArea 主动让出水平滑动）
-    await tester.drag(find.textContaining('RepaintBoundary'), const Offset(-80, 0));
+    await tester.drag(find.textContaining('RepaintBoundary'), const Offset(-110, 0));
     await tester.pumpAndSettle();
     expect(quotedMsg?.id, 'm2');
 
     // 左滑用户气泡触发编辑并重发
-    await tester.drag(find.text('请总结本次 Flutter 性能优化要点'), const Offset(-80, 0));
+    await tester.drag(find.text('请总结本次 Flutter 性能优化要点'), const Offset(-110, 0));
     await tester.pumpAndSettle();
     expect(editedText, '请总结本次 Flutter 性能优化要点');
 
@@ -450,6 +492,105 @@ void main() {
     await tester.tap(find.text('存为常用语'));
     await tester.pumpAndSettle();
     expect(savedQuickPrompt, '请总结本次 Flutter 性能优化要点');
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('MessageBubble 星标与更多操作按钮热区 >= 32x32 且会话信息面板三大快捷入口直达',
+      (tester) async {
+    await setTestViewport(tester, const Size(375, 667));
+    var bookmarkTaps = 0;
+    var recentTaps = 0;
+    var outlineTaps = 0;
+    var newSessionTaps = 0;
+    final assistantMsg = ChatMessage(
+      id: 'a2',
+      role: ChatRole.assistant,
+      text: '已扩大气泡页脚按钮触控热区并补齐会话信息面板快捷入口。',
+      createdAt: DateTime(2026, 11, 30, 10, 2),
+    );
+    final session = SessionSummary(
+      sessionId: 's-quick',
+      title: '快捷入口联调',
+      cwd: '/root/workspace/agy-mobile',
+      updatedAt: DateTime(2026, 11, 30, 10, 2),
+    );
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AgyTheme.light(),
+        home: Builder(
+          builder: (ctx) => Scaffold(
+            body: Column(
+              children: [
+                MessageBubble(
+                  message: assistantMsg,
+                  onToggleBookmark: () => bookmarkTaps++,
+                  onQuoteReply: () {},
+                  onQuoteSelection: (_) {},
+                  onReadAloud: () {},
+                ),
+                ElevatedButton(
+                  onPressed: () => showSessionInfoSheet(
+                    context: ctx,
+                    session: session,
+                    messageCount: 8,
+                    turnCount: 4,
+                    onOpenRecentSessions: () => recentTaps++,
+                    onOpenOutline: () => outlineTaps++,
+                    onNewSession: () => newSessionTaps++,
+                  ),
+                  child: const Text('打开信息卡'),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final starFinder = find.byTooltip('收藏回复');
+    final moreFinder = find.byTooltip('消息更多操作');
+    expect(tester.getSize(starFinder).width, greaterThanOrEqualTo(32));
+    expect(tester.getSize(starFinder).height, greaterThanOrEqualTo(32));
+    expect(tester.getSize(moreFinder).width, greaterThanOrEqualTo(32));
+    expect(tester.getSize(moreFinder).height, greaterThanOrEqualTo(32));
+
+    // 点击星标边缘（中心偏移 -13, -13）依然命中
+    await tester.tapAt(tester.getCenter(starFinder) + const Offset(-13, -13));
+    await tester.pumpAndSettle();
+    expect(bookmarkTaps, 1);
+
+    // 点击更多操作边缘（中心偏移 +13, +13）依然弹出菜单
+    await tester.tapAt(tester.getCenter(moreFinder) + const Offset(13, 13));
+    await tester.pumpAndSettle();
+    expect(find.text('选字 / 局部引用'), findsOneWidget);
+    await tester.tapAt(const Offset(10, 10));
+    await tester.pumpAndSettle();
+
+    // 验证会话信息面板三大快捷入口
+    await tester.tap(find.text('打开信息卡'));
+    await tester.pumpAndSettle();
+    expect(find.text('最近会话'), findsOneWidget);
+    expect(find.text('轮次大纲（4 轮）'), findsOneWidget);
+    expect(find.text('新建会话'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+
+    await tester.tap(find.text('最近会话'));
+    await tester.pumpAndSettle();
+    expect(recentTaps, 1);
+
+    await tester.tap(find.text('打开信息卡'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('轮次大纲（4 轮）'));
+    await tester.pumpAndSettle();
+    expect(outlineTaps, 1);
+
+    await tester.tap(find.text('打开信息卡'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('新建会话'));
+    await tester.pumpAndSettle();
+    expect(newSessionTaps, 1);
     expect(tester.takeException(), isNull);
   });
 }

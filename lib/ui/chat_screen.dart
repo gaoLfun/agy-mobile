@@ -28,6 +28,7 @@ import 'widgets/conversation_outline_sheet.dart';
 import 'widgets/elicitation_banner.dart';
 import 'widgets/expanded_composer_sheet.dart';
 import 'widgets/global_search_sheet.dart';
+import 'widgets/new_session_sheet.dart';
 import 'widgets/permission_sheet.dart';
 import 'widgets/plan_progress_bar.dart';
 import 'widgets/recent_sessions_sheet.dart';
@@ -76,11 +77,15 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   List<String>? _atRemoteFiles;
   String _lastAtRemoteQuery = '';
   int _permissionCursor = 0;
+  final Set<Object> _seenPermissionRpcIds = {};
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    _seenPermissionRpcIds.addAll(
+      widget.controller.pendingPermissions.map((p) => p.rpcId),
+    );
     _ttsCtrl = TtsController(
       initialRate: widget.controller.preferences.ttsRate,
       onRateChanged: (r) => unawaited(
@@ -159,6 +164,16 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
 
   void _onControllerChanged() {
     _consumeControllerNotice();
+    final currentIds =
+        widget.controller.pendingPermissions.map((p) => p.rpcId).toSet();
+    final hasNewPerm =
+        currentIds.any((id) => !_seenPermissionRpcIds.contains(id));
+    _seenPermissionRpcIds
+      ..clear()
+      ..addAll(currentIds);
+    if (hasNewPerm && _inputFocusNode.hasFocus) {
+      _dismissKeyboard();
+    }
     final switched = _syncSessionStateIfChangedSync();
     if (switched) {
       unawaited(_loadDraftForCurrentSession());
@@ -230,6 +245,9 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     }
     if (_isVoiceListening) {
       unawaited(stopNativeVoiceInput());
+    }
+    if (_ttsCtrl.isActive) {
+      unawaited(_ttsCtrl.stop());
     }
     _atSearchTimer?.cancel();
     _atRemoteFiles = null;
@@ -305,6 +323,8 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     }
     final imgs = List<ChatImageAttachment>.from(_pendingImages);
     final files = List<ChatFileAttachment>.from(_pendingFiles);
+    final wasOffline = !widget.controller.isConnected;
+    final outboxBefore = widget.controller.activeOutboxItems.length;
     _inputCtrl.clear();
     final key = _currentSessionKey();
     _pendingImagesBySession.remove(key);
@@ -315,12 +335,26 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       _pendingFiles.clear();
       _pendingPastes.clear();
     });
+    if (!steer) {
+      _dismissKeyboard();
+    }
     _scrollToLatest();
     if (steer) {
       await widget.controller.steerActiveTurn(text, images: imgs, files: files);
       unawaited(widget.controller.saveDraftForActive(''));
     } else {
       await widget.controller.sendMessage(text, images: imgs, files: files);
+      if (mounted &&
+          wasOffline &&
+          imgs.isEmpty &&
+          files.isEmpty &&
+          widget.controller.activeOutboxItems.length > outboxBefore) {
+        showRefreshToast(
+          context,
+          message: '已加入离线待发，连线后自动发送',
+          haptic: widget.controller.preferences.hapticEnabled,
+        );
+      }
     }
   }
 
@@ -485,6 +519,10 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                       additionalDirectories: ctrl.additionalDirsFor(activeSid),
                       turnCount: buildConversationOutline(messages).length,
                       onOpenOutline: () => _openConversationOutline(messages),
+                      onOpenRecentSessions: () => _openRecentSessions(ctrl),
+                      onNewSession: ctrl.isConnected
+                          ? () => unawaited(_openNewSessionSheet(ctrl))
+                          : null,
                     ),
             onOpenWorkspace: _openWorkspaceInspector,
             onOpenOutline: () => _openConversationOutline(messages),
@@ -578,23 +616,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                                   onSaveAsQuickPrompt: (t) =>
                                       unawaited(_saveAsQuickPrompt(t)),
                                   onScrollToMessageTop: _scrollToMessageTop,
-                                  onEditAndResend: (t, imgs, files) {
-                                    if (imgs.isNotEmpty || files.isNotEmpty) {
-                                      setState(() {
-                                        if (imgs.isNotEmpty) {
-                                          _pendingImages
-                                            ..clear()
-                                            ..addAll(imgs);
-                                        }
-                                        if (files.isNotEmpty) {
-                                          _pendingFiles
-                                            ..clear()
-                                            ..addAll(files);
-                                        }
-                                      });
-                                    }
-                                    _fillInput(t, focus: true);
-                                  },
+                                  onEditAndResend: _handleEditAndResend,
                                 ),
                           if (_showScrollToBottom)
                             ScrollToBottomFab(
@@ -604,48 +626,15 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                         ],
                       ),
               ),
-              if (elicitation != null)
-                ElicitationBanner(
-                  request: elicitation,
-                  hapticEnabled: ctrl.preferences.hapticEnabled,
-                  sourceSessionTitle: (elicitation.sessionId.isNotEmpty &&
-                          elicitation.sessionId != activeSid)
-                      ? ctrl.sessionTitleFor(elicitation.sessionId)
-                      : null,
-                  onJumpToSession: (elicitation.sessionId.isNotEmpty &&
-                          elicitation.sessionId != activeSid)
-                      ? () => unawaited(ctrl.selectSession(elicitation.sessionId))
-                      : null,
-                  onSubmit: (content) =>
-                      ctrl.answerElicitation(elicitation, content),
-                  onDecline: () => ctrl.declineElicitation(elicitation),
-                  onCancel: () =>
-                      ctrl.declineElicitation(elicitation, cancelled: true),
-                ),
-              if (perm != null)
-                PermissionBanner(
-                  request: perm,
-                  hapticEnabled: ctrl.preferences.hapticEnabled,
-                  totalCount: perms.length,
-                  currentIndex: permIdx,
-                  onPrev: perms.length > 1
-                      ? () => setState(() => _permissionCursor =
-                          (permIdx - 1 + perms.length) % perms.length)
-                      : null,
-                  onNext: perms.length > 1
-                      ? () => setState(
-                          () => _permissionCursor = (permIdx + 1) % perms.length)
-                      : null,
-                  sourceSessionTitle: (perm.sessionId.isNotEmpty &&
-                          perm.sessionId != activeSid)
-                      ? ctrl.sessionTitleFor(perm.sessionId)
-                      : null,
-                  onJumpToSession: (perm.sessionId.isNotEmpty &&
-                          perm.sessionId != activeSid)
-                      ? () => unawaited(ctrl.selectSession(perm.sessionId))
-                      : null,
-                  onAnswer: (optId) =>
-                      ctrl.answerPermission(perm, optionId: optId),
+              if (elicitation != null || perm != null)
+                _buildPromptOverlayCards(
+                  context,
+                  ctrl,
+                  activeSid,
+                  elicitation,
+                  perms,
+                  permIdx,
+                  perm,
                 ),
               if (ctrl.activePromptSuggestions.isNotEmpty && !ctrl.isSending)
                 _buildPromptSuggestionsBar(ctrl),
@@ -659,6 +648,10 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                 onRemoveOutboxItem: (id) =>
                     unawaited(ctrl.removeOutboxItem(id)),
                 onFlushOutbox: () => unawaited(ctrl.flushActiveOutbox()),
+                onWithdrawOutboxItem: (item) =>
+                    _withdrawOutboxItem(ctrl, item),
+                onUndoRemoveOutboxItem: (item) =>
+                    unawaited(ctrl.restoreOutboxItem(item)),
                 pendingPastes: _pendingPastes,
                 onAddSmartPaste: (s) => setState(() => _pendingPastes.add(s)),
                 onRemoveSmartPaste: (id) => setState(
@@ -674,6 +667,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                   inputController: _inputCtrl,
                   pendingImageCount: _pendingImages.length,
                   pendingFileCount: _pendingFiles.length,
+                  pendingPasteCount: _pendingPastes.length,
                   onDraftChanged: (v) =>
                       unawaited(ctrl.saveDraftForActive(v)),
                   onSend: _send,
@@ -692,10 +686,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                 onToggleVoice: _toggleVoiceInput,
                 onSend: _send,
                 onSteer: _steerActiveTurn,
-                onToggleAutoApprove: () {
-                  _hapticSelect();
-                  ctrl.toggleSessionAutoApprove();
-                },
+                onToggleAutoApprove: () => _toggleAutoApproveWithUndo(ctrl),
                 onCancel: () {
                   if (ctrl.preferences.hapticEnabled) {
                     HapticFeedback.mediumImpact();

@@ -3,6 +3,7 @@ library;
 
 import 'dart:async';
 
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/acp_models.dart';
@@ -398,6 +399,8 @@ class _QuickPromptsSheetBody extends StatefulWidget {
 
 class _QuickPromptsSheetBodyState extends State<_QuickPromptsSheetBody> {
   final TextEditingController _addCtrl = TextEditingController();
+  final GlobalKey<ScaffoldMessengerState> _messengerKey =
+      GlobalKey<ScaffoldMessengerState>();
 
   @override
   void dispose() {
@@ -451,8 +454,32 @@ class _QuickPromptsSheetBodyState extends State<_QuickPromptsSheetBody> {
   void _removePrompt(int index) {
     final current = List<String>.from(widget.controller.preferences.quickPrompts);
     if (index < 0 || index >= current.length) return;
-    current.removeAt(index);
+    if (widget.controller.preferences.hapticEnabled) {
+      HapticFeedback.lightImpact();
+    }
+    final removedText = current.removeAt(index);
     _persistPrompts(current);
+    final messenger = _messengerKey.currentState;
+    if (messenger == null) return;
+    messenger.hideCurrentSnackBar();
+    messenger.showSnackBar(
+      SnackBar(
+        content: const Text('已删除常用语'),
+        duration: const Duration(seconds: 3),
+        action: SnackBarAction(
+          label: '撤销',
+          onPressed: () {
+            if (!mounted) return;
+            final latest = List<String>.from(
+              widget.controller.preferences.quickPrompts,
+            );
+            final insertAt = index.clamp(0, latest.length);
+            latest.insert(insertAt, removedText);
+            _persistPrompts(latest);
+          },
+        ),
+      ),
+    );
   }
 
   void _reorderPrompts(int oldIndex, int newIndex) {
@@ -509,145 +536,152 @@ class _QuickPromptsSheetBodyState extends State<_QuickPromptsSheetBody> {
           ),
           child: SizedBox(
             height: sheetHeight,
-            child: Column(
-              children: [
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
-                  child: Row(
-                    children: [
-                      Text(
-                        '常用语 (${prompts.length})',
-                        style: theme.textTheme.titleMedium?.copyWith(
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                      const Spacer(),
-                      TextButton(
-                        onPressed: _restoreDefaults,
-                        style: TextButton.styleFrom(
-                          visualDensity: VisualDensity.compact,
-                        ),
-                        child: const Text('恢复默认'),
-                      ),
-                    ],
-                  ),
-                ),
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
-                  child: Row(
-                    children: [
-                      Expanded(
-                        child: TextField(
-                          controller: _addCtrl,
-                          textInputAction: TextInputAction.done,
-                          decoration: const InputDecoration(
-                            hintText: '输入新的常用语…',
-                            isDense: true,
-                          ),
-                          onSubmitted: (_) => unawaited(_addPrompt()),
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      FilledButton.tonal(
-                        onPressed: () => unawaited(_addPrompt()),
-                        style: FilledButton.styleFrom(
-                          minimumSize: const Size(64, 40),
-                          padding: const EdgeInsets.symmetric(horizontal: 14),
-                        ),
-                        child: const Text('添加'),
-                      ),
-                    ],
-                  ),
-                ),
-                const Divider(height: 1),
-                Expanded(
-                  child: prompts.isEmpty
-                      ? Center(
-                          child: Text(
-                            '暂无常用语，可在上方输入添加',
-                            style: theme.textTheme.bodySmall?.copyWith(
-                              color: theme.colorScheme.onSurfaceVariant,
+            child: ScaffoldMessenger(
+              key: _messengerKey,
+              child: Scaffold(
+                backgroundColor: Colors.transparent,
+                resizeToAvoidBottomInset: false,
+                body: Column(
+                  children: [
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
+                      child: Row(
+                        children: [
+                          Text(
+                            '常用语 (${prompts.length})',
+                            style: theme.textTheme.titleMedium?.copyWith(
+                              fontWeight: FontWeight.w600,
                             ),
                           ),
-                        )
-                      : ReorderableListView.builder(
-                          padding: const EdgeInsets.symmetric(vertical: 6),
-                          buildDefaultDragHandles: false,
-                          itemCount: prompts.length,
-                          onReorderItem: _reorderPrompts,
-                          itemBuilder: (_, i) {
-                            final item = prompts[i];
-                            final dupIndex = prompts
-                                .sublist(0, i)
-                                .where((e) => e == item)
-                                .length;
-                            return ReorderableDelayedDragStartListener(
-                              key: ValueKey('prompt_${item}_$dupIndex'),
-                              index: i,
-                              child: Dismissible(
-                                key: ValueKey('dismiss_${item}_$dupIndex'),
-                                direction: DismissDirection.startToEnd,
-                                background: Container(
-                                  color: theme.colorScheme.primaryContainer
-                                      .withValues(alpha: 0.45),
-                                  alignment: Alignment.centerLeft,
-                                  padding: const EdgeInsets.only(left: 16),
-                                  child: Row(
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: [
-                                      Icon(
-                                        Icons.edit_outlined,
-                                        size: 18,
-                                        color: theme.colorScheme.primary,
-                                      ),
-                                      const SizedBox(width: 6),
-                                      Text(
-                                        '编辑',
-                                        style: theme.textTheme.labelMedium
-                                            ?.copyWith(
-                                              color: theme.colorScheme.primary,
-                                            ),
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                                confirmDismiss: (_) async {
-                                  await _editPrompt(i);
-                                  return false;
-                                },
-                                child: Column(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    ListTile(
-                                      dense: true,
-                                      title: Text(
-                                        item,
-                                        maxLines: 2,
-                                        overflow: TextOverflow.ellipsis,
-                                      ),
-                                      trailing: IconButton(
-                                        tooltip: '删除常用语',
-                                        icon: const Icon(
-                                          Icons.delete_outline_rounded,
-                                          size: 18,
-                                        ),
-                                        onPressed: () => _removePrompt(i),
-                                      ),
-                                      onTap: () {
-                                        Navigator.of(context).pop();
-                                        widget.onSelectPrompt(item);
-                                      },
-                                    ),
-                                    if (i < prompts.length - 1)
-                                      const Divider(height: 1),
-                                  ],
+                          const Spacer(),
+                          TextButton(
+                            onPressed: _restoreDefaults,
+                            style: TextButton.styleFrom(
+                              visualDensity: VisualDensity.compact,
+                            ),
+                            child: const Text('恢复默认'),
+                          ),
+                        ],
+                      ),
+                    ),
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: TextField(
+                              controller: _addCtrl,
+                              textInputAction: TextInputAction.done,
+                              decoration: const InputDecoration(
+                                hintText: '输入新的常用语…',
+                                isDense: true,
+                              ),
+                              onSubmitted: (_) => unawaited(_addPrompt()),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          FilledButton.tonal(
+                            onPressed: () => unawaited(_addPrompt()),
+                            style: FilledButton.styleFrom(
+                              minimumSize: const Size(64, 40),
+                              padding: const EdgeInsets.symmetric(horizontal: 14),
+                            ),
+                            child: const Text('添加'),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const Divider(height: 1),
+                    Expanded(
+                      child: prompts.isEmpty
+                          ? Center(
+                              child: Text(
+                                '暂无常用语，可在上方输入添加',
+                                style: theme.textTheme.bodySmall?.copyWith(
+                                  color: theme.colorScheme.onSurfaceVariant,
                                 ),
                               ),
-                            );
-                          },
-                        ),
+                            )
+                          : ReorderableListView.builder(
+                              padding: const EdgeInsets.symmetric(vertical: 6),
+                              buildDefaultDragHandles: false,
+                              itemCount: prompts.length,
+                              onReorderItem: _reorderPrompts,
+                              itemBuilder: (_, i) {
+                                final item = prompts[i];
+                                final dupIndex = prompts
+                                    .sublist(0, i)
+                                    .where((e) => e == item)
+                                    .length;
+                                return ReorderableDelayedDragStartListener(
+                                  key: ValueKey('prompt_${item}_$dupIndex'),
+                                  index: i,
+                                  child: Dismissible(
+                                    key: ValueKey('dismiss_${item}_$dupIndex'),
+                                    direction: DismissDirection.startToEnd,
+                                    background: Container(
+                                      color: theme.colorScheme.primaryContainer
+                                          .withValues(alpha: 0.45),
+                                      alignment: Alignment.centerLeft,
+                                      padding: const EdgeInsets.only(left: 16),
+                                      child: Row(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          Icon(
+                                            Icons.edit_outlined,
+                                            size: 18,
+                                            color: theme.colorScheme.primary,
+                                          ),
+                                          const SizedBox(width: 6),
+                                          Text(
+                                            '编辑',
+                                            style: theme.textTheme.labelMedium
+                                                ?.copyWith(
+                                                  color: theme.colorScheme.primary,
+                                                ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                    confirmDismiss: (_) async {
+                                      await _editPrompt(i);
+                                      return false;
+                                    },
+                                    child: Column(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        ListTile(
+                                          dense: true,
+                                          title: Text(
+                                            item,
+                                            maxLines: 2,
+                                            overflow: TextOverflow.ellipsis,
+                                          ),
+                                          trailing: IconButton(
+                                            tooltip: '删除常用语',
+                                            icon: const Icon(
+                                              Icons.delete_outline_rounded,
+                                              size: 18,
+                                            ),
+                                            onPressed: () => _removePrompt(i),
+                                          ),
+                                          onTap: () {
+                                            Navigator.of(context).pop();
+                                            widget.onSelectPrompt(item);
+                                          },
+                                        ),
+                                        if (i < prompts.length - 1)
+                                          const Divider(height: 1),
+                                      ],
+                                    ),
+                                  ),
+                                );
+                              },
+                            ),
+                    ),
+                  ],
                 ),
-              ],
+              ),
             ),
           ),
         );

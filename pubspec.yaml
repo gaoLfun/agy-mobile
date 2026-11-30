@@ -1,7 +1,7 @@
 name: agy_mobile
 description: "A compliant native Flutter iOS client for Antigravity ACP"
 publish_to: 'none'
-version: 0.13.0+22
+version: 0.13.1+23
 
 environment:
   sdk: ^3.14.0

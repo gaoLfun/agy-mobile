@@ -83,19 +83,82 @@ void showUserMessageActionsSheet({
   );
 }
 
-/// 仅接受右向左（dx < 0）拖拽的水平手势识别器，确保左向右的返回与抽屉手势不被抢占。
+/// 仅接受右向左（dx < 0）且水平位移明显占优（|dx| > |dy| * 1.4）的水平手势识别器，
+/// 确保垂直斜划立即让位给列表上下滚动，右滑让位给返回与抽屉手势。
 class _LeftOnlyHorizontalDragGestureRecognizer
     extends HorizontalDragGestureRecognizer {
   _LeftOnlyHorizontalDragGestureRecognizer({super.debugOwner})
       : super(supportedDevices: null);
+
+  int? _primaryPointer;
+  Offset _cumulativeDelta = Offset.zero;
+  bool _isAccepted = false;
+
+  @override
+  void addAllowedPointer(PointerDownEvent event) {
+    super.addAllowedPointer(event);
+    if (_primaryPointer == null) {
+      _primaryPointer = event.pointer;
+      _cumulativeDelta = Offset.zero;
+      _isAccepted = false;
+    }
+  }
+
+  @override
+  void addAllowedPointerPanZoom(PointerPanZoomStartEvent event) {
+    super.addAllowedPointerPanZoom(event);
+    if (_primaryPointer == null) {
+      _primaryPointer = event.pointer;
+      _cumulativeDelta = Offset.zero;
+      _isAccepted = false;
+    }
+  }
+
+  @override
+  void handleEvent(PointerEvent event) {
+    if (!_isAccepted &&
+        event.pointer == _primaryPointer &&
+        (event is PointerMoveEvent || event is PointerPanZoomUpdateEvent)) {
+      final delta = event is PointerMoveEvent
+          ? event.delta
+          : (event as PointerPanZoomUpdateEvent).panDelta;
+      _cumulativeDelta += delta;
+      final slop = computeHitSlop(event.kind, gestureSettings);
+      final absDx = _cumulativeDelta.dx.abs();
+      final absDy = _cumulativeDelta.dy.abs();
+      // 右滑或垂直斜划（未满足 |dx| > |dy| * 1.4）超过触控容差立即 reject，让给上下滚动或返回手势。
+      if (_cumulativeDelta.dx > slop ||
+          (absDy > slop && absDx <= absDy * 1.4)) {
+        resolve(GestureDisposition.rejected);
+        return;
+      }
+    }
+    super.handleEvent(event);
+  }
 
   @override
   bool hasSufficientGlobalDistanceToAccept(
     PointerDeviceKind pointerDeviceKind,
     double? deviceTouchSlop,
   ) {
-    return globalDistanceMoved <
-        -computeHitSlop(pointerDeviceKind, gestureSettings);
+    final slop = computeHitSlop(pointerDeviceKind, gestureSettings);
+    final absDx = _cumulativeDelta.dx.abs();
+    final absDy = _cumulativeDelta.dy.abs();
+    return globalDistanceMoved < -slop && absDx > absDy * 1.4;
+  }
+
+  @override
+  void acceptGesture(int pointer) {
+    _isAccepted = true;
+    super.acceptGesture(pointer);
+  }
+
+  @override
+  void didStopTrackingLastPointer(int pointer) {
+    _primaryPointer = null;
+    _cumulativeDelta = Offset.zero;
+    _isAccepted = false;
+    super.didStopTrackingLastPointer(pointer);
   }
 }
 
@@ -108,10 +171,10 @@ class SwipeToQuoteWrapper extends StatefulWidget {
   final bool hapticEnabled;
 
   /// 触发快捷动作所需的最小左滑像素距离。
-  static const double triggerThreshold = 48.0;
+  static const double triggerThreshold = 68.0;
 
   /// 阻尼后的最大视觉左移距离。
-  static const double maxVisualOffset = 64.0;
+  static const double maxVisualOffset = 80.0;
 
   const SwipeToQuoteWrapper({
     super.key,
@@ -239,7 +302,7 @@ class _SwipeToQuoteWrapperState extends State<SwipeToQuoteWrapper>
           () => _LeftOnlyHorizontalDragGestureRecognizer(debugOwner: this),
           (_LeftOnlyHorizontalDragGestureRecognizer instance) {
             instance
-              ..dragStartBehavior = DragStartBehavior.down
+              ..dragStartBehavior = DragStartBehavior.start
               ..onStart = _handleDragStart
               ..onUpdate = _handleDragUpdate
               ..onEnd = _handleDragEnd

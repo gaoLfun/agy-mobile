@@ -44,6 +44,8 @@ class ComposerBar extends StatelessWidget {
   final List<OutboxPromptItem> outboxItems;
   final ValueChanged<String>? onRemoveOutboxItem;
   final VoidCallback? onFlushOutbox;
+  final ValueChanged<OutboxPromptItem>? onWithdrawOutboxItem;
+  final ValueChanged<OutboxPromptItem>? onUndoRemoveOutboxItem;
   final List<SmartPasteSnippet> pendingPastes;
   final ValueChanged<SmartPasteSnippet>? onAddSmartPaste;
   final ValueChanged<String>? onRemoveSmartPaste;
@@ -80,11 +82,60 @@ class ComposerBar extends StatelessWidget {
     this.outboxItems = const [],
     this.onRemoveOutboxItem,
     this.onFlushOutbox,
+    this.onWithdrawOutboxItem,
+    this.onUndoRemoveOutboxItem,
     this.pendingPastes = const [],
     this.onAddSmartPaste,
     this.onRemoveSmartPaste,
     this.onRestoreSmartPaste,
   });
+
+  bool _hasContentForText(String text) =>
+      text.trim().isNotEmpty ||
+      pendingImages.isNotEmpty ||
+      pendingFiles.isNotEmpty ||
+      pendingPastes.isNotEmpty;
+
+  Widget _buildStopButton(ThemeData theme, {required bool compact}) {
+    if (!compact) {
+      return SizedBox(
+        width: 38,
+        height: 38,
+        child: IconButton.filledTonal(
+          padding: EdgeInsets.zero,
+          tooltip: '停止生成',
+          style: IconButton.styleFrom(
+            backgroundColor: theme.colorScheme.errorContainer,
+            foregroundColor: theme.colorScheme.onErrorContainer,
+          ),
+          onPressed: onCancel,
+          icon: const Icon(Icons.stop_rounded, size: 20),
+        ),
+      );
+    }
+    return Tooltip(
+      message: '停止生成',
+      child: SizedBox(
+        height: 32,
+        child: FilledButton.tonalIcon(
+          onPressed: onCancel,
+          style: FilledButton.styleFrom(
+            backgroundColor: theme.colorScheme.errorContainer,
+            foregroundColor: theme.colorScheme.onErrorContainer,
+            minimumSize: const Size(0, 32),
+            padding: const EdgeInsets.symmetric(horizontal: 10),
+            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            visualDensity: VisualDensity.compact,
+          ),
+          icon: const Icon(Icons.stop_rounded, size: 16),
+          label: const Text(
+            '停止',
+            style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+          ),
+        ),
+      ),
+    );
+  }
 
   void _confirmCompact(BuildContext context, int pct) {
     showDialog<void>(
@@ -168,6 +219,8 @@ class ComposerBar extends StatelessWidget {
                   isConnected: controller.isConnected,
                   onRemove: onRemoveOutboxItem,
                   onFlush: onFlushOutbox,
+                  onWithdrawItem: onWithdrawOutboxItem,
+                  onUndoRemoveItem: onUndoRemoveOutboxItem,
                 ),
                 const SizedBox(height: 6),
               ],
@@ -275,88 +328,103 @@ class ComposerBar extends StatelessWidget {
                     return const SizedBox.shrink();
                   },
                 ),
-              SizedBox(
-                height: 32,
-                child: ListView(
-                  scrollDirection: Axis.horizontal,
-                  children: [
-                    // 常驻环形进度「上下文/额度」胶囊，随时可点开查看上下文占用与官方剩余额度
-                    QuickChip(
-                      leading: SizedBox(
-                        width: 13,
-                        height: 13,
-                        child: CircularProgressIndicator(
-                          value: hasContext ? contextRatio.clamp(0.04, 1.0) : 0.0,
-                          strokeWidth: 2.2,
-                          color: contextAccent ?? theme.colorScheme.primary,
-                          backgroundColor: theme.colorScheme.outlineVariant
-                              .withValues(alpha: 0.45),
+              ValueListenableBuilder<TextEditingValue>(
+                valueListenable: inputController,
+                builder: (context, value, child) {
+                  final isolateStop =
+                      controller.isSending && _hasContentForText(value.text);
+                  if (!isolateStop) return child!;
+                  return Row(
+                    children: [
+                      Expanded(child: child!),
+                      const SizedBox(width: 6),
+                      _buildStopButton(theme, compact: true),
+                    ],
+                  );
+                },
+                child: SizedBox(
+                  height: 32,
+                  child: ListView(
+                    scrollDirection: Axis.horizontal,
+                    children: [
+                      // 常驻环形进度「上下文/额度」胶囊，随时可点开查看上下文占用与官方剩余额度
+                      QuickChip(
+                        leading: SizedBox(
+                          width: 13,
+                          height: 13,
+                          child: CircularProgressIndicator(
+                            value: hasContext ? contextRatio.clamp(0.04, 1.0) : 0.0,
+                            strokeWidth: 2.2,
+                            color: contextAccent ?? theme.colorScheme.primary,
+                            backgroundColor: theme.colorScheme.outlineVariant
+                                .withValues(alpha: 0.45),
+                          ),
                         ),
+                        label: hasContext ? '上下文 $contextPct%' : '上下文/额度',
+                        accentColor: contextAccent,
+                        backgroundColor: contextBg,
+                        onTap: onTapContext ??
+                            () => _confirmCompact(context, contextPct),
                       ),
-                      label: hasContext ? '上下文 $contextPct%' : '上下文/额度',
-                      accentColor: contextAccent,
-                      backgroundColor: contextBg,
-                      onTap: onTapContext ??
-                          () => _confirmCompact(context, contextPct),
-                    ),
-                    const SizedBox(width: 5),
-                    QuickChip(
-                      icon: Icons.auto_awesome_outlined,
-                      label: controller.currentModelLabel,
-                      onTap: onTapModel,
-                    ),
-                    if (!(controller.availableModels.isNotEmpty &&
-                        controller.availableThoughtLevels.isEmpty &&
-                        controller.currentThoughtLevel == null)) ...[
                       const SizedBox(width: 5),
                       QuickChip(
-                        icon: Icons.psychology_outlined,
-                        label: thoughtLabel,
-                        onTap: onTapThought,
+                        icon: Icons.auto_awesome_outlined,
+                        label: controller.currentModelLabel,
+                        onTap: onTapModel,
                       ),
-                    ],
-                    const SizedBox(width: 5),
-                    QuickChip(
-                      icon: Icons.tune_rounded,
-                      label: controller.currentModeLabel,
-                      onTap: onTapMode,
-                    ),
-                    const SizedBox(width: 5),
-                    QuickChip(
-                      icon: Icons.terminal_rounded,
-                      label: '全部命令',
-                      onTap: onTapAllCommands,
-                    ),
-                    const SizedBox(width: 5),
-                    QuickChip(
-                      icon: Icons.chat_bubble_outline_rounded,
-                      label: '常用语',
-                      onTap: onTapQuickPrompts,
-                    ),
-                    if (onToggleAutoApprove != null &&
-                        controller.activeSessionId != null) ...[
+                      if (!(controller.availableModels.isNotEmpty &&
+                          controller.availableThoughtLevels.isEmpty &&
+                          controller.currentThoughtLevel == null)) ...[
+                        const SizedBox(width: 5),
+                        QuickChip(
+                          icon: Icons.psychology_outlined,
+                          label: thoughtLabel,
+                          onTap: onTapThought,
+                        ),
+                      ],
                       const SizedBox(width: 5),
                       QuickChip(
-                        icon: controller.activeSessionAutoApprove
-                            ? Icons.bolt_rounded
-                            : Icons.shield_outlined,
-                        label: controller.activeSessionAutoApprove
-                            ? '免审中'
-                            : '会话免审',
-                        accentColor: controller.activeSessionAutoApprove
-                            ? (isDark
-                                ? const Color(0xFFFBBF24)
-                                : const Color(0xFFB45309))
-                            : null,
-                        backgroundColor: controller.activeSessionAutoApprove
-                            ? const Color(0xFFF59E0B).withValues(
-                                alpha: isDark ? 0.22 : 0.16,
-                              )
-                            : null,
-                        onTap: onToggleAutoApprove!,
+                        icon: Icons.tune_rounded,
+                        label: controller.currentModeLabel,
+                        onTap: onTapMode,
                       ),
+                      const SizedBox(width: 5),
+                      QuickChip(
+                        icon: Icons.terminal_rounded,
+                        label: '全部命令',
+                        onTap: onTapAllCommands,
+                      ),
+                      const SizedBox(width: 5),
+                      QuickChip(
+                        icon: Icons.chat_bubble_outline_rounded,
+                        label: '常用语',
+                        onTap: onTapQuickPrompts,
+                      ),
+                      if (onToggleAutoApprove != null &&
+                          controller.activeSessionId != null) ...[
+                        const SizedBox(width: 5),
+                        QuickChip(
+                          icon: controller.activeSessionAutoApprove
+                              ? Icons.bolt_rounded
+                              : Icons.shield_outlined,
+                          label: controller.activeSessionAutoApprove
+                              ? '免审中'
+                              : '会话免审',
+                          accentColor: controller.activeSessionAutoApprove
+                              ? (isDark
+                                  ? const Color(0xFFFBBF24)
+                                  : const Color(0xFFB45309))
+                              : null,
+                          backgroundColor: controller.activeSessionAutoApprove
+                              ? const Color(0xFFF59E0B).withValues(
+                                  alpha: isDark ? 0.22 : 0.16,
+                                )
+                              : null,
+                          onTap: onToggleAutoApprove!,
+                        ),
+                      ],
                     ],
-                  ],
+                  ),
                 ),
               ),
               if (pendingPastes.isNotEmpty) ...[
@@ -415,16 +483,33 @@ class ComposerBar extends StatelessWidget {
                             right: 0,
                             top: 0,
                             child: GestureDetector(
+                              behavior: HitTestBehavior.opaque,
                               onTap: () => onRemoveImage(idx),
-                              child: Container(
-                                decoration: const BoxDecoration(
-                                  color: Colors.black54,
-                                  shape: BoxShape.circle,
-                                ),
-                                child: const Icon(
-                                  Icons.close,
-                                  size: 16,
-                                  color: Colors.white,
+                              child: Semantics(
+                                button: true,
+                                label: '移除待发图片',
+                                child: SizedBox(
+                                  width: 32,
+                                  height: 32,
+                                  child: Align(
+                                    alignment: Alignment.topRight,
+                                    child: Padding(
+                                      padding: const EdgeInsets.all(3),
+                                      child: Container(
+                                        width: 18,
+                                        height: 18,
+                                        decoration: const BoxDecoration(
+                                          color: Colors.black54,
+                                          shape: BoxShape.circle,
+                                        ),
+                                        child: const Icon(
+                                          Icons.close,
+                                          size: 13,
+                                          color: Colors.white,
+                                        ),
+                                      ),
+                                    ),
+                                  ),
                                 ),
                               ),
                             ),
@@ -608,35 +693,25 @@ class ComposerBar extends StatelessWidget {
                       final hasPastes = pendingPastes.isNotEmpty;
                       final hasContent = hasText || hasAttachments || hasPastes;
                       if (controller.isSending) {
+                        if (!hasContent) {
+                          return _buildStopButton(theme, compact: false);
+                        }
+                        if (!controller.isConnected) {
+                          return const SizedBox.shrink();
+                        }
                         return Row(
                           mainAxisSize: MainAxisSize.min,
                           children: [
-                            if (hasContent && controller.isConnected) ...[
-                              if (onSteer != null) ...[
-                                SizedBox(
-                                  width: 36,
-                                  height: 38,
-                                  child: IconButton.filled(
-                                    padding: EdgeInsets.zero,
-                                    tooltip: '立即插话纠偏',
-                                    onPressed: onSteer,
-                                    icon: const Icon(
-                                      Icons.bolt_rounded,
-                                      size: 19,
-                                    ),
-                                  ),
-                                ),
-                                const SizedBox(width: 4),
-                              ],
+                            if (onSteer != null) ...[
                               SizedBox(
                                 width: 36,
                                 height: 38,
-                                child: IconButton.filledTonal(
+                                child: IconButton.filled(
                                   padding: EdgeInsets.zero,
-                                  tooltip: '排队发送',
-                                  onPressed: onSend,
+                                  tooltip: '立即插话纠偏',
+                                  onPressed: onSteer,
                                   icon: const Icon(
-                                    Icons.playlist_add_rounded,
+                                    Icons.bolt_rounded,
                                     size: 19,
                                   ),
                                 ),
@@ -644,19 +719,16 @@ class ComposerBar extends StatelessWidget {
                               const SizedBox(width: 4),
                             ],
                             SizedBox(
-                              width: 38,
+                              width: 36,
                               height: 38,
                               child: IconButton.filledTonal(
                                 padding: EdgeInsets.zero,
-                                tooltip: '停止生成',
-                                style: IconButton.styleFrom(
-                                  backgroundColor:
-                                      theme.colorScheme.errorContainer,
-                                  foregroundColor:
-                                      theme.colorScheme.onErrorContainer,
+                                tooltip: '排队发送',
+                                onPressed: onSend,
+                                icon: const Icon(
+                                  Icons.playlist_add_rounded,
+                                  size: 19,
                                 ),
-                                onPressed: onCancel,
-                                icon: const Icon(Icons.stop_rounded, size: 20),
                               ),
                             ),
                           ],
@@ -700,75 +772,6 @@ class ComposerBar extends StatelessWidget {
               ),
             ],
           ),
-        ),
-      ),
-    );
-  }
-}
-
-class QuickChip extends StatelessWidget {
-  final IconData? icon;
-  final Widget? leading;
-  final String label;
-  final Color? accentColor;
-  final Color? backgroundColor;
-  final VoidCallback onTap;
-
-  const QuickChip({
-    super.key,
-    this.icon,
-    this.leading,
-    required this.label,
-    this.accentColor,
-    this.backgroundColor,
-    required this.onTap,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final fg = accentColor ?? theme.colorScheme.primary;
-    final bg = backgroundColor ??
-        theme.colorScheme.surfaceContainerHighest.withValues(alpha: 0.65);
-    final borderColor = accentColor != null
-        ? accentColor!.withValues(alpha: 0.55)
-        : theme.colorScheme.outlineVariant.withValues(alpha: 0.5);
-    return InkWell(
-      borderRadius: BorderRadius.circular(16),
-      onTap: onTap,
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 8),
-        decoration: BoxDecoration(
-          color: bg,
-          borderRadius: BorderRadius.circular(16),
-          border: Border.all(
-            color: borderColor,
-            width: accentColor != null ? 0.9 : 0.5,
-          ),
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            if (leading != null) ...[
-              leading!,
-              const SizedBox(width: 5),
-            ] else if (icon != null) ...[
-              Icon(icon, size: 14, color: fg),
-              const SizedBox(width: 4),
-            ],
-            ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 112),
-              child: Text(
-                label,
-                style: theme.textTheme.labelSmall?.copyWith(
-                  color: accentColor,
-                  fontWeight: accentColor != null ? FontWeight.w600 : null,
-                ),
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-              ),
-            ),
-          ],
         ),
       ),
     );
