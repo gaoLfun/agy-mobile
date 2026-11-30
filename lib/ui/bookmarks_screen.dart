@@ -7,6 +7,7 @@ import 'package:material_ui/material_ui.dart';
 import '../core/app_controller.dart';
 import 'widgets/chat_status_views.dart';
 import 'widgets/code_block_builder.dart';
+import 'widgets/media_preview_sheets.dart';
 
 /// 星标收藏夹页：顶部搜索 + 按时间倒序展示收藏卡片（复制、跳回原会话、删除）。
 class BookmarksScreen extends StatefulWidget {
@@ -282,14 +283,18 @@ class _BookmarkCard extends StatelessWidget {
               ],
             ),
             const SizedBox(height: 8),
-            MarkdownBody(
-              data: previewText,
-              selectable: false,
-              onTapLink: (_, href, _) => handleMarkdownLinkTap(context, href),
-              builders: {
-                'pre': CodeBlockElementBuilder(hapticEnabled: hapticEnabled),
-              },
-              styleSheet: buildChatMarkdownStyleSheet(theme, compact: true),
+            SelectionArea(
+              child: MarkdownBody(
+                data: previewText,
+                selectable: false,
+                onTapLink: (_, href, _) => handleMarkdownLinkTap(context, href),
+                imageBuilder: (uri, title, alt) =>
+                    buildMarkdownImageWidget(context, uri, title, alt),
+                builders: {
+                  'pre': CodeBlockElementBuilder(hapticEnabled: hapticEnabled),
+                },
+                styleSheet: buildChatMarkdownStyleSheet(theme, compact: true),
+              ),
             ),
             if (canExpand && onToggleExpand != null) ...[
               const SizedBox(height: 4),

@@ -383,11 +383,16 @@ mixin _WorkspaceExtrasMixin on _AppControllerState {
     }
   }
 
-  Future<WorkspaceFilePreview?> readWorkspaceFile(String relPath) async {
+  Future<WorkspaceFilePreview?> readWorkspaceFile(
+    String relPath, {
+    String? cwd,
+  }) async {
     if (!isConnected) return null;
     try {
+      final targetCwd =
+          (cwd != null && cwd.trim().isNotEmpty) ? cwd.trim() : _activeWorkspaceCwd();
       return await client.readWorkspaceFile(
-        cwd: _activeWorkspaceCwd(),
+        cwd: targetCwd,
         filePath: relPath,
       );
     } catch (e) {

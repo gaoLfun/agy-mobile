@@ -132,14 +132,21 @@ import UserNotifications
         switch call.method {
         case "openUrl":
           if let args = call.arguments as? [String: Any],
-             let urlStr = args["url"] as? String,
-             let url = URL(string: urlStr),
-             let scheme = url.scheme?.lowercased(),
-             (scheme == "http" || scheme == "https") {
-            DispatchQueue.main.async {
-              UIApplication.shared.open(url, options: [:]) { ok in
-                result(ok)
+             let rawStr = args["url"] as? String {
+            let trimmed = rawStr.trimmingCharacters(in: .whitespacesAndNewlines)
+            let resolvedUrl = URL(string: trimmed)
+              ?? trimmed.addingPercentEncoding(withAllowedCharacters: .urlFragmentAllowed)
+                .flatMap { URL(string: $0) }
+            if let url = resolvedUrl,
+               let scheme = url.scheme?.lowercased(),
+               (scheme == "http" || scheme == "https" || scheme == "mailto" || scheme == "tel") {
+              DispatchQueue.main.async {
+                UIApplication.shared.open(url, options: [:]) { ok in
+                  result(ok)
+                }
               }
+            } else {
+              result(false)
             }
           } else {
             result(false)

@@ -4,7 +4,7 @@ import '../../core/acp_models.dart';
 import '../../core/app_controller.dart';
 import 'composer_suggestions.dart';
 import 'expanded_composer_sheet.dart';
-import 'message_bubble.dart';
+import 'media_preview_sheets.dart';
 
 export 'composer_suggestions.dart';
 
@@ -409,8 +409,10 @@ class ComposerBar extends StatelessWidget {
                     separatorBuilder: (_, _) => const SizedBox(width: 6),
                     itemBuilder: (_, idx) {
                       final f = pendingFiles[idx];
-                      return Container(
-                        padding: const EdgeInsets.fromLTRB(8, 0, 4, 0),
+                      return GestureDetector(
+                        onTap: () => showFileAttachmentPreviewSheet(context, f),
+                        child: Container(
+                          padding: const EdgeInsets.fromLTRB(8, 0, 4, 0),
                         decoration: BoxDecoration(
                           color: theme.colorScheme.primaryContainer
                               .withValues(alpha: 0.45),
@@ -453,7 +455,8 @@ class ComposerBar extends StatelessWidget {
                             ],
                           ],
                         ),
-                      );
+                      ),
+                    );
                     },
                   ),
                 ),

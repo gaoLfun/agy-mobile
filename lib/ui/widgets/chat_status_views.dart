@@ -5,24 +5,31 @@ import 'package:material_ui/material_ui.dart';
 import '../../core/acp_models.dart';
 import '../../core/acp_parsers.dart';
 import '../../core/native_bridge.dart';
+import 'media_preview_sheets.dart';
 
 export '../../core/native_bridge.dart';
 
-/// 处理 Markdown 链接点击：http/https 唤起系统浏览器，file:// 复制路径。
+/// 处理 Markdown 链接点击：http/https/mailto/tel 唤起系统应用，file:// 优先打开只读预览并回退复制路径。
 Future<void> handleMarkdownLinkTap(
   BuildContext context,
   String? href, {
   Future<bool> Function(String url)? externalOpener,
+  Future<void> Function(String path, int? startLine, int? endLine)?
+      onOpenFileLink,
 }) async {
-  final raw = (href ?? '').trim();
+  final raw = sanitizeMarkdownHref(href ?? '');
   if (raw.isEmpty) return;
   if (raw.startsWith('file://')) {
-    final localPath = Uri.decodeFull(raw.substring('file://'.length));
-    await Clipboard.setData(ClipboardData(text: localPath));
+    final parsed = parseFileLinkHref(raw);
+    if (onOpenFileLink != null && parsed.path.isNotEmpty) {
+      await onOpenFileLink(parsed.path, parsed.startLine, parsed.endLine);
+      return;
+    }
+    await Clipboard.setData(ClipboardData(text: parsed.path));
     if (context.mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text('已复制本地路径：$localPath'),
+          content: Text('已复制本地路径：${parsed.path}'),
           duration: const Duration(seconds: 2),
         ),
       );
@@ -31,7 +38,10 @@ Future<void> handleMarkdownLinkTap(
   }
 
   final lower = raw.toLowerCase();
-  if (lower.startsWith('http://') || lower.startsWith('https://')) {
+  if (lower.startsWith('http://') ||
+      lower.startsWith('https://') ||
+      lower.startsWith('mailto:') ||
+      lower.startsWith('tel:')) {
     var opened = false;
     try {
       if (externalOpener != null) {

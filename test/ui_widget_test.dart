@@ -10,6 +10,7 @@ import 'package:agy_mobile/ui/widgets/chat_search_bar.dart';
 import 'package:agy_mobile/ui/widgets/composer_bar.dart';
 import 'package:agy_mobile/ui/widgets/diff_viewer_sheet.dart';
 import 'package:agy_mobile/ui/widgets/expanded_composer_sheet.dart';
+import 'package:agy_mobile/ui/widgets/media_preview_sheets.dart';
 import 'package:agy_mobile/ui/widgets/tool_call_sheet.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -1905,6 +1906,128 @@ void main() {
       tester.getTopLeft(find.text('官方账号剩余额度')).dy,
       lessThan(tester.getTopLeft(find.text('今日')).dy),
     );
+
+    expect(tester.takeException(), isNull);
+    ctrl.dispose();
+  });
+
+  testWidgets('v0.10.1 链接单击打开、file://文档行号预览、助手内嵌图片放大与用户文件附件点击预览回归', (
+    tester,
+  ) async {
+    await setTestViewport(tester, const Size(375, 667));
+    const tinyPngBase64 =
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+    final openedUrls = <String>[];
+    const nativeCh = MethodChannel('com.gaolfun.agymobile/native');
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      nativeCh,
+      (call) async {
+        if (call.method == 'openUrl' && call.arguments is Map) {
+          openedUrls.add((call.arguments as Map)['url'] as String);
+          return true;
+        }
+        return null;
+      },
+    );
+    addTearDown(() {
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        nativeCh,
+        null,
+      );
+    });
+
+    // 1) sanitizeMarkdownHref 去除中文尾部标点 + parseFileLinkHref 解析行号段
+    expect(
+      sanitizeMarkdownHref('https://example.com/a.ipa）。'),
+      'https://example.com/a.ipa',
+    );
+    final parsedFile = parseFileLinkHref(
+      'file:///root/workspace/demo/lib/main.dart#L1-L2',
+    );
+    expect(parsedFile.path, '/root/workspace/demo/lib/main.dart');
+    expect(parsedFile.startLine, 1);
+    expect(parsedFile.endLine, 2);
+
+    final fakeWs = RetryFakeWebSocket();
+    final ctrl = AppController(
+      store: MemoryLocalStore(),
+      notifier: NoopLocalNotifier(),
+      connector: (_, {required headers}) async => fakeWs,
+    );
+    ctrl.seedForTest(
+      config: const ServerConfig(
+        name: '主控服务器',
+        scheme: 'ws',
+        host: '100.64.0.1:8795',
+        defaultCwd: '/root/workspace/demo',
+      ),
+      sessions: [
+        SessionSummary(
+          sessionId: 's1',
+          title: '链接与附件测试',
+          cwd: '/root/workspace/demo',
+          updatedAt: DateTime(2026, 11, 30, 0, 10),
+        ),
+      ],
+      activeSessionId: 's1',
+      messagesBySession: {
+        's1': [
+          ChatMessage(
+            id: 'u-doc',
+            role: ChatRole.user,
+            text: '看下我发的文件',
+            files: const [
+              ChatFileAttachment(
+                name: 'report.txt',
+                mimeType: 'text/plain',
+                sizeBytes: 18,
+                textContent: 'LINE_ONE\nLINE_TWO',
+              ),
+            ],
+            createdAt: DateTime(2026, 11, 30, 0, 10),
+          ),
+          ChatMessage(
+            id: 'a-rich-links',
+            role: ChatRole.assistant,
+            text:
+                '[点击下载](https://example.com/app.ipa)\n\n'
+                '[main.dart](file:///root/workspace/demo/lib/main.dart#L1-L2)\n\n'
+                '![内嵌示例图](data:image/png;base64,$tinyPngBase64)',
+            createdAt: DateTime(2026, 11, 30, 0, 11),
+          ),
+        ],
+      },
+    );
+    await ctrl.connectAndSync();
+    await tester.pumpWidget(AgyMobileApp(controller: ctrl));
+    await tester.pumpAndSettle();
+
+    // 2) 点击用户文件附件胶囊弹出原文预览抽屉
+    await tester.tap(find.textContaining('report.txt'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('LINE_ONE'), findsOneWidget);
+    await tester.tap(find.byTooltip('关闭'));
+    await tester.pumpAndSettle();
+
+    // 3) 点击助手回复内嵌 data:image 图片弹出全屏预览
+    await tester.tap(find.byType(Image).first);
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('关闭预览'), findsOneWidget);
+    await tester.tap(find.byTooltip('关闭预览'));
+    await tester.pumpAndSettle();
+
+    // 4) 点击外链触发原生 openUrl 通道（不被 SelectableText 吞事件）
+    await tester.tap(find.text('点击下载', findRichText: true));
+    await tester.pumpAndSettle();
+    expect(openedUrls, ['https://example.com/app.ipa']);
+
+    // 5) 点击 file://#L1-L2 文档链接直接打开只读预览抽屉并展示行号标签 L1-L2
+    await tester.tap(find.text('main.dart', findRichText: true));
+    await tester.pumpAndSettle();
+    expect(find.text('L1-L2'), findsOneWidget);
+    expect(find.textContaining('void main() => runApp();'), findsOneWidget);
+    await tester.tap(find.byTooltip('关闭'));
+    await tester.pumpAndSettle();
 
     expect(tester.takeException(), isNull);
     ctrl.dispose();

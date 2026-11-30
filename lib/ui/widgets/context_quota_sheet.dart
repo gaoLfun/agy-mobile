@@ -45,6 +45,24 @@ class ContextQuotaSheet extends StatefulWidget {
 }
 
 class _ContextQuotaSheetState extends State<ContextQuotaSheet> {
+  @override
+  void initState() {
+    super.initState();
+    // 打开面板时若尚未加载本会话离线账本，静默读取本地统计（0 外部接口，不自动轮询官方配额）
+    final ctrl = widget.controller;
+    final stats = ctrl.usageStats;
+    final needsSessionStats = stats == null ||
+        stats.range != 'session' ||
+        stats.sessionId != ctrl.activeSessionId;
+    if (ctrl.isConnected && !ctrl.isLoadingUsageStats && needsSessionStats) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) {
+          unawaited(ctrl.loadUsageStats(range: 'session'));
+        }
+      });
+    }
+  }
+
   String _formatTokens(int value) {
     if (value >= 1000000) {
       return '${(value / 1000000).toStringAsFixed(2)}M';

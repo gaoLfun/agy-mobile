@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../core/acp_models.dart';
 import '../../core/app_controller.dart';
+import 'media_preview_sheets.dart';
 import 'message_bubble.dart';
 
 /// 聊天逆序消息列表（≤12 条短对话靠顶自然排列，长对话懒加载 0ms 贴底最新消息）。
@@ -93,6 +94,14 @@ class ChatMessageListView extends StatelessWidget {
                     onQuoteReply != null && msg.role == ChatRole.assistant
                         ? () => onQuoteReply!(msg)
                         : null,
+                onOpenFileLink: (path, startLine, endLine) =>
+                    showRemoteFileLinkPreviewSheet(
+                  context: context,
+                  controller: ctrl,
+                  filePath: path,
+                  startLine: startLine,
+                  endLine: endLine,
+                ),
                 onRetry: retryPrevMsg == null
                     ? null
                     : () {

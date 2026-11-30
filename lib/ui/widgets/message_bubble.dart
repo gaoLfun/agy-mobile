@@ -7,61 +7,11 @@ import '../../core/acp_parsers.dart';
 import 'chat_status_views.dart';
 import 'code_block_builder.dart';
 import 'diff_viewer_sheet.dart';
+import 'media_preview_sheets.dart';
 import 'tool_call_tile.dart';
 import 'turn_metrics_bar.dart';
 
-/// 全屏双指缩放查看图片弹窗。
-void showFullscreenImagePreview(
-  BuildContext context,
-  Uint8List bytes, {
-  String? title,
-}) {
-  showDialog<void>(
-    context: context,
-    barrierColor: Colors.black.withValues(alpha: 0.9),
-    builder: (ctx) => Dialog.fullscreen(
-      backgroundColor: Colors.black,
-      child: SafeArea(
-        child: Stack(
-          children: [
-            Center(
-              child: InteractiveViewer(
-                minScale: 0.8,
-                maxScale: 5.0,
-                child: Image.memory(bytes, fit: BoxFit.contain),
-              ),
-            ),
-            Positioned(
-              top: 8,
-              left: 16,
-              right: 56,
-              child: (title != null && title.trim().isNotEmpty)
-                  ? Text(
-                      title.trim(),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        color: Colors.white70,
-                        fontSize: 13,
-                      ),
-                    )
-                  : const SizedBox.shrink(),
-            ),
-            Positioned(
-              top: 4,
-              right: 8,
-              child: IconButton(
-                tooltip: '关闭预览',
-                icon: const Icon(Icons.close_rounded, color: Colors.white),
-                onPressed: () => Navigator.of(ctx).pop(),
-              ),
-            ),
-          ],
-        ),
-      ),
-    ),
-  );
-}
+export 'media_preview_sheets.dart' show showFullscreenImagePreview;
 
 /// 长按用户气泡弹出原生快捷操作弹窗：「编辑并重发」（完整带回图文与文件附件）与「复制原文」。
 void showUserMessageActionsSheet({
@@ -150,6 +100,10 @@ class MessageBubble extends StatelessWidget {
   /// 引用当前助手回复进行追问的可选回调。
   final VoidCallback? onQuoteReply;
 
+  /// 点击 `file://` 本地文档链接时的只读预览回调。
+  final Future<void> Function(String path, int? startLine, int? endLine)?
+      onOpenFileLink;
+
   const MessageBubble({
     super.key,
     required this.message,
@@ -163,6 +117,7 @@ class MessageBubble extends StatelessWidget {
     this.onRetry,
     this.onLongPressUser,
     this.onQuoteReply,
+    this.onOpenFileLink,
   });
 
   @override
@@ -239,6 +194,7 @@ class MessageBubble extends StatelessWidget {
       onToggleBookmark: onToggleBookmark,
       onRetry: onRetry,
       onQuoteReply: onQuoteReply,
+      onOpenFileLink: onOpenFileLink,
     );
   }
 }
@@ -343,36 +299,40 @@ class _UserBubble extends StatelessWidget {
                     spacing: 6,
                     runSpacing: 6,
                     children: message.files.map((f) {
-                      return Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 8,
-                          vertical: 5,
-                        ),
-                        decoration: BoxDecoration(
-                          color: Colors.white.withValues(alpha: 0.16),
-                          borderRadius: BorderRadius.circular(8),
-                        ),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Icon(
-                              Icons.insert_drive_file_outlined,
-                              size: 14,
-                              color: theme.colorScheme.onPrimary,
-                            ),
-                            const SizedBox(width: 4),
-                            ConstrainedBox(
-                              constraints: const BoxConstraints(maxWidth: 190),
-                              child: Text(
-                                '${f.name} · ${f.sizeLabel}',
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: theme.textTheme.labelSmall?.copyWith(
-                                  color: theme.colorScheme.onPrimary,
+                      return GestureDetector(
+                        onTap: () => showFileAttachmentPreviewSheet(context, f),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 5,
+                          ),
+                          decoration: BoxDecoration(
+                            color: Colors.white.withValues(alpha: 0.16),
+                            borderRadius: BorderRadius.circular(8),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(
+                                Icons.insert_drive_file_outlined,
+                                size: 14,
+                                color: theme.colorScheme.onPrimary,
+                              ),
+                              const SizedBox(width: 4),
+                              ConstrainedBox(
+                                constraints:
+                                    const BoxConstraints(maxWidth: 190),
+                                child: Text(
+                                  '${f.name} · ${f.sizeLabel}',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: theme.textTheme.labelSmall?.copyWith(
+                                    color: theme.colorScheme.onPrimary,
+                                  ),
                                 ),
                               ),
-                            ),
-                          ],
+                            ],
+                          ),
                         ),
                       );
                     }).toList(),
@@ -407,6 +367,8 @@ class _AssistantBubble extends StatelessWidget {
   final VoidCallback? onToggleBookmark;
   final VoidCallback? onRetry;
   final VoidCallback? onQuoteReply;
+  final Future<void> Function(String path, int? startLine, int? endLine)?
+      onOpenFileLink;
 
   const _AssistantBubble({
     required this.message,
@@ -419,6 +381,7 @@ class _AssistantBubble extends StatelessWidget {
     this.onToggleBookmark,
     this.onRetry,
     this.onQuoteReply,
+    this.onOpenFileLink,
   });
 
   String _streamingStatusText() {
@@ -495,14 +458,22 @@ class _AssistantBubble extends StatelessWidget {
       } else if (block.kind == MessageBlockKind.text) {
         if (block.text.trim().isNotEmpty) {
           children.add(
-            MarkdownBody(
-              data: block.text,
-              selectable: true,
-              onTapLink: (_, href, _) => handleMarkdownLinkTap(context, href),
-              builders: {
-                'pre': CodeBlockElementBuilder(hapticEnabled: hapticEnabled),
-              },
-              styleSheet: buildChatMarkdownStyleSheet(theme),
+            SelectionArea(
+              child: MarkdownBody(
+                data: block.text,
+                selectable: false,
+                onTapLink: (_, href, _) => handleMarkdownLinkTap(
+                  context,
+                  href,
+                  onOpenFileLink: onOpenFileLink,
+                ),
+                imageBuilder: (uri, title, alt) =>
+                    buildMarkdownImageWidget(context, uri, title, alt),
+                builders: {
+                  'pre': CodeBlockElementBuilder(hapticEnabled: hapticEnabled),
+                },
+                styleSheet: buildChatMarkdownStyleSheet(theme),
+              ),
             ),
           );
           children.add(const SizedBox(height: 6));
@@ -559,14 +530,22 @@ class _AssistantBubble extends StatelessWidget {
     }
     if (message.text.trim().isNotEmpty) {
       children.add(
-        MarkdownBody(
-          data: message.text,
-          selectable: true,
-          onTapLink: (_, href, _) => handleMarkdownLinkTap(context, href),
-          builders: {
-            'pre': CodeBlockElementBuilder(hapticEnabled: hapticEnabled),
-          },
-          styleSheet: buildChatMarkdownStyleSheet(theme),
+        SelectionArea(
+          child: MarkdownBody(
+            data: message.text,
+            selectable: false,
+            onTapLink: (_, href, _) => handleMarkdownLinkTap(
+              context,
+              href,
+              onOpenFileLink: onOpenFileLink,
+            ),
+            imageBuilder: (uri, title, alt) =>
+                buildMarkdownImageWidget(context, uri, title, alt),
+            builders: {
+              'pre': CodeBlockElementBuilder(hapticEnabled: hapticEnabled),
+            },
+            styleSheet: buildChatMarkdownStyleSheet(theme),
+          ),
         ),
       );
     }
@@ -610,15 +589,8 @@ class _AssistantBubble extends StatelessWidget {
 
     return Padding(
       padding: const EdgeInsets.fromLTRB(12, 6, 12, 6),
-      child: GestureDetector(
-        onLongPress: (onQuoteReply != null && hasText && !message.isStreaming)
-            ? () {
-                if (hapticEnabled) HapticFeedback.mediumImpact();
-                onQuoteReply!();
-              }
-            : null,
-        child: Container(
-          width: double.infinity,
+      child: Container(
+        width: double.infinity,
           padding: const EdgeInsets.fromLTRB(14, 14, 14, 10),
           decoration: BoxDecoration(
             color: cardBg,
@@ -779,7 +751,6 @@ class _AssistantBubble extends StatelessWidget {
             ],
           ),
         ),
-      ),
-    );
+      );
   }
 }

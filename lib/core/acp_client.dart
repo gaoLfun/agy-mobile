@@ -150,7 +150,7 @@ class AcpClient {
           'form': <String, dynamic>{},
         },
       },
-      'clientInfo': {'name': 'agy-mobile', 'version': '0.10.0'},
+      'clientInfo': {'name': 'agy-mobile', 'version': '0.10.1'},
     });
     return parseInitializeResult(res);
   }
