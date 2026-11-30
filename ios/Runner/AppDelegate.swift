@@ -19,6 +19,7 @@ import UserNotifications
   private var nativeChannel: FlutterMethodChannel?
   private var pendingFilePickResult: FlutterResult?
   private var pendingDeepLinkUrl: String?
+  private var hasConsumedInitialDeepLink = false
   private let maxUploadBytes = 10 * 1024 * 1024
   private let maxUploadFiles = 5
 
@@ -39,7 +40,16 @@ import UserNotifications
   private func beginBackgroundGraceTask(_ application: UIApplication) {
     endBackgroundTaskIfNeeded(application)
     backgroundTaskID = application.beginBackgroundTask(withName: "AgyBackgroundGrace") { [weak self] in
-      self?.endBackgroundTaskIfNeeded(application)
+      let notifyAndEnd: () -> Void = { [weak self] in
+        guard let self = self else { return }
+        self.nativeChannel?.invokeMethod("onBackgroundGraceExpiring", arguments: nil)
+        self.endBackgroundTaskIfNeeded(application)
+      }
+      if Thread.isMainThread {
+        notifyAndEnd()
+      } else {
+        DispatchQueue.main.async(execute: notifyAndEnd)
+      }
     }
   }
 
@@ -116,8 +126,13 @@ import UserNotifications
     let raw = url.absoluteString
     DispatchQueue.main.async { [weak self] in
       guard let self = self else { return }
-      self.pendingDeepLinkUrl = raw
-      self.nativeChannel?.invokeMethod("onDeepLink", arguments: raw)
+      if self.hasConsumedInitialDeepLink, let channel = self.nativeChannel {
+        // 仅当 Dart 侧已完成冷启动消费后才走热投递，并清空暂存防重复弹窗
+        self.pendingDeepLinkUrl = nil
+        channel.invokeMethod("onDeepLink", arguments: raw)
+      } else {
+        self.pendingDeepLinkUrl = raw
+      }
     }
   }
 
@@ -167,6 +182,7 @@ import UserNotifications
           }
         case "getInitialDeepLink":
           DispatchQueue.main.async {
+            self?.hasConsumedInitialDeepLink = true
             let link = self?.pendingDeepLinkUrl
             self?.pendingDeepLinkUrl = nil
             result(link)

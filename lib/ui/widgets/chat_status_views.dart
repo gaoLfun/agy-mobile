@@ -1,3 +1,6 @@
+/// 聊天页面顶部连接状态条、空引导页、顶栏与会话详情弹窗组件。
+library;
+
 import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:material_ui/material_ui.dart';
@@ -141,10 +144,11 @@ Future<ImageSource?> showImageSourcePickerSheet(BuildContext context) {
   );
 }
 
-/// 顶部连接状态条：重连中显示进度，断连失败时通过 `parseFriendlyConnectionError` 展示人性化原因与排查指引。
+/// 顶部连接状态条：重连中显示进度，被顶号/鉴权暂停或断连失败时展示人性化原因与排查指引。
 class ConnectionStrip extends StatefulWidget {
   final ConnectionPhase phase;
   final String? error;
+  final String? pausedReason;
   final VoidCallback onRetry;
   final VoidCallback? onOpenSettings;
 
@@ -152,6 +156,7 @@ class ConnectionStrip extends StatefulWidget {
     super.key,
     required this.phase,
     required this.error,
+    this.pausedReason,
     required this.onRetry,
     this.onOpenSettings,
   });
@@ -166,33 +171,46 @@ class _ConnectionStripState extends State<ConnectionStrip> {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final isErr = widget.phase == ConnectionPhase.error;
+    if (widget.pausedReason == 'superseded') {
+      return Container(
+        width: double.infinity,
+        padding: const EdgeInsets.fromLTRB(14, 8, 10, 8),
+        color: theme.colorScheme.tertiaryContainer,
+        child: Row(
+          children: [
+            Icon(Icons.devices_other_rounded, size: 16, color: theme.colorScheme.onTertiaryContainer),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                '已在另一台设备接管连接',
+                style: theme.textTheme.labelSmall?.copyWith(color: theme.colorScheme.onTertiaryContainer, fontWeight: FontWeight.w600),
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+            const SizedBox(width: 6),
+            FilledButton.tonal(
+              style: FilledButton.styleFrom(minimumSize: const Size(64, 28), padding: const EdgeInsets.symmetric(horizontal: 10), tapTargetSize: MaterialTapTargetSize.shrinkWrap),
+              onPressed: widget.onRetry,
+              child: const Text('重新接管'),
+            ),
+          ],
+        ),
+      );
+    }
+    final isAuthPaused = widget.pausedReason == 'auth';
+    final isErr = widget.phase == ConnectionPhase.error || isAuthPaused;
     if (!isErr) {
-      final text = widget.phase == ConnectionPhase.reconnecting
-          ? '正在静默重连…'
-          : '正在连接主机…';
+      final text = widget.phase == ConnectionPhase.reconnecting ? '正在静默重连…' : '正在连接主机…';
       return Container(
         width: double.infinity,
         padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
         color: theme.colorScheme.secondaryContainer,
         child: Row(
           children: [
-            const SizedBox(
-              width: 12,
-              height: 12,
-              child: CircularProgressIndicator(strokeWidth: 2),
-            ),
+            const SizedBox(width: 12, height: 12, child: CircularProgressIndicator(strokeWidth: 2)),
             const SizedBox(width: 8),
-            Expanded(
-              child: Text(
-                text,
-                style: theme.textTheme.labelSmall?.copyWith(
-                  color: theme.colorScheme.onSecondaryContainer,
-                ),
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-              ),
-            ),
+            Expanded(child: Text(text, style: theme.textTheme.labelSmall?.copyWith(color: theme.colorScheme.onSecondaryContainer), maxLines: 1, overflow: TextOverflow.ellipsis)),
           ],
         ),
       );
@@ -200,6 +218,9 @@ class _ConnectionStripState extends State<ConnectionStrip> {
 
     final raw = (widget.error ?? '').trim();
     final friendly = parseFriendlyConnectionError(raw);
+    final titleText = isAuthPaused ? '认证失败（401/403），已停止自动重连，请检查令牌' : friendly.title;
+    final btnStyle = TextButton.styleFrom(minimumSize: const Size(44, 28), padding: const EdgeInsets.symmetric(horizontal: 8), tapTargetSize: MaterialTapTargetSize.shrinkWrap, foregroundColor: theme.colorScheme.onErrorContainer);
+    final tonalStyle = FilledButton.styleFrom(minimumSize: const Size(52, 28), padding: const EdgeInsets.symmetric(horizontal: 10), tapTargetSize: MaterialTapTargetSize.shrinkWrap);
     return Container(
       width: double.infinity,
       padding: const EdgeInsets.fromLTRB(14, 8, 10, 8),
@@ -210,74 +231,27 @@ class _ConnectionStripState extends State<ConnectionStrip> {
         children: [
           Row(
             children: [
-              Icon(
-                Icons.wifi_off_rounded,
-                size: 16,
-                color: theme.colorScheme.onErrorContainer,
-              ),
+              Icon(Icons.wifi_off_rounded, size: 16, color: theme.colorScheme.onErrorContainer),
               const SizedBox(width: 8),
-              Expanded(
-                child: Text(
-                  friendly.title,
-                  style: theme.textTheme.labelMedium?.copyWith(
-                    color: theme.colorScheme.onErrorContainer,
-                    fontWeight: FontWeight.w700,
-                  ),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                ),
-              ),
-              TextButton(
-                style: TextButton.styleFrom(
-                  minimumSize: const Size(44, 28),
-                  padding: const EdgeInsets.symmetric(horizontal: 8),
-                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                  foregroundColor: theme.colorScheme.onErrorContainer,
-                ),
-                onPressed: () => setState(() => _showDetail = !_showDetail),
-                child: Text(_showDetail ? '收起' : '排查'),
-              ),
+              Expanded(child: Text(titleText, style: theme.textTheme.labelMedium?.copyWith(color: theme.colorScheme.onErrorContainer, fontWeight: FontWeight.w700), maxLines: 2, overflow: TextOverflow.ellipsis)),
+              TextButton(style: btnStyle, onPressed: () => setState(() => _showDetail = !_showDetail), child: Text(_showDetail ? '收起' : '排查')),
               if (widget.onOpenSettings != null)
-                TextButton(
-                  style: TextButton.styleFrom(
-                    minimumSize: const Size(44, 28),
-                    padding: const EdgeInsets.symmetric(horizontal: 8),
-                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                    foregroundColor: theme.colorScheme.onErrorContainer,
-                  ),
-                  onPressed: widget.onOpenSettings,
-                  child: const Text('设置'),
-                ),
-              FilledButton.tonal(
-                style: FilledButton.styleFrom(
-                  minimumSize: const Size(52, 28),
-                  padding: const EdgeInsets.symmetric(horizontal: 10),
-                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                ),
-                onPressed: widget.onRetry,
-                child: const Text('重试'),
-              ),
+                isAuthPaused
+                    ? FilledButton.tonal(style: tonalStyle, onPressed: widget.onOpenSettings, child: const Text('去设置'))
+                    : TextButton(style: btnStyle, onPressed: widget.onOpenSettings, child: const Text('设置')),
+              if (isAuthPaused)
+                TextButton(style: btnStyle, onPressed: widget.onRetry, child: const Text('重试'))
+              else
+                FilledButton.tonal(style: tonalStyle, onPressed: widget.onRetry, child: const Text('重试')),
             ],
           ),
           const SizedBox(height: 3),
-          Text(
-            friendly.suggestion,
-            style: theme.textTheme.labelSmall?.copyWith(
-              color: theme.colorScheme.onErrorContainer.withValues(alpha: 0.9),
-            ),
-            maxLines: 2,
-            overflow: TextOverflow.ellipsis,
-          ),
+          Text(friendly.suggestion, style: theme.textTheme.labelSmall?.copyWith(color: theme.colorScheme.onErrorContainer.withValues(alpha: 0.9)), maxLines: 2, overflow: TextOverflow.ellipsis),
           if (_showDetail) ...[
             const SizedBox(height: 4),
             Text(
-              raw.isNotEmpty && raw != friendly.detail
-                  ? '${friendly.detail}\n原始报错：$raw'
-                  : friendly.detail,
-              style: theme.textTheme.labelSmall?.copyWith(
-                color: theme.colorScheme.onErrorContainer.withValues(alpha: 0.8),
-                fontSize: 11,
-              ),
+              raw.isNotEmpty && raw != friendly.detail ? '${friendly.detail}\n原始报错：$raw' : friendly.detail,
+              style: theme.textTheme.labelSmall?.copyWith(color: theme.colorScheme.onErrorContainer.withValues(alpha: 0.8), fontSize: 11),
               maxLines: 4,
               overflow: TextOverflow.ellipsis,
             ),
@@ -655,6 +629,7 @@ class ChatAppBar extends StatelessWidget implements PreferredSizeWidget {
   final bool hasActiveSession;
   final bool hasMessages;
   final bool isPinned;
+  final bool hideDrawerButton;
   final VoidCallback onOpenDrawer;
   final VoidCallback? onTapTitle;
   final VoidCallback? onOpenWorkspace;
@@ -672,6 +647,7 @@ class ChatAppBar extends StatelessWidget implements PreferredSizeWidget {
     required this.hasActiveSession,
     required this.hasMessages,
     required this.isPinned,
+    this.hideDrawerButton = false,
     required this.onOpenDrawer,
     this.onTapTitle,
     this.onOpenWorkspace,
@@ -688,12 +664,15 @@ class ChatAppBar extends StatelessWidget implements PreferredSizeWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     return AppBar(
-      leading: IconButton(
-        tooltip: '会话列表',
-        icon: const Icon(Icons.menu_rounded),
-        onPressed: onOpenDrawer,
-      ),
-      titleSpacing: 0,
+      automaticallyImplyLeading: false,
+      leading: hideDrawerButton
+          ? null
+          : IconButton(
+              tooltip: '会话列表',
+              icon: const Icon(Icons.menu_rounded),
+              onPressed: onOpenDrawer,
+            ),
+      titleSpacing: hideDrawerButton ? 14 : 0,
       title: InkWell(
         borderRadius: BorderRadius.circular(10),
         onTap: activeSession != null ? onTapTitle : null,

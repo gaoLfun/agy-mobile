@@ -12,6 +12,7 @@ import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { getTranscriptMtimeMs } from './local_stats.mjs';
 
 const SOCK_PATH = process.env.AGY_RUNTIME_SOCK || '/run/agy-acp-bridge/acp.sock';
@@ -27,10 +28,22 @@ const PENDING_REQ_TTL_MS = 15 * 60 * 1000;
 const PROMPT_REQ_TTL_MS = 2 * 60 * 60 * 1000;
 const DEFERRED_SETTLE_DELAY_MS = 500;
 const DEFERRED_QUIET_LIMIT_MS = 120 * 1000;
+
+function readBridgeVersion() {
+  try {
+    const pkgPath = path.join(path.dirname(fileURLToPath(import.meta.url)), 'package.json');
+    const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
+    return typeof pkg?.version === 'string' && pkg.version.trim() ? pkg.version.trim() : '0.12.0';
+  } catch (err) {
+    console.warn(`[agy-runtime] 读取 package.json 版本号失败，回落默认值: ${err.message}`);
+    return '0.12.0';
+  }
+}
+
 const DEFAULT_INIT_PARAMS = {
   protocolVersion: 1,
-  clientCapabilities: { elicitation: { form: {} } },
-  clientInfo: { name: 'agy-mobile', version: '0.9.0' },
+  clientCapabilities: { elicitation: { form: {}, url: {} } },
+  clientInfo: { name: 'agy-mobile', version: readBridgeVersion() },
 };
 
 // 严格剔除任何潜在敏感环境变量（runtime unit 本身也不加载 .secrets）
@@ -597,6 +610,7 @@ async function handleBridgeFrame(frame) {
     try {
       msg = JSON.parse(frame.line);
     } catch {
+      // 忽略非合法 JSON 的上行 ACP 帧
       return;
     }
     const method = typeof msg?.method === 'string' ? msg.method : '';
@@ -643,7 +657,8 @@ async function handleBridgeFrame(frame) {
         method === 'session/load' ||
         method === 'session/resume' ||
         method === 'session/prompt' ||
-        method === 'session/new')
+        method === 'session/new' ||
+        method === 'session/close')
     ) {
       recordPendingReq(msg.id, method, typeof params?.sessionId === 'string' ? params.sessionId : '');
     }
@@ -690,6 +705,7 @@ const server = net.createServer((socket) => {
       try {
         frame = JSON.parse(line);
       } catch {
+        // 忽略损坏的 IPC 控制帧
         continue;
       }
       dispatchChain = dispatchChain

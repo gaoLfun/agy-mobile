@@ -23,6 +23,7 @@ mixin _SessionSyncMixin on _AppControllerState {
       return;
     }
     _reconnectTimer?.cancel();
+    autoReconnectPausedReason = null;
     phase =
         _reconnectAttempts > 0
             ? ConnectionPhase.reconnecting
@@ -31,6 +32,7 @@ mixin _SessionSyncMixin on _AppControllerState {
     _notifySafe();
 
     try {
+      await _ensureOutboxLoaded();
       _receivedBridgeStatusSnapshot = false;
       _reconnectNeedsReconcile = false;
       await client.connect(uri: uri, token: token, clientId: clientId);
@@ -92,51 +94,23 @@ mixin _SessionSyncMixin on _AppControllerState {
         }
       }
       _reconnectNeedsReconcile = false;
+      await _consumePendingDeepLinkSession();
+      if (!_disposed && isConnected) {
+        unawaited(flushActiveOutbox());
+      }
     } catch (e) {
       if (_disposed) return;
       phase = ConnectionPhase.error;
       errorMessage = '$e';
+      if (isAuthFailureMessage(errorMessage!)) {
+        autoReconnectPausedReason = 'auth';
+        _addLog('ERROR', '鉴权失败，已暂停自动重连: $e');
+        _notifySafe();
+        return;
+      }
       _addLog('ERROR', '连接失败: $e');
       _notifySafe();
       _scheduleReconnect();
-    }
-  }
-
-  /// App 生命周期切换处理：回前台时绝不清空本地缓存，先轻量探活，失败则静默重连 + session/resume。
-  Future<void> handleLifecycleChanged(bool resumed) async {
-    if (!resumed) {
-      _inBackground = true;
-      _reconnectTimer?.cancel();
-      return;
-    }
-    _inBackground = false;
-    final now = DateTime.now();
-    if (_lastResumeAt != null &&
-        now.difference(_lastResumeAt!) < const Duration(seconds: 1)) {
-      return;
-    }
-    _lastResumeAt = now;
-    if (!config.isConfigured) return;
-
-    _addLog('INFO', '应用回到前台，保持本地画面并静默检查连接');
-    if (!client.isConnected || phase != ConnectionPhase.connected) {
-      await connectAndSync();
-      return;
-    }
-    try {
-      final list = await client.listSessions(
-        timeout: const Duration(milliseconds: 2500),
-      );
-      await _applySessionList(list);
-      final sid = activeSessionId;
-      if (sid != null &&
-          !_materializedSessions.contains(sid) &&
-          !_reloadInFlight.containsKey(sid)) {
-        await _reattachSessionSilently(sid);
-      }
-    } catch (e) {
-      _addLog('WARN', '回前台探活失败，立即静默重连: $e');
-      await connectAndSync();
     }
   }
 
@@ -664,31 +638,6 @@ mixin _SessionSyncMixin on _AppControllerState {
       }
     }
     _flushStreamNotify();
-  }
-
-  void _handleDisconnected(String reason) {
-    phase = ConnectionPhase.disconnected;
-    _materializedSessions.clear();
-    _notifySafe();
-    if (!_inBackground && config.isConfigured) {
-      _scheduleReconnect();
-    }
-  }
-
-  void _scheduleReconnect() {
-    if (_disposed || _inBackground || !config.isConfigured) return;
-    _reconnectTimer?.cancel();
-    _reconnectAttempts++;
-    final delaySec = (_reconnectAttempts <= 1)
-        ? 2
-        : (_reconnectAttempts == 2 ? 4 : 8);
-    phase = ConnectionPhase.reconnecting;
-    _notifySafe();
-    _reconnectTimer = Timer(Duration(seconds: delaySec), () {
-      if (!_disposed && !_inBackground) {
-        unawaited(connectAndSync());
-      }
-    });
   }
 
   @override

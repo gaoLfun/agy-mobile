@@ -1,5 +1,9 @@
+/// 工作区审查底部弹窗（0 Token）：Tab 1 查看 Git 分支、ahead/behind、最近提交、Worktrees、一键引用改动与 Diff；Tab 2 浏览目录树并勾选行号引用。
+library;
+
 import 'dart:async';
 
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/acp_models.dart';
@@ -53,6 +57,8 @@ class _WorkspaceInspectorBodyState extends State<_WorkspaceInspectorBody> {
   String _query = '';
   final Set<String> _expandedDirs = {};
   bool _treeExpandInitialized = false;
+  bool _commitsExpanded = false;
+  bool _worktreesExpanded = false;
 
   @override
   void initState() {
@@ -256,6 +262,24 @@ class _WorkspaceInspectorBodyState extends State<_WorkspaceInspectorBody> {
     );
   }
 
+  void _openDiffViewer(List<FileDiffItem> diffs, String title) {
+    showDiffViewerSheet(
+      context: context,
+      diffs: diffs,
+      title: title,
+      onMentionFile: (mention) {
+        // DiffViewerSheet 返回 @path:Lstart-Lend，剥离首部 @ 以免上层 _applyAtFile 重复拼接 @@。
+        final normalized =
+            mention.startsWith('@') ? mention.substring(1) : mention;
+        final nav = Navigator.of(context);
+        if (mounted && nav.canPop()) {
+          nav.pop();
+        }
+        widget.onMentionFile(normalized);
+      },
+    );
+  }
+
   Widget _buildGitTab(ThemeData theme) {
     if (_loadingGit && _gitStatus == null) return const Center(child: CircularProgressIndicator());
     final gs = _gitStatus;
@@ -269,6 +293,14 @@ class _WorkspaceInspectorBodyState extends State<_WorkspaceInspectorBody> {
         padding: const EdgeInsets.all(14),
         children: [
           _buildGitSummaryCard(theme, gs),
+          if (gs.recentCommits.isNotEmpty) ...[
+            const SizedBox(height: 10),
+            _buildRecentCommitsCard(theme, gs.recentCommits),
+          ],
+          if (gs.worktrees.length > 1) ...[
+            const SizedBox(height: 10),
+            _buildWorktreesCard(theme, gs.worktrees),
+          ],
           const SizedBox(height: 10),
           if (gs.files.isEmpty)
             Padding(
@@ -294,55 +326,149 @@ class _WorkspaceInspectorBodyState extends State<_WorkspaceInspectorBody> {
     );
   }
 
-  Widget _buildGitSummaryCard(ThemeData theme, WorkspaceGitStatus gs) {
-    return Card(
-      margin: EdgeInsets.zero,
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                Icon(Icons.call_split_rounded, size: 16, color: theme.colorScheme.primary),
-                const SizedBox(width: 6),
-                Expanded(
-                  child: Text(
-                    '分支：${gs.branch} · 变更 ${gs.dirtyCount} 个文件',
-                    style: theme.textTheme.labelMedium?.copyWith(fontWeight: FontWeight.w600),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                ),
-              ],
-            ),
-            if (gs.files.isNotEmpty || gs.diffs.isNotEmpty) ...[
-              const SizedBox(height: 8),
-              Wrap(
-                spacing: 8,
-                runSpacing: 6,
+  Widget _buildAheadBehindChip(ThemeData theme, String label, Color color) => Container(
+        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+        decoration: BoxDecoration(color: color.withValues(alpha: 0.14), borderRadius: BorderRadius.circular(6)),
+        child: Text(label, style: theme.textTheme.labelSmall?.copyWith(color: color, fontFamily: AgyTheme.monoFont, fontWeight: FontWeight.w700)),
+      );
+
+  Widget _buildGitSummaryCard(ThemeData theme, WorkspaceGitStatus gs) => Card(
+        margin: EdgeInsets.zero,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
                 children: [
-                  if (gs.files.isNotEmpty)
-                    OutlinedButton.icon(
-                      onPressed: () => _mentionAllDirtyFiles(gs),
-                      style: OutlinedButton.styleFrom(visualDensity: VisualDensity.compact, padding: const EdgeInsets.symmetric(horizontal: 10)),
-                      icon: const Icon(Icons.alternate_email_rounded, size: 15),
-                      label: const Text('引用改动'),
-                    ),
-                  if (gs.diffs.isNotEmpty)
-                    FilledButton.tonal(
-                      onPressed: () => showDiffViewerSheet(context: context, diffs: gs.diffs, title: '工作区全量 Diff'),
-                      style: FilledButton.styleFrom(visualDensity: VisualDensity.compact, padding: const EdgeInsets.symmetric(horizontal: 10)),
-                      child: const Text('全量 Diff'),
-                    ),
+                  Icon(Icons.call_split_rounded, size: 16, color: theme.colorScheme.primary),
+                  const SizedBox(width: 6),
+                  Expanded(child: Text('分支：${gs.branch} · 变更 ${gs.dirtyCount} 个文件', style: theme.textTheme.labelMedium?.copyWith(fontWeight: FontWeight.w600), maxLines: 1, overflow: TextOverflow.ellipsis)),
+                  if (gs.ahead > 0) ...[const SizedBox(width: 6), _buildAheadBehindChip(theme, '↑${gs.ahead}', const Color(0xFF16A34A))],
+                  if (gs.behind > 0) ...[const SizedBox(width: 4), _buildAheadBehindChip(theme, '↓${gs.behind}', const Color(0xFFD97706))],
                 ],
               ),
+              if (gs.files.isNotEmpty || gs.diffs.isNotEmpty) ...[
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 6,
+                  children: [
+                    if (gs.files.isNotEmpty)
+                      OutlinedButton.icon(onPressed: () => _mentionAllDirtyFiles(gs), style: OutlinedButton.styleFrom(visualDensity: VisualDensity.compact, padding: const EdgeInsets.symmetric(horizontal: 10)), icon: const Icon(Icons.alternate_email_rounded, size: 15), label: const Text('引用改动')),
+                    if (gs.diffs.isNotEmpty)
+                      FilledButton.tonal(onPressed: () => _openDiffViewer(gs.diffs, '工作区全量 Diff'), style: FilledButton.styleFrom(visualDensity: VisualDensity.compact, padding: const EdgeInsets.symmetric(horizontal: 10)), child: const Text('全量 Diff')),
+                  ],
+                ),
+              ],
             ],
+          ),
+        ),
+      );
+
+  void _copyWithToast(String text, String toastLabel) {
+    Clipboard.setData(ClipboardData(text: text));
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(toastLabel), duration: const Duration(seconds: 1)));
+  }
+
+  Widget _buildCollapsibleGitCard(ThemeData theme, {required IconData icon, required String title, required bool expanded, required VoidCallback onToggle, required List<Widget> children}) => Card(
+        margin: EdgeInsets.zero,
+        clipBehavior: Clip.hardEdge,
+        child: Column(
+          children: [
+            InkWell(
+              onTap: onToggle,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+                child: Row(
+                  children: [
+                    Icon(icon, size: 16, color: theme.colorScheme.primary),
+                    const SizedBox(width: 6),
+                    Expanded(child: Text(title, maxLines: 1, overflow: TextOverflow.ellipsis, style: theme.textTheme.labelMedium?.copyWith(fontWeight: FontWeight.w600))),
+                    Icon(expanded ? Icons.expand_less_rounded : Icons.expand_more_rounded, size: 18, color: theme.colorScheme.onSurfaceVariant),
+                  ],
+                ),
+              ),
+            ),
+            if (expanded)
+              for (final child in children) ...[const Divider(height: 1), child],
           ],
         ),
-      ),
-    );
-  }
+      );
+
+  Widget _buildRecentCommitsCard(ThemeData theme, List<GitCommitSummary> commits) => _buildCollapsibleGitCard(
+        theme,
+        icon: Icons.history_rounded,
+        title: '最近提交 (${commits.length})',
+        expanded: _commitsExpanded,
+        onToggle: () => setState(() => _commitsExpanded = !_commitsExpanded),
+        children: [
+          for (final c in commits)
+            InkWell(
+              onLongPress: c.hash.trim().isEmpty ? null : () => _copyWithToast(c.hash.trim(), '已复制提交哈希：${c.hash.trim().length > 7 ? c.hash.trim().substring(0, 7) : c.hash.trim()}'),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+                child: Row(
+                  children: [
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+                      decoration: BoxDecoration(color: theme.colorScheme.surfaceContainerHighest, borderRadius: BorderRadius.circular(5)),
+                      child: Text(c.hash.length > 7 ? c.hash.substring(0, 7) : c.hash, style: theme.textTheme.labelSmall?.copyWith(fontFamily: AgyTheme.monoFont, fontWeight: FontWeight.w600)),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(child: Text(c.subject, maxLines: 1, overflow: TextOverflow.ellipsis, style: theme.textTheme.bodySmall)),
+                    if (c.relativeTime.isNotEmpty) ...[const SizedBox(width: 6), Text(c.relativeTime, style: theme.textTheme.labelSmall?.copyWith(color: theme.colorScheme.onSurfaceVariant))],
+                  ],
+                ),
+              ),
+            ),
+        ],
+      );
+
+  Widget _buildWorktreesCard(ThemeData theme, List<GitWorktreeItem> worktrees) => _buildCollapsibleGitCard(
+        theme,
+        icon: Icons.workspaces_outlined,
+        title: 'Worktrees (${worktrees.length})',
+        expanded: _worktreesExpanded,
+        onToggle: () => setState(() => _worktreesExpanded = !_worktreesExpanded),
+        children: [
+          for (final w in worktrees)
+            InkWell(
+              onTap: w.path.trim().isEmpty ? null : () => _copyWithToast(w.path.trim(), '已复制路径：${w.path.trim()}'),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              Flexible(child: Text(w.branch.isNotEmpty ? w.branch : (w.head.isNotEmpty ? w.head : 'HEAD'), maxLines: 1, overflow: TextOverflow.ellipsis, style: theme.textTheme.labelSmall?.copyWith(fontWeight: FontWeight.w600))),
+                              if (w.isMain) ...[
+                                const SizedBox(width: 6),
+                                Container(
+                                  padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+                                  decoration: BoxDecoration(color: theme.colorScheme.primary.withValues(alpha: 0.12), borderRadius: BorderRadius.circular(4)),
+                                  child: Text('主', style: theme.textTheme.labelSmall?.copyWith(color: theme.colorScheme.primary, fontSize: 10, fontWeight: FontWeight.w600)),
+                                ),
+                              ],
+                            ],
+                          ),
+                          const SizedBox(height: 2),
+                          Text(w.path, maxLines: 1, overflow: TextOverflow.ellipsis, style: theme.textTheme.bodySmall?.copyWith(fontFamily: AgyTheme.monoFont, fontFamilyFallback: AgyTheme.fontFallback, color: theme.colorScheme.onSurfaceVariant)),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    Icon(Icons.content_copy_rounded, size: 14, color: theme.colorScheme.onSurfaceVariant),
+                  ],
+                ),
+              ),
+            ),
+        ],
+      );
 
   Widget _buildGitFileTile(ThemeData theme, WorkspaceGitStatus gs, GitChangedFile item) {
     final matchingDiff = gs.diffs.where((d) => d.path == item.path).toList();
@@ -377,7 +503,7 @@ class _WorkspaceInspectorBodyState extends State<_WorkspaceInspectorBody> {
       ),
       onTap: () {
         if (matchingDiff.isNotEmpty) {
-          showDiffViewerSheet(context: context, diffs: matchingDiff, title: item.path.split('/').last);
+          _openDiffViewer(matchingDiff, item.path.split('/').last);
         } else if (item.status != 'deleted') {
           unawaited(_openFilePreview(item.path));
         }

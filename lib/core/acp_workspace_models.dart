@@ -414,14 +414,59 @@ class GitChangedFile {
       );
 }
 
+/// 工作区 Git 最近提交摘要（只读展示）。
+class GitCommitSummary {
+  final String hash;
+  final String subject;
+  final String relativeTime;
+
+  const GitCommitSummary({
+    required this.hash,
+    required this.subject,
+    this.relativeTime = '',
+  });
+
+  factory GitCommitSummary.fromJson(Map<String, dynamic> j) => GitCommitSummary(
+        hash: (j['hash'] as String?) ?? '',
+        subject: (j['subject'] as String?) ?? '',
+        relativeTime: (j['relativeTime'] as String?) ?? '',
+      );
+}
+
+/// 工作区 Git Worktree 条目（只读展示）。
+class GitWorktreeItem {
+  final String path;
+  final String branch;
+  final String head;
+  final bool isMain;
+
+  const GitWorktreeItem({
+    required this.path,
+    this.branch = '',
+    this.head = '',
+    this.isMain = false,
+  });
+
+  factory GitWorktreeItem.fromJson(Map<String, dynamic> j) => GitWorktreeItem(
+        path: (j['path'] as String?) ?? '',
+        branch: (j['branch'] as String?) ?? '',
+        head: (j['head'] as String?) ?? '',
+        isMain: j['isMain'] == true,
+      );
+}
+
 class WorkspaceGitStatus {
   final String cwd;
   final bool isRepo;
   final String branch;
   final int dirtyCount;
   final int untrackedCount;
+  final int ahead;
+  final int behind;
   final List<GitChangedFile> files;
   final List<FileDiffItem> diffs;
+  final List<GitCommitSummary> recentCommits;
+  final List<GitWorktreeItem> worktrees;
 
   const WorkspaceGitStatus({
     required this.cwd,
@@ -429,26 +474,48 @@ class WorkspaceGitStatus {
     this.branch = '',
     this.dirtyCount = 0,
     this.untrackedCount = 0,
+    this.ahead = 0,
+    this.behind = 0,
     this.files = const [],
     this.diffs = const [],
+    this.recentCommits = const [],
+    this.worktrees = const [],
   });
 
   factory WorkspaceGitStatus.fromJson(Map<String, dynamic> j) {
     final rawFiles = (j['files'] as List<dynamic>?) ?? const [];
     final rawDiffs = (j['diffs'] as List<dynamic>?) ?? const [];
+    final rawCommits = (j['recentCommits'] as List<dynamic>?) ?? const [];
+    final rawWorktrees = (j['worktrees'] as List<dynamic>?) ?? const [];
+    final rawAhead = (j['ahead'] as num?)?.toInt() ?? 0;
+    final rawBehind = (j['behind'] as num?)?.toInt() ?? 0;
     return WorkspaceGitStatus(
       cwd: (j['cwd'] as String?) ?? '',
       isRepo: j['isRepo'] == true,
       branch: (j['branch'] as String?) ?? '',
       dirtyCount: (j['dirtyCount'] as num?)?.toInt() ?? 0,
       untrackedCount: (j['untrackedCount'] as num?)?.toInt() ?? 0,
+      ahead: rawAhead < 0 ? 0 : rawAhead,
+      behind: rawBehind < 0 ? 0 : rawBehind,
       files: List.unmodifiable([
         for (final item in rawFiles)
-          if (item is Map<String, dynamic>) GitChangedFile.fromJson(item),
+          if (item is Map)
+            GitChangedFile.fromJson(Map<String, dynamic>.from(item)),
       ]),
       diffs: List.unmodifiable([
         for (final item in rawDiffs)
-          if (item is Map<String, dynamic>) FileDiffItem.fromJson(item),
+          if (item is Map)
+            FileDiffItem.fromJson(Map<String, dynamic>.from(item)),
+      ]),
+      recentCommits: List.unmodifiable([
+        for (final item in rawCommits)
+          if (item is Map)
+            GitCommitSummary.fromJson(Map<String, dynamic>.from(item)),
+      ]),
+      worktrees: List.unmodifiable([
+        for (final item in rawWorktrees)
+          if (item is Map)
+            GitWorktreeItem.fromJson(Map<String, dynamic>.from(item)),
       ]),
     );
   }

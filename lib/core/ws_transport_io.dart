@@ -31,6 +31,12 @@ class _IoAcpWebSocket implements AcpWebSocket {
   Stream<String> get messages => _controller.stream;
 
   @override
+  int? get closeCode => _socket.closeCode;
+
+  @override
+  String? get closeReason => _socket.closeReason;
+
+  @override
   void send(String text) {
     if (_socket.readyState == WebSocket.open) {
       _socket.add(text);

@@ -27,6 +27,12 @@ class _WebAcpWebSocket implements AcpWebSocket {
   Stream<String> get messages => _controller.stream;
 
   @override
+  int? get closeCode => _channel.closeCode;
+
+  @override
+  String? get closeReason => _channel.closeReason;
+
+  @override
   void send(String text) {
     _channel.sink.add(text);
   }

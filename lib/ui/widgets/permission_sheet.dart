@@ -1,3 +1,6 @@
+/// 嵌入式权限审批卡片组件（含结构化命令/Diff 预览、队列切换及高危命令红色告警护栏）。
+library;
+
 import 'dart:convert';
 
 import 'package:flutter/services.dart';
@@ -5,6 +8,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../core/acp_models.dart';
 import '../../core/acp_parsers.dart';
+import '../../core/command_risk.dart';
 import '../theme.dart';
 import 'code_block_builder.dart';
 import 'diff_stat_badge.dart';
@@ -70,6 +74,7 @@ class PermissionBanner extends StatelessWidget {
           jsonMap = decoded;
         }
       } catch (_) {
+        // 非合法 JSON 格式时回退按纯文本或命令串解析
         jsonMap = null;
       }
     }
@@ -168,26 +173,33 @@ class PermissionBanner extends StatelessWidget {
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
     final parsed = _parseRawInput();
+    final risk = assessPermissionRisk(request);
+    final isCritical = risk.isCritical;
     final total = totalCount ?? 1;
     final idx = ((currentIndex ?? 0).clamp(0, total > 0 ? total - 1 : 0));
+    final accentColor =
+        isCritical ? theme.colorScheme.error : theme.colorScheme.tertiary;
+    final headerFg = isCritical
+        ? theme.colorScheme.onErrorContainer
+        : theme.colorScheme.onTertiaryContainer;
 
     return Container(
       margin: const EdgeInsets.fromLTRB(12, 6, 12, 6),
       padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
-        color: isDark
-            ? theme.colorScheme.tertiaryContainer.withValues(alpha: 0.72)
-            : theme.colorScheme.tertiaryContainer.withValues(alpha: 0.55),
+        color: isCritical
+            ? theme.colorScheme.errorContainer.withValues(alpha: isDark ? 0.82 : 0.9)
+            : theme.colorScheme.tertiaryContainer.withValues(alpha: isDark ? 0.72 : 0.55),
         borderRadius: BorderRadius.circular(16),
         border: Border.all(
-          color: theme.colorScheme.tertiary.withValues(alpha: 0.45),
-          width: 0.9,
+          color: isCritical ? accentColor : accentColor.withValues(alpha: 0.45),
+          width: isCritical ? 1.5 : 0.9,
         ),
         boxShadow: isDark
             ? null
             : [
                 BoxShadow(
-                  color: theme.colorScheme.tertiary.withValues(alpha: 0.08),
+                  color: accentColor.withValues(alpha: isCritical ? 0.14 : 0.08),
                   blurRadius: 10,
                   offset: const Offset(0, 2),
                 ),
@@ -197,8 +209,7 @@ class PermissionBanner extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.start,
         mainAxisSize: MainAxisSize.min,
         children: [
-          if (sourceSessionTitle != null &&
-              sourceSessionTitle!.trim().isNotEmpty) ...[
+          if (sourceSessionTitle != null && sourceSessionTitle!.trim().isNotEmpty) ...[
             _SourceSessionHeader(
               sessionTitle: sourceSessionTitle!.trim(),
               hapticEnabled: hapticEnabled,
@@ -209,24 +220,32 @@ class PermissionBanner extends StatelessWidget {
           Row(
             children: [
               Icon(
-                request.isUserQuestion
-                    ? Icons.quiz_outlined
-                    : Icons.verified_user_outlined,
+                isCritical
+                    ? Icons.warning_amber_rounded
+                    : (request.isUserQuestion ? Icons.quiz_outlined : Icons.verified_user_outlined),
                 size: 18,
-                color: theme.colorScheme.onTertiaryContainer,
+                color: isCritical ? theme.colorScheme.error : headerFg,
               ),
               const SizedBox(width: 6),
               Expanded(
                 child: Text(
                   '${request.isUserQuestion ? '请回答问题：' : '权限审批：'}${request.title}',
-                  style: theme.textTheme.titleSmall?.copyWith(
-                    color: theme.colorScheme.onTertiaryContainer,
-                    fontWeight: FontWeight.w600,
-                  ),
+                  style: theme.textTheme.titleSmall?.copyWith(color: headerFg, fontWeight: FontWeight.w600),
                   maxLines: 2,
                   overflow: TextOverflow.ellipsis,
                 ),
               ),
+              if (isCritical) ...[
+                const SizedBox(width: 6),
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                  decoration: BoxDecoration(color: theme.colorScheme.error, borderRadius: BorderRadius.circular(6)),
+                  child: Text(
+                    risk.label,
+                    style: theme.textTheme.labelSmall?.copyWith(color: theme.colorScheme.onError, fontWeight: FontWeight.w700),
+                  ),
+                ),
+              ],
               if (total > 1) ...[
                 const SizedBox(width: 6),
                 _QueuePager(
@@ -239,6 +258,28 @@ class PermissionBanner extends StatelessWidget {
               ],
             ],
           ),
+          if (isCritical && risk.reason.isNotEmpty) ...[
+            const SizedBox(height: 6),
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+              decoration: BoxDecoration(color: theme.colorScheme.error.withValues(alpha: 0.12), borderRadius: BorderRadius.circular(8)),
+              child: Row(
+                children: [
+                  Icon(Icons.gpp_bad_outlined, size: 14, color: theme.colorScheme.error),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      risk.reason,
+                      style: theme.textTheme.labelSmall?.copyWith(color: theme.colorScheme.error, fontWeight: FontWeight.w600),
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
           if (!parsed.isEmpty) ...[
             const SizedBox(height: 8),
             _PermissionPreviewCard(

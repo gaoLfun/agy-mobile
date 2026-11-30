@@ -16,6 +16,9 @@ class _FakeLocalNotifier implements LocalNotifier {
   final List<({int id, String title, String body})> shown = [];
 
   @override
+  String? get initialPayload => null;
+
+  @override
   Future<void> init() async {
     initCalls++;
   }
@@ -25,9 +28,13 @@ class _FakeLocalNotifier implements LocalNotifier {
     required int id,
     required String title,
     required String body,
+    String? payload,
   }) async {
     shown.add((id: id, title: title, body: body));
   }
+
+  @override
+  void setOnNotificationTap(void Function(String payload)? handler) {}
 }
 
 class _FakeWebSocket implements AcpWebSocket {
@@ -35,6 +42,12 @@ class _FakeWebSocket implements AcpWebSocket {
   final List<Map<String, dynamic>> sent = [];
   final void Function(Map<String, dynamic> msg, _FakeWebSocket ws)? onSend;
   bool closed = false;
+
+  @override
+  int? closeCode;
+
+  @override
+  String? closeReason;
 
   _FakeWebSocket({this.onSend});
 

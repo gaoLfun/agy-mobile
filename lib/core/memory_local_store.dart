@@ -1,3 +1,6 @@
+/// 纯内存本地存储实现（供单元测试、Widget 测试与 Golden 金图测试使用）。
+library;
+
 import 'acp_models.dart';
 import 'local_store.dart';
 import 'local_store_search.dart';
@@ -27,6 +30,7 @@ class MemoryLocalStore implements LocalStore {
   final Map<String, Map<String, String>> _aliasesByServer = {};
   Set<String> archivedSessionIds;
   final Map<String, Set<String>> _archivedByServer = {};
+  final Map<String, List<OutboxPromptItem>> _outboxByServer = {};
 
   MemoryLocalStore({
     this.config = const ServerConfig(),
@@ -259,6 +263,7 @@ class MemoryLocalStore implements LocalStore {
       _aliasesByServer[srv]?.remove(sessionId);
       _archivedByServer[srv]?.remove(sessionId);
     }
+    _outboxByServer[srv]?.removeWhere((o) => o.sessionId == sessionId);
   }
 
   @override
@@ -284,6 +289,7 @@ class MemoryLocalStore implements LocalStore {
       _archivedByServer.remove(srv);
     }
     _bookmarksByServer.remove(srv);
+    _outboxByServer.remove(srv);
   }
 
   @override
@@ -423,5 +429,26 @@ class MemoryLocalStore implements LocalStore {
     } else {
       _archivedByServer[sid] = Set<String>.from(ids);
     }
+  }
+
+  @override
+  Future<List<OutboxPromptItem>> loadOutboxPrompts({
+    required String serverId,
+  }) async {
+    final sid = _normServerId(serverId);
+    final list = List<OutboxPromptItem>.from(_outboxByServer[sid] ?? const []);
+    list.sort((a, b) => a.createdAt.compareTo(b.createdAt));
+    return list;
+  }
+
+  @override
+  Future<void> saveOutboxPrompts(
+    List<OutboxPromptItem> items, {
+    required String serverId,
+  }) async {
+    final sid = _normServerId(serverId);
+    final copy = List<OutboxPromptItem>.from(items)
+      ..sort((a, b) => a.createdAt.compareTo(b.createdAt));
+    _outboxByServer[sid] = copy;
   }
 }

@@ -222,19 +222,109 @@ class ElicitationField {
   });
 }
 
-/// ACP `elicitation/create` 问答表单请求。
+/// ACP `elicitation/create` 交互请求（兼容表单问答 `form` 与外部 URL 授权 `url` 双模式）。
 class ElicitationRequestItem {
   final Object rpcId;
   final String sessionId;
   final String message;
   final List<ElicitationField> fields;
+  final String mode;
+  final String? url;
 
   const ElicitationRequestItem({
     required this.rpcId,
     required this.sessionId,
-    required this.message,
-    required this.fields,
+    this.message = '',
+    this.fields = const [],
+    this.mode = 'form',
+    this.url,
   });
+
+  /// 是否为 ACP 2025-2026 URL 外部授权/确认模式。
+  bool get isUrlMode => mode == 'url' && (url?.isNotEmpty ?? false);
+}
+
+/// 离线纯文本待发送提示词条目（按会话分组持久化至 SQLite v3，轻巧防爆库）。
+class OutboxPromptItem {
+  final String id;
+  final String sessionId;
+  final String text;
+  final DateTime createdAt;
+
+  const OutboxPromptItem({
+    required this.id,
+    required this.sessionId,
+    required this.text,
+    required this.createdAt,
+  });
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'sessionId': sessionId,
+        'text': text,
+        'createdAt': createdAt.millisecondsSinceEpoch,
+      };
+
+  factory OutboxPromptItem.fromJson(Map<String, dynamic> j) {
+    final rawCreated = j['createdAt'] ?? j['created_at'];
+    DateTime createdAt;
+    if (rawCreated is num) {
+      createdAt = DateTime.fromMillisecondsSinceEpoch(rawCreated.toInt());
+    } else if (rawCreated is String) {
+      createdAt = DateTime.tryParse(rawCreated) ??
+          DateTime.fromMillisecondsSinceEpoch(0);
+    } else {
+      createdAt = DateTime.fromMillisecondsSinceEpoch(0);
+    }
+    return OutboxPromptItem(
+      id: (j['id'] as String?) ?? '',
+      sessionId: (j['sessionId'] as String?) ??
+          (j['session_id'] as String?) ??
+          '',
+      text: (j['text'] as String?) ?? '',
+      createdAt: createdAt,
+    );
+  }
+
+  Map<String, dynamic> toDbMap({required String serverId}) => {
+        'id': id,
+        'server_id': serverId,
+        'session_id': sessionId,
+        'text': text,
+        'created_at': createdAt.millisecondsSinceEpoch,
+      };
+
+  factory OutboxPromptItem.fromDbMap(Map<String, dynamic> m) =>
+      OutboxPromptItem(
+        id: (m['id'] as String?) ?? '',
+        sessionId: (m['session_id'] as String?) ?? '',
+        text: (m['text'] as String?) ?? '',
+        createdAt: DateTime.fromMillisecondsSinceEpoch(
+          (m['created_at'] as num?)?.toInt() ?? 0,
+        ),
+      );
+}
+
+/// ACP 2025-2026 快捷建议提示词（可用于欢迎卡片或推荐追问）。
+class PromptSuggestionItem {
+  final String label;
+  final String prompt;
+
+  const PromptSuggestionItem({
+    required this.label,
+    required this.prompt,
+  });
+
+  Map<String, dynamic> toJson() => {
+        'label': label,
+        'prompt': prompt,
+      };
+
+  factory PromptSuggestionItem.fromJson(Map<String, dynamic> j) =>
+      PromptSuggestionItem(
+        label: (j['label'] as String?) ?? '',
+        prompt: (j['prompt'] as String?) ?? '',
+      );
 }
 
 /// 官方 `agy -p /usage` 单条配额窗口项。

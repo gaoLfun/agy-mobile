@@ -1,3 +1,6 @@
+/// ACP 核心会话、消息、权限、命令与连接配置领域模型。
+library;
+
 import 'dart:convert';
 import 'dart:typed_data';
 
@@ -607,15 +610,18 @@ class SelectOption {
   });
 }
 
+/// ACP 斜杠命令与技能条目（兼容 2025-2026 `inputHint` 输入占位提示）。
 class SlashCommandOption {
   final String name;
   final String description;
   final bool? _explicitBuiltIn;
+  final String? inputHint;
 
   const SlashCommandOption({
     required this.name,
     this.description = '',
     bool? isBuiltIn,
+    this.inputHint,
   }) : _explicitBuiltIn = isBuiltIn;
 
   /// 是否为内置斜杠命令（未显式指定时按官方内置命令表自动归类，其余归为技能）。

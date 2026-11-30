@@ -1,13 +1,19 @@
+/// 原生 ACP Elicitation 交互卡片（支持表单问答 `form` 与外部 URL 授权 `url` 双模式）。
+library;
+
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/acp_models.dart';
+import '../../core/native_bridge.dart';
 
-/// 原生 ACP Elicitation 问答表单卡片（单选/多选/布尔/自由输入，嵌入式不挡键盘）。
+/// 原生 ACP Elicitation 交互卡片（单选/多选/布尔/自由输入及 URL 外部浏览器确认）。
 class ElicitationBanner extends StatefulWidget {
   final ElicitationRequestItem request;
   final void Function(Map<String, dynamic> content) onSubmit;
   final VoidCallback onDecline;
+  final VoidCallback? onCancel;
+  final Future<bool> Function(String url)? onOpenUrl;
   final bool hapticEnabled;
   final String? sourceSessionTitle;
   final VoidCallback? onJumpToSession;
@@ -17,6 +23,8 @@ class ElicitationBanner extends StatefulWidget {
     required this.request,
     required this.onSubmit,
     required this.onDecline,
+    this.onCancel,
+    this.onOpenUrl,
     this.hapticEnabled = false,
     this.sourceSessionTitle,
     this.onJumpToSession,
@@ -242,10 +250,149 @@ class _ElicitationBannerState extends State<ElicitationBanner> {
     );
   }
 
+  Future<void> _openTargetUrl(BuildContext context, String rawUrl) async {
+    if (widget.hapticEnabled) {
+      HapticFeedback.lightImpact();
+    }
+    final opener = widget.onOpenUrl ?? openExternalUrlNative;
+    var opened = false;
+    try {
+      opened = await opener(rawUrl);
+    } catch (e) {
+      // 非 iOS 原生环境或系统未注册 URL 处理器时降级提示用户，不吞错也不崩溃
+      debugPrint('打开外部 URL 失败: $e');
+    }
+    if (!opened && context.mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('无法拉起外部浏览器，请检查链接或稍后重试')),
+      );
+    }
+  }
+
+  Widget _buildUrlModeBody(BuildContext context, ThemeData theme) {
+    final rawUrl = widget.request.url?.trim() ?? '';
+    final parsed = Uri.tryParse(rawUrl);
+    final isSafeHttp = parsed != null &&
+        (parsed.scheme == 'https' || parsed.scheme == 'http') &&
+        parsed.host.isNotEmpty;
+    final hostLabel =
+        (parsed != null && parsed.host.isNotEmpty) ? parsed.host : rawUrl;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        const SizedBox(height: 8),
+        Container(
+          width: double.infinity,
+          padding: const EdgeInsets.all(10),
+          decoration: BoxDecoration(
+            color: theme.colorScheme.surface.withValues(alpha: 0.72),
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(
+              color: (isSafeHttp
+                      ? theme.colorScheme.secondary
+                      : theme.colorScheme.error)
+                  .withValues(alpha: 0.35),
+              width: 0.8,
+            ),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Row(
+                children: [
+                  Icon(
+                    isSafeHttp
+                        ? Icons.verified_user_outlined
+                        : Icons.gpp_maybe_outlined,
+                    size: 15,
+                    color: isSafeHttp
+                        ? theme.colorScheme.primary
+                        : theme.colorScheme.error,
+                  ),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      '目标域名：$hostLabel',
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.labelMedium?.copyWith(
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 4),
+              Text(
+                isSafeHttp
+                    ? '即将跳转外部浏览器，请核对完整域名是否为可信服务地址后再完成确认。'
+                    : '检测到非 http/https 外部链接，已禁止自动打开以保障安全。',
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: isSafeHttp
+                      ? theme.colorScheme.onSurfaceVariant
+                      : theme.colorScheme.error,
+                ),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 10),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            FilledButton.icon(
+              onPressed: isSafeHttp ? () => _openTargetUrl(context, rawUrl) : null,
+              style: FilledButton.styleFrom(
+                minimumSize: const Size(100, 36),
+                padding: const EdgeInsets.symmetric(horizontal: 12),
+              ),
+              icon: const Icon(Icons.open_in_new_rounded, size: 16),
+              label: const Text('在 Safari 中打开'),
+            ),
+            FilledButton.tonal(
+              onPressed: () {
+                if (widget.hapticEnabled) {
+                  HapticFeedback.lightImpact();
+                }
+                widget.onSubmit(const {});
+              },
+              style: FilledButton.styleFrom(
+                minimumSize: const Size(80, 36),
+                padding: const EdgeInsets.symmetric(horizontal: 12),
+              ),
+              child: const Text('我已完成'),
+            ),
+            OutlinedButton(
+              onPressed: () {
+                if (widget.hapticEnabled) {
+                  HapticFeedback.selectionClick();
+                }
+                (widget.onCancel ?? widget.onDecline)();
+              },
+              style: OutlinedButton.styleFrom(
+                minimumSize: const Size(64, 36),
+                padding: const EdgeInsets.symmetric(horizontal: 12),
+              ),
+              child: const Text('取消'),
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
+    final isUrlMode = widget.request.isUrlMode;
+    final titleText = widget.request.message.trim().isNotEmpty
+        ? widget.request.message
+        : (isUrlMode ? '请在外部浏览器中完成确认' : '请回答以下问题');
     return Container(
       margin: const EdgeInsets.fromLTRB(12, 6, 12, 6),
       padding: const EdgeInsets.all(12),
@@ -301,14 +448,14 @@ class _ElicitationBannerState extends State<ElicitationBanner> {
           Row(
             children: [
               Icon(
-                Icons.quiz_outlined,
+                isUrlMode ? Icons.open_in_browser_rounded : Icons.quiz_outlined,
                 size: 18,
                 color: theme.colorScheme.onSecondaryContainer,
               ),
               const SizedBox(width: 6),
               Expanded(
                 child: Text(
-                  widget.request.message,
+                  titleText,
                   style: theme.textTheme.titleSmall?.copyWith(
                     color: theme.colorScheme.onSecondaryContainer,
                     fontWeight: FontWeight.w600,
@@ -319,50 +466,54 @@ class _ElicitationBannerState extends State<ElicitationBanner> {
               ),
             ],
           ),
-          if (widget.request.fields.isNotEmpty) ...[
-            const SizedBox(height: 8),
-            ConstrainedBox(
-              constraints: const BoxConstraints(maxHeight: 200),
-              child: SingleChildScrollView(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    for (var i = 0; i < widget.request.fields.length; i++) ...[
-                      if (i > 0) const SizedBox(height: 10),
-                      _buildField(theme, widget.request.fields[i]),
+          if (isUrlMode)
+            _buildUrlModeBody(context, theme)
+          else ...[
+            if (widget.request.fields.isNotEmpty) ...[
+              const SizedBox(height: 8),
+              ConstrainedBox(
+                constraints: const BoxConstraints(maxHeight: 200),
+                child: SingleChildScrollView(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      for (var i = 0; i < widget.request.fields.length; i++) ...[
+                        if (i > 0) const SizedBox(height: 10),
+                        _buildField(theme, widget.request.fields[i]),
+                      ],
                     ],
-                  ],
+                  ),
                 ),
-              ),
-            ),
-          ],
-          const SizedBox(height: 10),
-          Row(
-            children: [
-              FilledButton(
-                onPressed: _handleSubmit,
-                style: FilledButton.styleFrom(
-                  minimumSize: const Size(84, 36),
-                  padding: const EdgeInsets.symmetric(horizontal: 14),
-                ),
-                child: const Text('提交回答'),
-              ),
-              const SizedBox(width: 8),
-              OutlinedButton(
-                onPressed: () {
-                  if (widget.hapticEnabled) {
-                    HapticFeedback.selectionClick();
-                  }
-                  widget.onDecline();
-                },
-                style: OutlinedButton.styleFrom(
-                  minimumSize: const Size(68, 36),
-                  padding: const EdgeInsets.symmetric(horizontal: 12),
-                ),
-                child: const Text('跳过'),
               ),
             ],
-          ),
+            const SizedBox(height: 10),
+            Row(
+              children: [
+                FilledButton(
+                  onPressed: _handleSubmit,
+                  style: FilledButton.styleFrom(
+                    minimumSize: const Size(84, 36),
+                    padding: const EdgeInsets.symmetric(horizontal: 14),
+                  ),
+                  child: const Text('提交回答'),
+                ),
+                const SizedBox(width: 8),
+                OutlinedButton(
+                  onPressed: () {
+                    if (widget.hapticEnabled) {
+                      HapticFeedback.selectionClick();
+                    }
+                    widget.onDecline();
+                  },
+                  style: OutlinedButton.styleFrom(
+                    minimumSize: const Size(68, 36),
+                    padding: const EdgeInsets.symmetric(horizontal: 12),
+                  ),
+                  child: const Text('跳过'),
+                ),
+              ],
+            ),
+          ],
         ],
       ),
     );

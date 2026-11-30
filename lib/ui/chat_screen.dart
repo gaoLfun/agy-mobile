@@ -14,6 +14,7 @@ import 'bookmarks_screen.dart';
 import 'session_drawer.dart';
 import 'settings_screen.dart';
 import 'usage_stats_screen.dart';
+import 'widgets/adaptive_chat_scaffold.dart';
 import 'widgets/chat_message_list.dart';
 import 'widgets/chat_search_bar.dart';
 import 'widgets/chat_status_views.dart';
@@ -73,13 +74,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     WidgetsBinding.instance.addObserver(this);
     widget.controller.addListener(_onControllerChanged);
     _scrollCtrl.addListener(_onScroll);
-    setNativeVoiceCallbacks(
-      onResult: _handleVoiceResult,
-      onError: _handleVoiceError,
-      onStopped: _handleVoiceStopped,
-    );
-    setNativeDeepLinkCallback(_handleDeepLink);
-    unawaited(_checkInitialDeepLink());
+    _initNativeAndNoticeHooks();
     unawaited(_syncSessionStateIfChanged());
   }
 
@@ -88,8 +83,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     if (_isVoiceListening) {
       unawaited(stopNativeVoiceInput());
     }
-    setNativeVoiceCallbacks();
-    setNativeDeepLinkCallback(null);
+    _disposeNativeHooks();
     _atSearchTimer?.cancel();
     _highlightTimer?.cancel();
     WidgetsBinding.instance.removeObserver(this);
@@ -145,6 +139,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   }
 
   void _onControllerChanged() {
+    _consumeControllerNotice();
     final switched = _syncSessionStateIfChangedSync();
     if (switched) {
       unawaited(_loadDraftForCurrentSession());
@@ -512,8 +507,8 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
             searchMatches.isEmpty ? -1 : searchMatches[clampedCursor];
         final sessionKey = _currentSessionKey();
 
-        return Scaffold(
-          key: _scaffoldKey,
+        return AdaptiveChatScaffold(
+          scaffoldKey: _scaffoldKey,
           onDrawerChanged: (isOpened) {
             if (isOpened) {
               _dismissKeyboard();
@@ -527,7 +522,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
             onOpenBookmarks: () => unawaited(_openBookmarks()),
             onOpenGlobalSearch: _openGlobalSearch,
           ),
-          appBar: ChatAppBar(
+          appBarBuilder: (isWideLayout) => ChatAppBar(
             activeSession: ctrl.activeSession,
             displayTitle: activeTitle,
             phase: ctrl.phase,
@@ -535,6 +530,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
             hasActiveSession: activeSid != null,
             hasMessages: messages.isNotEmpty,
             isPinned: activeSid != null && ctrl.isPinned(activeSid),
+            hideDrawerButton: isWideLayout,
             onOpenDrawer: () {
               _dismissKeyboard();
               _scaffoldKey.currentState?.openDrawer();
@@ -565,10 +561,12 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
             children: [
               if (ctrl.phase == ConnectionPhase.reconnecting ||
                   ctrl.phase == ConnectionPhase.connecting ||
-                  ctrl.phase == ConnectionPhase.error)
+                  ctrl.phase == ConnectionPhase.error ||
+                  ctrl.autoReconnectPausedReason != null)
                 ConnectionStrip(
                   phase: ctrl.phase,
                   error: ctrl.errorMessage,
+                  pausedReason: ctrl.autoReconnectPausedReason,
                   onRetry: ctrl.connectAndSync,
                   onOpenSettings: _openSettings,
                 ),
@@ -671,6 +669,8 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                   onSubmit: (content) =>
                       ctrl.answerElicitation(elicitation, content),
                   onDecline: () => ctrl.declineElicitation(elicitation),
+                  onCancel: () =>
+                      ctrl.declineElicitation(elicitation, cancelled: true),
                 ),
               if (perm != null)
                 PermissionBanner(
@@ -697,12 +697,18 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                   onAnswer: (optId) =>
                       ctrl.answerPermission(perm, optionId: optId),
                 ),
+              if (ctrl.activePromptSuggestions.isNotEmpty && !ctrl.isSending)
+                _buildPromptSuggestionsBar(ctrl),
               ComposerBar(
                 controller: ctrl,
                 inputController: _inputCtrl,
                 inputFocusNode: _inputFocusNode,
                 pendingImages: _pendingImages,
                 pendingFiles: _pendingFiles,
+                outboxItems: ctrl.activeOutboxItems,
+                onRemoveOutboxItem: (id) =>
+                    unawaited(ctrl.removeOutboxItem(id)),
+                onFlushOutbox: () => unawaited(ctrl.flushActiveOutbox()),
                 onRemoveImage: (i) => setState(() => _pendingImages.removeAt(i)),
                 onRemoveFile: (i) => setState(() => _pendingFiles.removeAt(i)),
                 onPickImage: _pickAttachment,

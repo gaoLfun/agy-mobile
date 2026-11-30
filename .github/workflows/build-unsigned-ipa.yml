@@ -48,7 +48,10 @@ jobs:
             test/ui_widget_test.dart \
             test/cross_session_search_test.dart \
             test/ux_reading_test.dart \
-            test/ios_workspace_test.dart
+            test/ios_workspace_test.dart \
+            test/safety_and_deeplink_test.dart \
+            test/offline_outbox_acp_test.dart \
+            test/diff_git_ipad_test.dart
 
       - name: Build unsigned iOS Runner.app
         run: |

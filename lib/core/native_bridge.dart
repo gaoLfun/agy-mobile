@@ -26,12 +26,14 @@ void Function(String text, bool isFinal)? _voiceResultCb;
 void Function(String error)? _voiceErrorCb;
 VoidCallback? _voiceStoppedCb;
 void Function(String url)? _deepLinkCb;
+void Function()? _backgroundGraceExpiringCb;
 
 void _syncNativeChannelHandler() {
   if (_voiceResultCb == null &&
       _voiceErrorCb == null &&
       _voiceStoppedCb == null &&
-      _deepLinkCb == null) {
+      _deepLinkCb == null &&
+      _backgroundGraceExpiringCb == null) {
     _nativeChannel.setMethodCallHandler(null);
     return;
   }
@@ -47,6 +49,8 @@ void _syncNativeChannelHandler() {
       _voiceStoppedCb?.call();
     } else if (call.method == 'onDeepLink' && call.arguments is String) {
       _deepLinkCb?.call(call.arguments as String);
+    } else if (call.method == 'onBackgroundGraceExpiring') {
+      _backgroundGraceExpiringCb?.call();
     }
   });
 }
@@ -66,6 +70,12 @@ void setNativeVoiceCallbacks({
 /// 绑定原生 iOS Deep Link（agy://connect?...）热唤起回调。
 void setNativeDeepLinkCallback(void Function(String url)? onDeepLink) {
   _deepLinkCb = onDeepLink;
+  _syncNativeChannelHandler();
+}
+
+/// 绑定 iOS 后台宽限任务即将到期回调（供上层提前优雅断开传输连接）。
+void setBackgroundGraceExpiringHandler(void Function()? handler) {
+  _backgroundGraceExpiringCb = handler;
   _syncNativeChannelHandler();
 }
 

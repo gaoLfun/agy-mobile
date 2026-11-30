@@ -80,6 +80,8 @@ class AcpClient {
   final void Function(Set<String> runningIds, Set<String> waitingApprovalIds)?
       onBridgeSessionStatus;
   final void Function(String sessionId, String status)? onBridgeTurnFinished;
+  final void Function(Map<String, dynamic> notice)? onBridgeNotice;
+  final void Function(Map<String, dynamic> params)? onPromptSuggestions;
   final void Function(String reason)? onDisconnected;
   void Function(String direction, String rawJson)? onRawFrame;
 
@@ -88,6 +90,8 @@ class AcpClient {
   int _nextId = 1;
   final Map<int, Completer<Map<String, dynamic>>> _pending = {};
   bool _manualClose = false;
+  int? lastCloseCode;
+  String? lastCloseReason;
 
   AcpClient({
     AcpWebSocketConnector? connector,
@@ -99,6 +103,8 @@ class AcpClient {
     this.onBridgeRestarted,
     this.onBridgeSessionStatus,
     this.onBridgeTurnFinished,
+    this.onBridgeNotice,
+    this.onPromptSuggestions,
     this.onDisconnected,
     this.onRawFrame,
   }) : _connector = connector ?? connectPlatformWebSocket;
@@ -112,6 +118,8 @@ class AcpClient {
   }) async {
     await disconnect(silent: true);
     _manualClose = false;
+    lastCloseCode = null;
+    lastCloseReason = null;
     final headers = <String, String>{
       'X-Client-Id': clientId,
       if (token.trim().isNotEmpty) 'Authorization': 'Bearer ${token.trim()}',
@@ -152,9 +160,10 @@ class AcpClient {
       'clientCapabilities': <String, dynamic>{
         'elicitation': <String, dynamic>{
           'form': <String, dynamic>{},
+          'url': <String, dynamic>{},
         },
       },
-      'clientInfo': {'name': 'agy-mobile', 'version': '0.11.0'},
+      'clientInfo': {'name': 'agy-mobile', 'version': '0.12.0'},
     });
     return parseInitializeResult(res);
   }
@@ -260,6 +269,16 @@ class AcpClient {
       'jsonrpc': '2.0',
       'method': 'session/cancel',
       'params': {'sessionId': sessionId},
+    });
+  }
+
+  /// 上报客户端前后台状态（`background` / `foreground`），供桥接控制离线提醒判定。
+  void sendBridgeClientState(String state) {
+    if (_ws == null) return;
+    _sendRaw({
+      'jsonrpc': '2.0',
+      'method': 'bridge/client_state',
+      'params': {'state': state},
     });
   }
 
@@ -459,22 +478,40 @@ class AcpClient {
       return;
     }
 
-    // 4) JSON-RPC Notification（session/update）
+    // 4) JSON-RPC Notification（session/update、bridge/notice、session_notice、prompt_suggestions_update）
     if (method == 'session/update') {
       final params = decoded['params'];
       if (params is Map<String, dynamic>) {
         onSessionUpdate?.call(params);
       }
+    } else if (method == 'bridge/notice' || method == 'session_notice') {
+      final params = decoded['params'];
+      if (params is Map<String, dynamic>) {
+        onBridgeNotice?.call(params);
+      }
+    } else if (method == 'prompt_suggestions_update') {
+      final params = decoded['params'];
+      if (params is Map<String, dynamic>) {
+        onPromptSuggestions?.call(params);
+      }
     }
   }
 
   void _handleTransportClosed(String reason) {
-    final wasOpen = _ws != null;
+    final ws = _ws;
+    final wasOpen = ws != null;
+    if (ws != null) {
+      lastCloseCode = ws.closeCode;
+      lastCloseReason = ws.closeReason;
+    }
     _ws = null;
     _sub = null;
     _failAllPending(reason);
     if (wasOpen && !_manualClose) {
-      _log('WARN', '连接中断: $reason');
+      final suffix = (lastCloseCode != null || lastCloseReason != null)
+          ? ' (code=$lastCloseCode, reason=$lastCloseReason)'
+          : '';
+      _log('WARN', '连接中断: $reason$suffix');
       onDisconnected?.call(reason);
     }
   }
@@ -701,12 +738,9 @@ class AcpClient {
     final toolCallId = (toolCall['toolCallId'] as String?) ?? '';
     final title = (toolCall['title'] as String?) ?? '需要权限审批';
     final rawInput = toolCall['rawInput'];
-    String detail = '';
-    if (rawInput is String) {
-      detail = rawInput;
-    } else if (rawInput != null) {
-      detail = const JsonEncoder.withIndent('  ').convert(rawInput);
-    }
+    final detail = rawInput is String
+        ? rawInput
+        : (rawInput != null ? const JsonEncoder.withIndent('  ').convert(rawInput) : '');
     final opts = <PermissionOptionItem>[];
     final rawOpts = params['options'];
     if (rawOpts is List) {
@@ -723,16 +757,8 @@ class AcpClient {
     }
     if (opts.isEmpty) {
       opts.addAll(const [
-        PermissionOptionItem(
-          optionId: 'allow_once',
-          name: '允许一次',
-          kind: 'allow_once',
-        ),
-        PermissionOptionItem(
-          optionId: 'reject_once',
-          name: '拒绝',
-          kind: 'reject_once',
-        ),
+        PermissionOptionItem(optionId: 'allow_once', name: '允许一次', kind: 'allow_once'),
+        PermissionOptionItem(optionId: 'reject_once', name: '拒绝', kind: 'reject_once'),
       ]);
     }
     return PermissionRequestItem(
@@ -750,9 +776,5 @@ class AcpClient {
     String fallbackRange = '7d',
     String? fallbackSessionId,
   }) =>
-      UsageStatsReport.fromJson(
-        res,
-        fallbackRange: fallbackRange,
-        fallbackSessionId: fallbackSessionId,
-      );
+      UsageStatsReport.fromJson(res, fallbackRange: fallbackRange, fallbackSessionId: fallbackSessionId);
 }

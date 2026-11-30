@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { execFileSync } from 'node:child_process';
 import {
   getWorkspaceGitStatus,
   isBlockedAbsolutePath,
@@ -222,7 +223,94 @@ describe('workspace_fs 临时工作区扫描与只读读取', () => {
     const gitStatus = await getWorkspaceGitStatus({ cwd: workspaceDir });
     assert.equal(gitStatus.isRepo, false);
     assert.equal(gitStatus.dirtyCount, 0);
+    assert.equal(gitStatus.ahead, 0);
+    assert.equal(gitStatus.behind, 0);
+    assert.deepEqual(gitStatus.recentCommits, []);
+    assert.deepEqual(gitStatus.worktrees, []);
     assert.deepEqual(gitStatus.files, []);
     assert.deepEqual(gitStatus.diffs, []);
+  });
+
+  it('getWorkspaceGitStatus 返回 4 路并发 Diff、ahead/behind、recentCommits 与 worktrees', async () => {
+    const gitTmp = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-bridge-git-'));
+    const bareDir = path.join(gitTmp, 'remote.git');
+    const repoDir = path.join(gitTmp, 'main-repo');
+    const peerCloneDir = path.join(gitTmp, 'peer-clone');
+    const wtDir = path.join(gitTmp, 'wt-feat');
+
+    const run = (cwd, args) => execFileSync('git', args, { cwd, stdio: 'pipe' });
+
+    try {
+      fs.mkdirSync(bareDir);
+      run(bareDir, ['init', '--bare', '-b', 'main']);
+
+      run(gitTmp, ['clone', bareDir, repoDir]);
+      run(repoDir, ['config', 'user.name', 'Test User']);
+      run(repoDir, ['config', 'user.email', 'test@example.com']);
+      run(repoDir, ['checkout', '-B', 'main']);
+
+      for (let i = 1; i <= 6; i += 1) {
+        fs.writeFileSync(path.join(repoDir, `file_${i}.txt`), `v1-${i}\n`, 'utf8');
+      }
+      run(repoDir, ['add', '.']);
+      run(repoDir, ['commit', '-m', 'chore: initial files']);
+      run(repoDir, ['push', '-u', 'origin', 'main']);
+
+      // 从另一个克隆推送 1 个提交到 origin/main，制造 behind=1
+      run(gitTmp, ['clone', bareDir, peerCloneDir]);
+      run(peerCloneDir, ['config', 'user.name', 'Peer User']);
+      run(peerCloneDir, ['config', 'user.email', 'peer@example.com']);
+      fs.writeFileSync(path.join(peerCloneDir, 'peer.txt'), 'from peer\n', 'utf8');
+      run(peerCloneDir, ['add', 'peer.txt']);
+      run(peerCloneDir, ['commit', '-m', 'feat: remote commit']);
+      run(peerCloneDir, ['push', 'origin', 'main']);
+
+      run(repoDir, ['fetch', 'origin']);
+
+      // 在本地制造 2 个未推送提交（ahead=2）
+      fs.writeFileSync(path.join(repoDir, 'local_1.txt'), 'l1\n', 'utf8');
+      run(repoDir, ['add', 'local_1.txt']);
+      run(repoDir, ['commit', '-m', 'feat: local commit 1']);
+      fs.writeFileSync(path.join(repoDir, 'local_2.txt'), 'l2\n', 'utf8');
+      run(repoDir, ['add', 'local_2.txt']);
+      run(repoDir, ['commit', '-m', 'feat: local commit 2']);
+
+      // 添加辅助 worktree
+      run(repoDir, ['worktree', 'add', '-b', 'feat/demo', wtDir]);
+
+      // 制造 7 个工作区改动，覆盖 4 路并发池
+      for (let i = 1; i <= 6; i += 1) {
+        fs.writeFileSync(path.join(repoDir, `file_${i}.txt`), `v2-${i}\n`, 'utf8');
+      }
+      fs.writeFileSync(path.join(repoDir, 'new_untracked.txt'), 'new\n', 'utf8');
+
+      const res = await getWorkspaceGitStatus({ cwd: repoDir });
+      assert.equal(res.isRepo, true);
+      assert.equal(res.branch, 'main');
+      assert.equal(res.ahead, 2);
+      assert.equal(res.behind, 1);
+      assert.equal(res.dirtyCount, 7);
+      assert.equal(res.untrackedCount, 1);
+      assert.equal(res.diffs.length, 7);
+      assert.equal(res.diffs[0].oldText, 'v1-1\n');
+      assert.equal(res.diffs[0].newText, 'v2-1\n');
+
+      assert.equal(res.recentCommits.length, 3);
+      assert.equal(res.recentCommits[0].subject, 'feat: local commit 2');
+      assert.ok(res.recentCommits[0].hash.length >= 7);
+      assert.ok(res.recentCommits[0].relativeTime.length > 0);
+
+      assert.equal(res.worktrees.length, 2);
+      const mainWt = res.worktrees.find((w) => w.isMain);
+      const featWt = res.worktrees.find((w) => !w.isMain);
+      assert.ok(mainWt);
+      assert.equal(mainWt.branch, 'main');
+      assert.equal(mainWt.path, fs.realpathSync(repoDir));
+      assert.ok(featWt);
+      assert.equal(featWt.branch, 'feat/demo');
+      assert.equal(featWt.path, fs.realpathSync(wtDir));
+    } finally {
+      fs.rmSync(gitTmp, { recursive: true, force: true });
+    }
   });
 });

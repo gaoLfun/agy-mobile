@@ -17,6 +17,12 @@ class RetryFakeWebSocket implements AcpWebSocket {
   @override
   Stream<String> get messages => _incoming.stream;
 
+  @override
+  int? closeCode;
+
+  @override
+  String? closeReason;
+
   void _reply(Object id, Map<String, dynamic> result) {
     if (!_incoming.isClosed) {
       _incoming.add(jsonEncode({'jsonrpc': '2.0', 'id': id, 'result': result}));

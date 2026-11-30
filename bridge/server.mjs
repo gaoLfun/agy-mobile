@@ -11,7 +11,15 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { WebSocketServer, WebSocket } from 'ws';
+import {
+  authorizeUpgradeRequest,
+  createAuthRateLimiter,
+  formatHttpRejection,
+  parseAllowedOrigins,
+  startHeartbeat,
+} from './ws_guard.mjs';
 import {
   getLocalUsageStats,
   getTranscriptMtimeMs,
@@ -38,6 +46,19 @@ const MAX_PAYLOAD_BYTES = 16 * 1024 * 1024;
 const MAX_BUFFER_BYTES = 16 * 1024 * 1024;
 const MAX_BUFFER_LINES = 5000;
 
+function readBridgeVersion() {
+  try {
+    const pkgPath = path.join(path.dirname(fileURLToPath(import.meta.url)), 'package.json');
+    const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
+    return typeof pkg?.version === 'string' && pkg.version.trim() ? pkg.version.trim() : '0.12.0';
+  } catch (err) {
+    console.warn(`[agy-bridge] 读取 package.json 版本号失败，回落默认值: ${err.message}`);
+    return '0.12.0';
+  }
+}
+
+const BRIDGE_VERSION = readBridgeVersion();
+
 if (!TOKEN) {
   console.error('AGY_ACP_BEARER_TOKEN is required');
   process.exit(1);
@@ -47,6 +68,7 @@ const { AGY_ACP_BEARER_TOKEN: _t, BIND_HOST: _h, BIND_PORT: _p, ...childEnv } = 
 const expectedToken = Buffer.from(TOKEN, 'utf8');
 
 let activeWs = null;
+let clientAppState = 'foreground';
 let lastClientId = '';
 const wsBuffer = [];
 let wsBufferBytes = 0;
@@ -57,12 +79,8 @@ const sessionTitles = new Map();
 const sessionLastTerminalStatus = new Map();
 let dispatchChain = Promise.resolve();
 
-function isAuthorized(authHeader) {
-  if (typeof authHeader !== 'string') return false;
-  const match = authHeader.match(/^Bearer\s+(.+)$/i);
-  if (!match) return false;
-  const actual = Buffer.from(match[1].trim(), 'utf8');
-  return actual.length === expectedToken.length && crypto.timingSafeEqual(actual, expectedToken);
+function isClientDisconnected() {
+  return !activeWs || activeWs.readyState !== WebSocket.OPEN || clientAppState === 'background';
 }
 
 function rememberSessionTitle(sessionId, title) {
@@ -146,7 +164,7 @@ const runtime = new RuntimeClient({
       // 非 JSON 行原样透传
     }
 
-    const isDisconnected = !activeWs || activeWs.readyState !== WebSocket.OPEN;
+    const isDisconnected = isClientDisconnected();
 
     if (parsed && typeof parsed === 'object') {
       if ('id' in parsed && parsed.id !== null && !('method' in parsed) && meta) {
@@ -284,7 +302,7 @@ const runtime = new RuntimeClient({
     if (finishStatus === 'completed') {
       const startedAt = typeof frame.startedAt === 'number' ? frame.startedAt : Date.now();
       const durationSec = Math.max(0, (Date.now() - startedAt) / 1000);
-      const isDisconnected = !activeWs || activeWs.readyState !== WebSocket.OPEN;
+      const isDisconnected = isClientDisconnected();
       maybeNotifyPromptDone({
         sessionId: sid,
         sessionTitle: sessionTitles.get(sid),
@@ -335,6 +353,24 @@ function handleBridgeNotifyConfig(ws, msg) {
   } catch (err) {
     console.error(`[bridge/notify_config] error: ${err.message}`);
     sendRpcError(ws, msg.id, -32602, err.message);
+  }
+}
+
+/**
+ * 记录客户端前后台状态，供后台静默期按离线口径触发提醒。
+ */
+function handleBridgeClientState(ws, msg) {
+  const params = msg.params && typeof msg.params === 'object' ? msg.params : {};
+  const nextState = typeof params.state === 'string' ? params.state.trim() : '';
+  if (nextState !== 'background' && nextState !== 'foreground') {
+    if (msg.id !== undefined && msg.id !== null) {
+      sendRpcError(ws, msg.id, -32602, 'Invalid state: expected background or foreground');
+    }
+    return;
+  }
+  clientAppState = nextState;
+  if (msg.id !== undefined && msg.id !== null) {
+    sendRpcResult(ws, msg.id, { state: clientAppState });
   }
 }
 
@@ -457,6 +493,19 @@ async function handleAcpMessage(msg, ws) {
     if (sid && prevMtime !== undefined && (diskMtime > prevMtime || forceRefresh)) {
       if (runtime.runningSessionIds.size > 0) {
         console.log(`[agy-bridge] skip hot-restart sid=${sid}: ${runtime.runningSessionIds.size} prompt(s) in-flight`);
+        if (diskMtime > prevMtime && ws.readyState === WebSocket.OPEN) {
+          ws.send(
+            JSON.stringify({
+              jsonrpc: '2.0',
+              method: 'bridge/notice',
+              params: {
+                code: 'external_update_deferred',
+                sessionId: sid,
+                message: '检测到外部会话更新，待当前后台任务结束后将自动同步',
+              },
+            }),
+          );
+        }
       } else {
         console.log(`[agy-bridge] hot-restart sid=${sid} force=${forceRefresh} mtime=${diskMtime} prev=${prevMtime}`);
         try {
@@ -484,16 +533,41 @@ async function handleAcpMessage(msg, ws) {
   runtime.sendAcpLine(JSON.stringify(msg));
 }
 
-const server = http.createServer((_req, res) => {
+const server = http.createServer((req, res) => {
+  let pathname = '/';
+  try {
+    pathname = new URL(req.url || '/', 'http://localhost').pathname;
+  } catch {
+    // 非法 URL 路径统一走默认 426 响应
+    pathname = '/';
+  }
+  if (req.method === 'GET' && pathname === '/healthz') {
+    const body = JSON.stringify({
+      ok: true,
+      runtimeConnected: runtime.isConnected,
+      version: BRIDGE_VERSION,
+    });
+    res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+    res.end(body);
+    return;
+  }
   res.writeHead(426, { 'Content-Type': 'text/plain' });
   res.end('Upgrade Required\n');
 });
 const wss = new WebSocketServer({ noServer: true, maxPayload: MAX_PAYLOAD_BYTES });
+const allowedOrigins = parseAllowedOrigins();
+const authLimiter = createAuthRateLimiter();
+const heartbeat = startHeartbeat(wss);
 
 server.on('upgrade', (req, socket, head) => {
   socket.on('error', () => socket.destroy());
-  if (!isAuthorized(req.headers.authorization)) {
-    socket.end('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');
+  const decision = authorizeUpgradeRequest(req, {
+    expectedToken,
+    allowedOrigins,
+    rateLimiter: authLimiter,
+  });
+  if (!decision.ok) {
+    socket.end(formatHttpRejection(decision));
     return;
   }
   wss.handleUpgrade(req, socket, head, (ws) => wss.emit('connection', ws, req));
@@ -509,6 +583,7 @@ wss.on('connection', (ws, req) => {
     prev.close(1000, 'superseded');
   }
   activeWs = ws;
+  clientAppState = 'foreground';
 
   ws.on('close', () => {
     if (activeWs === ws) {
@@ -618,6 +693,10 @@ wss.on('connection', (ws, req) => {
       handleBridgeNotifyConfig(ws, msg);
       return;
     }
+    if (msg && typeof msg === 'object' && msg.method === 'bridge/client_state') {
+      handleBridgeClientState(ws, msg);
+      return;
+    }
     if (msg && typeof msg === 'object' && msg.method === 'bridge/list_dirs') {
       handleBridgeListDirs(ws, msg);
       return;
@@ -650,6 +729,7 @@ runtime.ensureConnected().catch((err) => {
 for (const sig of ['SIGINT', 'SIGTERM']) {
   process.on(sig, () => {
     // 绝不终止 runtime_daemon 中的 agy acp 进程！仅优雅断开本桥接连接让 systemd 秒级重启。
+    heartbeat.stop();
     if (activeWs && activeWs.readyState === WebSocket.OPEN) {
       activeWs.close(1012, 'bridge restarting');
     }

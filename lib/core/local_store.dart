@@ -1,3 +1,6 @@
+/// 本地持久化接口与设备端实现（iOS 走 Keychain + SQLite v3，Web/测试走内存回退）。
+library;
+
 import 'dart:convert';
 import 'dart:math';
 
@@ -61,6 +64,10 @@ abstract class LocalStore {
   /// 读取本地已归档隐藏的会话 ID 集合（按 serverId 隔离）。
   Future<Set<String>> loadArchivedSessionIds({String serverId = 'default'});
   Future<void> saveArchivedSessionIds(Set<String> ids, {String serverId = 'default'});
+  /// 读取指定服务端的离线暂存待发提示词列表（按创建时间升序）。
+  Future<List<OutboxPromptItem>> loadOutboxPrompts({required String serverId});
+  /// 保存指定服务端的离线暂存待发提示词列表。
+  Future<void> saveOutboxPrompts(List<OutboxPromptItem> items, {required String serverId});
 }
 
 class DeviceLocalStore implements LocalStore {
@@ -88,6 +95,7 @@ class DeviceLocalStore implements LocalStore {
   final Map<String, Map<String, List<ChatMessage>>> _memMessagesByServer = {};
   final Map<String, List<SessionSummary>> _memSessionsByServer = {};
   final Map<String, List<BookmarkedMessage>> _memBookmarksByServer = {};
+  final Map<String, List<OutboxPromptItem>> _memOutboxByServer = {};
   String _memWebToken = '';
   final Map<String, String> _memServerTokens = {};
 
@@ -124,11 +132,14 @@ class DeviceLocalStore implements LocalStore {
       final dbPath = p.join(dbDir, 'agy_mobile_cache.db');
       _db = await openDatabase(
         dbPath,
-        version: 2,
-        onCreate: (db, _) => _createV2Schema(db),
+        version: 3,
+        onCreate: (db, _) => _createV3Schema(db),
         onUpgrade: (db, oldVersion, newVersion) async {
           if (oldVersion < 2) {
             await _upgradeToV2Schema(db);
+          }
+          if (oldVersion < 3) {
+            await _createOutboxTable(db);
           }
         },
       );
@@ -187,6 +198,11 @@ class DeviceLocalStore implements LocalStore {
     await _createBookmarksTable(db);
   }
 
+  Future<void> _createV3Schema(Database db) async {
+    await _createV2Schema(db);
+    await _createOutboxTable(db);
+  }
+
   Future<void> _createBookmarksTable(Database db) async {
     await db.execute('''
       CREATE TABLE IF NOT EXISTS bookmarks (
@@ -194,6 +210,16 @@ class DeviceLocalStore implements LocalStore {
         session_title TEXT NOT NULL, text TEXT NOT NULL, saved_at INTEGER NOT NULL)''');
     await db.execute(
       'CREATE INDEX IF NOT EXISTS idx_bookmarks_server_saved ON bookmarks (server_id, saved_at DESC)',
+    );
+  }
+
+  Future<void> _createOutboxTable(Database db) async {
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS outbox_prompts (
+        id TEXT PRIMARY KEY, server_id TEXT NOT NULL, session_id TEXT NOT NULL,
+        text TEXT NOT NULL, created_at INTEGER NOT NULL)''');
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_outbox_server_created ON outbox_prompts (server_id, created_at ASC)',
     );
   }
 
@@ -451,6 +477,7 @@ class DeviceLocalStore implements LocalStore {
     final srv = _normServerId(serverId);
     _memMessagesByServer[srv]?.remove(sessionId);
     _memSessionsByServer[srv]?.removeWhere((s) => s.sessionId == sessionId);
+    _memOutboxByServer[srv]?.removeWhere((o) => o.sessionId == sessionId);
     final db = _db;
     if (db != null) {
       await db.transaction((txn) async {
@@ -461,6 +488,11 @@ class DeviceLocalStore implements LocalStore {
         );
         await txn.delete(
           'sessions',
+          where: 'server_id = ? AND session_id = ?',
+          whereArgs: [srv, sessionId],
+        );
+        await txn.delete(
+          'outbox_prompts',
           where: 'server_id = ? AND session_id = ?',
           whereArgs: [srv, sessionId],
         );
@@ -487,12 +519,14 @@ class DeviceLocalStore implements LocalStore {
     _memSessionsByServer.remove(sid);
     _memMessagesByServer.remove(sid);
     _memBookmarksByServer.remove(sid);
+    _memOutboxByServer.remove(sid);
     final db = _db;
     if (db != null) {
       await db.transaction((txn) async {
         await txn.delete('sessions', where: 'server_id = ?', whereArgs: [sid]);
         await txn.delete('messages', where: 'server_id = ?', whereArgs: [sid]);
         await txn.delete('bookmarks', where: 'server_id = ?', whereArgs: [sid]);
+        await txn.delete('outbox_prompts', where: 'server_id = ?', whereArgs: [sid]);
       });
     }
     final prefs = _prefs;
@@ -702,4 +736,35 @@ class DeviceLocalStore implements LocalStore {
     String serverId = 'default',
   }) =>
       _writeStringSet(_archivedKey(serverId), ids);
+
+  @override
+  Future<List<OutboxPromptItem>> loadOutboxPrompts({required String serverId}) async {
+    final sid = _normServerId(serverId);
+    final db = _db;
+    if (db == null) return List<OutboxPromptItem>.from(_memOutboxByServer[sid] ?? const []);
+    final rows = await db.query(
+      'outbox_prompts',
+      columns: const ['id', 'server_id', 'session_id', 'text', 'created_at'],
+      where: 'server_id = ?',
+      whereArgs: [sid],
+      orderBy: 'created_at ASC',
+    );
+    return rows.map(OutboxPromptItem.fromDbMap).toList();
+  }
+
+  @override
+  Future<void> saveOutboxPrompts(List<OutboxPromptItem> items, {required String serverId}) async {
+    final sid = _normServerId(serverId);
+    final db = _db;
+    if (db == null) {
+      _memOutboxByServer[sid] = List<OutboxPromptItem>.from(items);
+      return;
+    }
+    await db.transaction((txn) async {
+      await txn.delete('outbox_prompts', where: 'server_id = ?', whereArgs: [sid]);
+      for (final item in items) {
+        await txn.insert('outbox_prompts', item.toDbMap(serverId: sid), conflictAlgorithm: ConflictAlgorithm.replace);
+      }
+    });
+  }
 }

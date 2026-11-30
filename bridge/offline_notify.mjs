@@ -1,8 +1,13 @@
 /**
  * 离线任务完成与审批等待提醒分发模块。
  *
- * 职责：持久化客户端提醒偏好，并在客户端断连（或满足时长阈值）时按需触发外部通知命令。
- * 安全约束：外部通知命令默认关闭（需通过环境变量 AGY_NOTIFY_CMD 显式配置），并强制 10s 超时保护。
+ * 职责：持久化客户端提醒偏好，并在客户端断连（含后台静默）或满足时长阈值时按需触发外部通知。
+ * 支持通道：
+ * 1) AGY_NOTIFY_CMD 外部可执行脚本（10s 超时保护）；
+ * 2) 原生 fetch 推送（8s 超时 AbortController，0 第三方依赖，默认全部关闭）：
+ *    - Bark（AGY_BARK_URL）
+ *    - ntfy（AGY_NTFY_URL + 可选 AGY_NTFY_TOKEN）
+ *    - 通用 Webhook（AGY_WEBHOOK_URL）
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -14,6 +19,7 @@ export const NOTIFY_CONFIG_PATH =
   (process.env.NOTIFY_CONFIG_PATH || '').trim() || path.join(__dirname, 'notify_config.json');
 const NOTIFY_CMD = (process.env.AGY_NOTIFY_CMD || '').trim();
 const NOTIFY_TIMEOUT_MS = 10000;
+const HTTP_NOTIFY_TIMEOUT_MS = 8000;
 
 export const DEFAULT_NOTIFY_CONFIG = Object.freeze({
   enabled: true,
@@ -108,43 +114,208 @@ export function updateNotifyConfig(params) {
 }
 
 /**
- * 非阻塞调用环境变量 AGY_NOTIFY_CMD 指定的外部通知脚本推送提醒（默认关闭，10s 超时保护）。
+ * 构造会话深链，供推送通知点击直达对应会话。
  */
-export function sendUrgentAlert(title, body, childEnv) {
-  if (!NOTIFY_CMD) return;
+export function buildSessionDeepLink(sessionId) {
+  const sid = typeof sessionId === 'string' ? sessionId.trim() : '';
+  return sid ? `agy://session/${encodeURIComponent(sid)}` : 'agy://session';
+}
+
+function encodeHttpHeaderValue(value) {
+  const str = String(value ?? '');
+  if (/^[\x20-\x7e]*$/.test(str)) return str;
+  // Fetch Headers 仅接受 ByteString；非 ASCII 标题按 RFC 2047 UTF-8 Base64 编码
+  return `=?UTF-8?B?${Buffer.from(str, 'utf8').toString('base64')}?=`;
+}
+
+async function postWithTimeout(
+  channelName,
+  rawUrl,
+  init,
+  fetchImpl = globalThis.fetch,
+  timeoutMs = HTTP_NOTIFY_TIMEOUT_MS,
+) {
+  let parsed;
   try {
-    const proc = spawn(
-      NOTIFY_CMD,
-      ['--channel', 'urgent', '--title', title, body],
-      { env: childEnv, stdio: 'ignore' },
-    );
-    const timer = setTimeout(() => {
-      try {
-        if (proc.exitCode === null && !proc.killed) {
-          proc.kill('SIGKILL');
-        }
-      } catch {
-        // 忽略超时强杀异常
-      }
-    }, NOTIFY_TIMEOUT_MS);
-    timer.unref();
-    proc.once('error', (err) => {
-      clearTimeout(timer);
-      console.error(`[offline_notify] spawn error: ${err.message}`);
-    });
-    proc.once('exit', () => {
-      clearTimeout(timer);
-    });
-    proc.unref();
-  } catch (err) {
-    console.error(`[offline_notify] dispatch failed: ${err.message}`);
+    parsed = new URL(rawUrl);
+  } catch {
+    console.error(`[offline_notify] ${channelName} URL 格式无效，已跳过`);
+    return { channel: channelName, ok: false, skipped: true };
   }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    console.error(`[offline_notify] ${channelName} 仅支持 http/https 协议，已跳过`);
+    return { channel: channelName, ok: false, skipped: true };
+  }
+  if (typeof fetchImpl !== 'function') {
+    console.error(`[offline_notify] ${channelName} 缺少 fetch 实现，已跳过`);
+    return { channel: channelName, ok: false, skipped: true };
+  }
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  timer.unref?.();
+  try {
+    const res = await fetchImpl(parsed.toString(), { ...init, signal: controller.signal });
+    if (!res.ok) {
+      console.error(`[offline_notify] ${channelName} HTTP ${res.status}`);
+      return { channel: channelName, ok: false, status: res.status };
+    }
+    return { channel: channelName, ok: true, status: res.status };
+  } catch (err) {
+    console.error(`[offline_notify] ${channelName} dispatch failed: ${err.message}`);
+    return { channel: channelName, ok: false, error: err.message };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * 通过 Node 原生 fetch 分发 Bark / ntfy / 通用 Webhook 推送（默认全关闭，8s 超时保护）。
+ */
+export async function dispatchHttpAlerts({
+  title,
+  body,
+  sessionId = '',
+  env = process.env,
+  fetchImpl = globalThis.fetch,
+  timeoutMs = HTTP_NOTIFY_TIMEOUT_MS,
+} = {}) {
+  const srcEnv = env && typeof env === 'object' ? env : process.env;
+  const barkUrl = String(srcEnv.AGY_BARK_URL || '').trim();
+  const ntfyUrl = String(srcEnv.AGY_NTFY_URL || '').trim();
+  const ntfyToken = String(srcEnv.AGY_NTFY_TOKEN || '').trim();
+  const webhookUrl = String(srcEnv.AGY_WEBHOOK_URL || '').trim();
+
+  const deepLink = buildSessionDeepLink(sessionId);
+  const tasks = [];
+
+  if (barkUrl) {
+    tasks.push(
+      postWithTimeout(
+        'bark',
+        barkUrl,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json; charset=utf-8' },
+          body: JSON.stringify({
+            title,
+            body,
+            url: deepLink,
+            group: 'Agy',
+          }),
+        },
+        fetchImpl,
+        timeoutMs,
+      ),
+    );
+  }
+
+  if (ntfyUrl) {
+    const headers = {
+      'Content-Type': 'text/plain; charset=utf-8',
+      Title: encodeHttpHeaderValue(title),
+      Click: deepLink,
+    };
+    if (ntfyToken) {
+      headers.Authorization = `Bearer ${ntfyToken}`;
+    }
+    tasks.push(
+      postWithTimeout(
+        'ntfy',
+        ntfyUrl,
+        {
+          method: 'POST',
+          headers,
+          body: String(body ?? ''),
+        },
+        fetchImpl,
+        timeoutMs,
+      ),
+    );
+  }
+
+  if (webhookUrl) {
+    tasks.push(
+      postWithTimeout(
+        'webhook',
+        webhookUrl,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json; charset=utf-8' },
+          body: JSON.stringify({
+            title,
+            body,
+            sessionId: typeof sessionId === 'string' ? sessionId : '',
+            deepLink,
+          }),
+        },
+        fetchImpl,
+        timeoutMs,
+      ),
+    );
+  }
+
+  if (tasks.length === 0) return [];
+  return Promise.all(tasks);
+}
+
+/**
+ * 非阻塞触发已配置的离线提醒通道（外部命令 AGY_NOTIFY_CMD + 原生 fetch HTTP 推送）。
+ */
+export function sendUrgentAlert(title, body, childEnv, options = {}) {
+  const env = childEnv && typeof childEnv === 'object' ? childEnv : process.env;
+  const cmd = String(env.AGY_NOTIFY_CMD ?? NOTIFY_CMD).trim();
+  if (cmd) {
+    try {
+      const proc = spawn(
+        cmd,
+        ['--channel', 'urgent', '--title', title, body],
+        { env, stdio: 'ignore' },
+      );
+      const timer = setTimeout(() => {
+        try {
+          if (proc.exitCode === null && !proc.killed) {
+            proc.kill('SIGKILL');
+          }
+        } catch {
+          // 忽略超时强杀异常
+        }
+      }, NOTIFY_TIMEOUT_MS);
+      timer.unref();
+      proc.once('error', (err) => {
+        clearTimeout(timer);
+        console.error(`[offline_notify] spawn error: ${err.message}`);
+      });
+      proc.once('exit', () => {
+        clearTimeout(timer);
+      });
+      proc.unref();
+    } catch (err) {
+      console.error(`[offline_notify] dispatch failed: ${err.message}`);
+    }
+  }
+
+  void dispatchHttpAlerts({
+    title,
+    body,
+    sessionId: options?.sessionId,
+    env,
+    fetchImpl: options?.fetchImpl,
+    timeoutMs: options?.timeoutMs,
+  });
 }
 
 /**
  * session/prompt 响应返回时按配置决定是否推送完成提醒。
  */
-export function maybeNotifyPromptDone({ sessionId, sessionTitle, durationSec, isDisconnected, childEnv }) {
+export function maybeNotifyPromptDone({
+  sessionId,
+  sessionTitle,
+  durationSec,
+  isDisconnected,
+  childEnv,
+  fetchImpl,
+}) {
   const cfg = currentConfig;
   if (!cfg.enabled) return false;
   if (cfg.onlyWhenDisconnected && !isDisconnected) return false;
@@ -152,20 +323,33 @@ export function maybeNotifyPromptDone({ sessionId, sessionTitle, durationSec, is
 
   const sessLabel = sessionTitle || (sessionId ? sessionId.slice(0, 8) : '当前会话');
   const durText = durationSec >= 1 ? `${Math.round(durationSec)}s` : `${durationSec.toFixed(1)}s`;
-  sendUrgentAlert('✅ Agy 回复已完成', `会话：${sessLabel}\n耗时：${durText}`, childEnv);
+  sendUrgentAlert('✅ Agy 回复已完成', `会话：${sessLabel}\n耗时：${durText}`, childEnv, {
+    sessionId,
+    fetchImpl,
+  });
   return true;
 }
 
 /**
  * session/request_permission 到达时按配置决定是否推送权限审批提醒。
  */
-export function maybeNotifyPermissionRequest({ sessionId, sessionTitle, toolTitle, isDisconnected, childEnv }) {
+export function maybeNotifyPermissionRequest({
+  sessionId,
+  sessionTitle,
+  toolTitle,
+  isDisconnected,
+  childEnv,
+  fetchImpl,
+}) {
   const cfg = currentConfig;
   if (!cfg.enabled) return false;
   if (cfg.onlyWhenDisconnected && !isDisconnected) return false;
 
   const sessLabel = sessionTitle || (sessionId ? sessionId.slice(0, 8) : '当前会话');
   const toolLabel = typeof toolTitle === 'string' && toolTitle.trim() ? toolTitle.trim() : '需要权限审批';
-  sendUrgentAlert('⚠️ Agy 需要权限审批', `会话：${sessLabel}\n操作：${toolLabel}`, childEnv);
+  sendUrgentAlert('⚠️ Agy 需要权限审批', `会话：${sessLabel}\n操作：${toolLabel}`, childEnv, {
+    sessionId,
+    fetchImpl,
+  });
   return true;
 }

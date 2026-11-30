@@ -16,6 +16,7 @@ const execFileAsync = promisify(execFile);
 const MAX_READ_BYTES = 200 * 1024;
 const MAX_DIFF_FILE_BYTES = 120 * 1024;
 const MAX_DIFF_FILES = 30;
+const DIFF_CONCURRENCY = 4;
 const MAX_LIST_FILES = 1500;
 const LIST_CACHE_TTL_MS = 10000;
 
@@ -127,6 +128,7 @@ export async function listWorkspaceFiles({ cwd, query = '', limit = 50 } = {}) {
       try {
         entries = await fsp.readdir(absDir, { withFileTypes: true });
       } catch {
+        // 单目录读取失败（如权限受限或瞬时删除）时跳过
         continue;
       }
       entries.sort((a, b) => a.name.localeCompare(b.name));
@@ -218,7 +220,150 @@ export async function readWorkspaceFile({ cwd, filePath } = {}) {
 }
 
 /**
- * 读取工作区当前 Git 分支、变更文件清单及前后对比 Diff（0 Token）。
+ * 使用固定并发上限执行异步任务列表，避免大量子进程同时拉起。
+ */
+async function runWithConcurrency(items, concurrency, worker) {
+  if (!items.length) return;
+  const limit = Math.max(1, Math.min(concurrency, items.length));
+  let cursor = 0;
+  const runners = Array.from({ length: limit }, async () => {
+    while (cursor < items.length) {
+      const idx = cursor;
+      cursor += 1;
+      await worker(items[idx], idx);
+    }
+  });
+  await Promise.all(runners);
+}
+
+async function readAheadBehind(repoRoot) {
+  try {
+    const out = (await runGit(repoRoot, ['rev-list', '--left-right', '--count', '@{u}...HEAD'], 4000)).trim();
+    const parts = out.split(/\s+/);
+    if (parts.length >= 2) {
+      const behind = Number.parseInt(parts[0], 10);
+      const ahead = Number.parseInt(parts[1], 10);
+      return {
+        ahead: Number.isFinite(ahead) && ahead > 0 ? ahead : 0,
+        behind: Number.isFinite(behind) && behind > 0 ? behind : 0,
+      };
+    }
+  } catch {
+    // 当前分支未配置 upstream 或尚无提交时回落 0/0
+  }
+  return { ahead: 0, behind: 0 };
+}
+
+async function readRecentCommits(repoRoot) {
+  try {
+    const out = await runGit(repoRoot, ['log', '-n', '5', '--format=%h%x1f%s%x1f%cr'], 4000);
+    const commits = [];
+    for (const line of out.split(/\r?\n/)) {
+      if (!line) continue;
+      const [hash = '', subject = '', relativeTime = ''] = line.split('\x1f');
+      if (!hash) continue;
+      commits.push({
+        hash: hash.trim(),
+        subject: subject.trim(),
+        relativeTime: relativeTime.trim(),
+      });
+    }
+    return commits;
+  } catch {
+    // 空仓库或尚无提交历史时返回空数组
+    return [];
+  }
+}
+
+async function readGitWorktrees(repoRoot) {
+  try {
+    const out = await runGit(repoRoot, ['worktree', 'list', '--porcelain'], 4000);
+    const blocks = out.trim().split(/\r?\n\r?\n/);
+    const worktrees = [];
+    for (let idx = 0; idx < blocks.length; idx += 1) {
+      const block = blocks[idx];
+      if (!block.trim()) continue;
+      let wtPath = '';
+      let head = '';
+      let branch = '';
+      let isDetached = false;
+      for (const rawLine of block.split(/\r?\n/)) {
+        const line = rawLine.trim();
+        if (line.startsWith('worktree ')) {
+          wtPath = line.slice(9).trim();
+        } else if (line.startsWith('HEAD ')) {
+          head = line.slice(5).trim();
+        } else if (line.startsWith('branch ')) {
+          branch = line.slice(7).trim().replace(/^refs\/heads\//, '');
+        } else if (line === 'detached') {
+          isDetached = true;
+        } else if (line === 'bare' && !branch) {
+          branch = 'bare';
+        }
+      }
+      if (!wtPath || isBlockedAbsolutePath(wtPath)) {
+        continue;
+      }
+      worktrees.push({
+        path: wtPath,
+        branch: branch || (isDetached ? 'detached' : ''),
+        head,
+        isMain: idx === 0,
+      });
+    }
+    return worktrees;
+  } catch {
+    // 兼容旧版 git 或 worktree 列表读取失败场景
+    return [];
+  }
+}
+
+async function loadFileDiffEntry(repoRoot, { relPath, status }) {
+  let oldText = null;
+  let newText = null;
+  if (status !== 'untracked' && status !== 'added') {
+    try {
+      const headContent = await runGit(repoRoot, ['show', `HEAD:${relPath}`], 4000);
+      if (Buffer.byteLength(headContent, 'utf8') <= MAX_DIFF_FILE_BYTES && !headContent.includes('\u0000')) {
+        oldText = headContent;
+      }
+    } catch {
+      // HEAD 中不存在该文件或命令超时时回落空基准
+      oldText = null;
+    }
+  }
+  if (status !== 'deleted') {
+    try {
+      const abs = path.join(repoRoot, relPath);
+      const realAbs = await fsp.realpath(abs);
+      const realRel = path.relative(repoRoot, realAbs).replace(/\\/g, '/');
+      if (
+        !realRel.startsWith('..') &&
+        !path.isAbsolute(realRel) &&
+        !isBlockedAbsolutePath(realAbs) &&
+        !isSensitiveRelativePath(realRel)
+      ) {
+        const st = await fsp.stat(realAbs);
+        if (st.isFile() && st.size <= MAX_DIFF_FILE_BYTES) {
+          const buf = await fsp.readFile(realAbs);
+          if (!buf.includes(0)) {
+            newText = buf.toString('utf8');
+          }
+        }
+      }
+    } catch {
+      // 工作区文件不可读或越界时跳过新版内容
+      newText = null;
+    }
+  }
+  if (oldText !== null || newText !== null) {
+    return { path: relPath, oldText, newText };
+  }
+  return null;
+}
+
+/**
+ * 读取工作区当前 Git 分支、同步差值、近期提交、Worktree 与变更文件对比 Diff（0 Token）。
  */
 export async function getWorkspaceGitStatus({ cwd } = {}) {
   const root = await resolveSafeCwd(cwd);
@@ -226,34 +371,41 @@ export async function getWorkspaceGitStatus({ cwd } = {}) {
   try {
     repoRoot = (await runGit(root, ['rev-parse', '--show-toplevel'])).trim();
   } catch {
+    // 非 Git 仓库时返回统一只读空结构
     return {
       cwd: root,
       isRepo: false,
       branch: '',
       dirtyCount: 0,
       untrackedCount: 0,
+      ahead: 0,
+      behind: 0,
+      recentCommits: [],
+      worktrees: [],
       files: [],
       diffs: [],
     };
   }
 
-  let branch = '';
-  try {
-    branch = (await runGit(repoRoot, ['rev-parse', '--abbrev-ref', 'HEAD'])).trim();
-  } catch {
-    branch = 'HEAD';
-  }
-
-  const porcelain = await runGit(repoRoot, [
-    '-c',
-    'core.quotepath=false',
-    'status',
-    '--porcelain=v1',
-    '-uall',
+  const [branch, porcelain, aheadBehind, recentCommits, worktrees] = await Promise.all([
+    runGit(repoRoot, ['rev-parse', '--abbrev-ref', 'HEAD'])
+      .then((out) => out.trim())
+      .catch(() => 'HEAD'),
+    runGit(repoRoot, [
+      '-c',
+      'core.quotepath=false',
+      'status',
+      '--porcelain=v1',
+      '-uall',
+    ]),
+    readAheadBehind(repoRoot),
+    readRecentCommits(repoRoot),
+    readGitWorktrees(repoRoot),
   ]);
+
   const lines = porcelain.split('\n').filter((l) => l.length >= 4);
   const files = [];
-  const diffs = [];
+  const diffTargets = [];
   let untrackedCount = 0;
 
   for (const line of lines) {
@@ -280,48 +432,16 @@ export async function getWorkspaceGitStatus({ cwd } = {}) {
     }
 
     files.push({ path: relPath, status });
-
-    if (diffs.length < MAX_DIFF_FILES) {
-      let oldText = null;
-      let newText = null;
-      if (status !== 'untracked' && status !== 'added') {
-        try {
-          const headContent = await runGit(repoRoot, ['show', `HEAD:${relPath}`], 4000);
-          if (Buffer.byteLength(headContent, 'utf8') <= MAX_DIFF_FILE_BYTES && !headContent.includes('\u0000')) {
-            oldText = headContent;
-          }
-        } catch {
-          oldText = null;
-        }
-      }
-      if (status !== 'deleted') {
-        try {
-          const abs = path.join(repoRoot, relPath);
-          const realAbs = await fsp.realpath(abs);
-          const realRel = path.relative(repoRoot, realAbs).replace(/\\/g, '/');
-          if (
-            !realRel.startsWith('..') &&
-            !path.isAbsolute(realRel) &&
-            !isBlockedAbsolutePath(realAbs) &&
-            !isSensitiveRelativePath(realRel)
-          ) {
-            const st = await fsp.stat(realAbs);
-            if (st.isFile() && st.size <= MAX_DIFF_FILE_BYTES) {
-              const buf = await fsp.readFile(realAbs);
-              if (!buf.includes(0)) {
-                newText = buf.toString('utf8');
-              }
-            }
-          }
-        } catch {
-          newText = null;
-        }
-      }
-      if (oldText !== null || newText !== null) {
-        diffs.push({ path: relPath, oldText, newText });
-      }
+    if (diffTargets.length < MAX_DIFF_FILES) {
+      diffTargets.push({ slot: diffTargets.length, relPath, status });
     }
   }
+
+  const diffSlots = new Array(diffTargets.length).fill(null);
+  await runWithConcurrency(diffTargets, DIFF_CONCURRENCY, async (target) => {
+    diffSlots[target.slot] = await loadFileDiffEntry(repoRoot, target);
+  });
+  const diffs = diffSlots.filter(Boolean);
 
   return {
     cwd: repoRoot,
@@ -329,6 +449,10 @@ export async function getWorkspaceGitStatus({ cwd } = {}) {
     branch,
     dirtyCount: files.length,
     untrackedCount,
+    ahead: aheadBehind.ahead,
+    behind: aheadBehind.behind,
+    recentCommits,
+    worktrees,
     files,
     diffs,
   };

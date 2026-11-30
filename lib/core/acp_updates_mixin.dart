@@ -65,9 +65,14 @@ mixin _AcpUpdatesMixin on _AppControllerState {
     _notifySafe();
   }
 
-  /// 若当前会话开启流层软免审且非用户选择题，则自动回 `allow_once` 并返回 true。
+  /// 若当前会话开启流层软免审且非用户选择题、非高危破坏性命令，则自动回 `allow_once` 并返回 true。
   bool _tryAutoApprovePermission(PermissionRequestItem req) {
     if (req.isUserQuestion) return false;
+    final risk = assessPermissionRisk(req);
+    if (risk.level == CommandRiskLevel.critical) {
+      _addLog('WARN', '高危操作拒绝自动放行: ${req.title} (${risk.reason})');
+      return false;
+    }
     if (!isSessionAutoApprove(req.sessionId)) return false;
     PermissionOptionItem? allowOnce;
     for (final opt in req.options) {
@@ -113,6 +118,7 @@ mixin _AcpUpdatesMixin on _AppControllerState {
         body: req.title.isNotEmpty
             ? req.title
             : (req.isUserQuestion ? '请返回应用选择答案' : '请返回应用确认操作权限'),
+        payload: req.sessionId,
       ));
     }
   }
@@ -128,6 +134,7 @@ mixin _AcpUpdatesMixin on _AppControllerState {
         id: _notifySeq++,
         title: '需要回答问题',
         body: req.message.isNotEmpty ? req.message : '请返回应用完成表单选择',
+        payload: req.sessionId,
       ));
     }
   }
@@ -656,21 +663,17 @@ mixin _AcpUpdatesMixin on _AppControllerState {
         break;
 
       case 'available_commands_update':
-        final cmds = update['availableCommands'];
-        if (cmds is List && cmds.isNotEmpty) {
-          final parsed = <SlashCommandOption>[];
-          for (final c in cmds) {
-            if (c is Map<String, dynamic> &&
-                (c['name'] as String?)?.isNotEmpty == true) {
-              final name = c['name'] as String;
-              parsed.add(SlashCommandOption(
-                name: name,
-                description: (c['description'] as String?) ?? '',
-              ));
-            }
-          }
-          if (parsed.isNotEmpty) slashCommands = parsed;
-        }
+        final parsed = parseAvailableCommandsUpdate(update);
+        if (parsed.isNotEmpty) slashCommands = parsed;
+        break;
+
+      case 'prompt_suggestions_update':
+        _handlePromptSuggestions(update, fallbackSid: sid);
+        break;
+
+      case 'session_notice':
+      case 'bridge_notice':
+        _handleBridgeNotice(update);
         break;
 
       case 'current_mode_update':

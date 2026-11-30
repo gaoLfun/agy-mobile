@@ -1,3 +1,6 @@
+/// 聊天底部输入栏、离线待发折叠条与横滑快捷胶囊条组件。
+library;
+
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/acp_models.dart';
@@ -36,6 +39,9 @@ class ComposerBar extends StatelessWidget {
   final VoidCallback onTapAllCommands;
   final VoidCallback onTapQuickPrompts;
   final ValueChanged<String> onInputChanged;
+  final List<OutboxPromptItem> outboxItems;
+  final ValueChanged<String>? onRemoveOutboxItem;
+  final VoidCallback? onFlushOutbox;
 
   const ComposerBar({
     super.key,
@@ -65,6 +71,9 @@ class ComposerBar extends StatelessWidget {
     required this.onTapAllCommands,
     required this.onTapQuickPrompts,
     required this.onInputChanged,
+    this.outboxItems = const [],
+    this.onRemoveOutboxItem,
+    this.onFlushOutbox,
   });
 
   void _confirmCompact(BuildContext context, int pct) {
@@ -143,6 +152,15 @@ class ComposerBar extends StatelessWidget {
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
+              if (outboxItems.isNotEmpty) ...[
+                OutboxPromptsStrip(
+                  items: outboxItems,
+                  isConnected: controller.isConnected,
+                  onRemove: onRemoveOutboxItem,
+                  onFlush: onFlushOutbox,
+                ),
+                const SizedBox(height: 6),
+              ],
               if (queued.isNotEmpty) ...[
                 QueuedPromptsStrip(
                   items: queued,
@@ -461,6 +479,42 @@ class ComposerBar extends StatelessWidget {
                   ),
                 ),
               ],
+              if (!controller.isConnected &&
+                  (pendingImages.isNotEmpty || pendingFiles.isNotEmpty)) ...[
+                const SizedBox(height: 6),
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 5,
+                  ),
+                  decoration: BoxDecoration(
+                    color: theme.colorScheme.surfaceContainerHighest
+                        .withValues(alpha: 0.65),
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                  child: Row(
+                    children: [
+                      Icon(
+                        Icons.info_outline_rounded,
+                        size: 14,
+                        color: theme.colorScheme.onSurfaceVariant,
+                      ),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: Text(
+                          '当前离线，暂仅支持纯文本离线暂存',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: theme.textTheme.labelSmall?.copyWith(
+                            color: theme.colorScheme.onSurfaceVariant,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
               const SizedBox(height: 6),
               Row(
                 crossAxisAlignment: CrossAxisAlignment.end,
@@ -525,9 +579,10 @@ class ComposerBar extends StatelessWidget {
                   ValueListenableBuilder<TextEditingValue>(
                     valueListenable: inputController,
                     builder: (context, value, _) {
-                      final hasContent = value.text.trim().isNotEmpty ||
-                          pendingImages.isNotEmpty ||
-                          pendingFiles.isNotEmpty;
+                      final hasText = value.text.trim().isNotEmpty;
+                      final hasAttachments =
+                          pendingImages.isNotEmpty || pendingFiles.isNotEmpty;
+                      final hasContent = hasText || hasAttachments;
                       if (controller.isSending) {
                         return Row(
                           mainAxisSize: MainAxisSize.min,
@@ -583,12 +638,31 @@ class ComposerBar extends StatelessWidget {
                           ],
                         );
                       }
+                      if (!controller.isConnected &&
+                          hasText &&
+                          !hasAttachments) {
+                        return SizedBox(
+                          width: 40,
+                          height: 40,
+                          child: IconButton.filledTonal(
+                            padding: EdgeInsets.zero,
+                            tooltip: '离线暂存待发',
+                            onPressed: onSend,
+                            icon: const Icon(
+                              Icons.schedule_send_rounded,
+                              size: 20,
+                            ),
+                          ),
+                        );
+                      }
                       return SizedBox(
                         width: 40,
                         height: 40,
                         child: IconButton.filled(
                           padding: EdgeInsets.zero,
-                          tooltip: '发送',
+                          tooltip: (!controller.isConnected && hasAttachments)
+                              ? '暂仅支持纯文本离线暂存'
+                              : '发送',
                           onPressed:
                               (controller.isConnected && hasContent)
                                   ? onSend

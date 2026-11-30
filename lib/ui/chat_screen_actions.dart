@@ -1,7 +1,85 @@
 part of 'chat_screen.dart';
 
-/// 聊天页独立交互动作（语音听写、Deep Link 唤起、附件预算校验、导出与页面跳转）。
+/// 聊天页独立交互动作（语音听写、Deep Link/本地通知直达、后台宽限、附件校验与页面跳转）。
 extension _ChatScreenActions on _ChatScreenState {
+  void _initNativeAndNoticeHooks() {
+    setNativeVoiceCallbacks(
+      onResult: _handleVoiceResult,
+      onError: _handleVoiceError,
+      onStopped: _handleVoiceStopped,
+    );
+    setNativeDeepLinkCallback(_handleDeepLink);
+    setBackgroundGraceExpiringHandler(
+      () => unawaited(widget.controller.handleBackgroundGraceExpiring()),
+    );
+    final notifier = widget.controller.notifier;
+    notifier.setOnNotificationTap((sid) {
+      if (mounted) {
+        unawaited(widget.controller.queueDeepLinkSession(sid));
+      }
+    });
+    final initialPayload = notifier.initialPayload;
+    if (initialPayload != null && initialPayload.trim().isNotEmpty) {
+      unawaited(widget.controller.queueDeepLinkSession(initialPayload));
+    }
+    unawaited(_checkInitialDeepLink());
+  }
+
+  void _disposeNativeHooks() {
+    setNativeVoiceCallbacks();
+    setNativeDeepLinkCallback(null);
+    setBackgroundGraceExpiringHandler(null);
+    widget.controller.notifier.setOnNotificationTap(null);
+  }
+
+  void _consumeControllerNotice() {
+    final notice = widget.controller.latestNoticeMessage;
+    if (notice == null || notice.trim().isEmpty) return;
+    widget.controller.clearLatestNotice();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(notice), duration: const Duration(seconds: 4)),
+      );
+    });
+  }
+
+  Widget _buildPromptSuggestionsBar(AppController ctrl) {
+    final items = ctrl.activePromptSuggestions;
+    if (items.isEmpty || ctrl.isSending) return const SizedBox.shrink();
+    final theme = Theme.of(context);
+    return Container(
+      height: 36,
+      padding: const EdgeInsets.symmetric(horizontal: 10),
+      alignment: Alignment.centerLeft,
+      child: ListView.separated(
+        scrollDirection: Axis.horizontal,
+        itemCount: items.length,
+        separatorBuilder: (_, _) => const SizedBox(width: 6),
+        itemBuilder: (_, idx) {
+          final item = items[idx];
+          return ActionChip(
+            visualDensity: VisualDensity.compact,
+            avatar: Icon(
+              Icons.auto_awesome_outlined,
+              size: 14,
+              color: theme.colorScheme.primary,
+            ),
+            label: Text(
+              item.label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            ),
+            onPressed: () {
+              _hapticSelect();
+              _fillInput(item.prompt, focus: true);
+            },
+          );
+        },
+      ),
+    );
+  }
+
   Future<void> _checkInitialDeepLink() async {
     final link = await consumeInitialDeepLink();
     if (!mounted || link == null || link.trim().isEmpty) return;
@@ -12,6 +90,17 @@ extension _ChatScreenActions on _ChatScreenState {
 
   void _handleDeepLink(String rawUrl) {
     if (!mounted) return;
+    final parsed = parseDeepLink(rawUrl);
+    if (parsed?.action == DeepLinkAction.openSession &&
+        parsed?.sessionId != null) {
+      unawaited(
+        widget.controller.queueDeepLinkSession(
+          parsed!.sessionId!,
+          host: parsed.host,
+        ),
+      );
+      return;
+    }
     unawaited(
       showDeepLinkImportDialog(
         context: context,

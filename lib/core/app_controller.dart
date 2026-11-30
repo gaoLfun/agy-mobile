@@ -8,41 +8,33 @@ import 'package:flutter/foundation.dart';
 import 'acp_client.dart';
 import 'acp_models.dart';
 import 'acp_parsers.dart';
+import 'command_risk.dart';
+import 'deep_link_router.dart';
 import 'local_notifier.dart';
 import 'local_store.dart';
 import 'local_store_search.dart';
+import 'outbox_mixin.dart';
 import 'ws_transport.dart';
 
 export 'acp_models.dart'
     show
-        AccountQuotaItem,
-        AccountQuotaReport,
-        AppPreferences,
-        BookmarkedMessage,
-        BridgeNotifyConfig,
-        CrossSessionSearchHit,
-        DiffStat,
-        ElicitationField,
-        ElicitationFieldType,
-        ElicitationOption,
-        ElicitationRequestItem,
-        FileDiffItem,
-        MessageBlock,
-        MessageBlockKind,
-        ModelUsageStat,
-        PlanStepItem,
-        QueuedPromptItem,
-        ServerProfile,
-        SessionProjectGroup,
-        SessionRunStatus,
-        ToolDetailType,
-        ToolStructuredDetail,
-        UsageStatsReport;
+        AccountQuotaItem, AccountQuotaReport, AppPreferences, BookmarkedMessage,
+        BridgeNotifyConfig, CrossSessionSearchHit, DiffStat, ElicitationField,
+        ElicitationFieldType, ElicitationOption, ElicitationRequestItem,
+        FileDiffItem, MessageBlock, MessageBlockKind, ModelUsageStat,
+        OutboxPromptItem, PlanStepItem, PromptSuggestionItem, QueuedPromptItem,
+        ServerProfile, SessionProjectGroup, SessionRunStatus, ToolDetailType,
+        ToolStructuredDetail, UsageStatsReport;
+export 'command_risk.dart'
+    show CommandRiskAssessment, CommandRiskLevel, assessPermissionRisk;
+export 'deep_link_router.dart'
+    show DeepLinkAction, DeepLinkRouter, ParsedDeepLink, parseDeepLink;
 export 'local_notifier.dart'
     show DeviceLocalNotifier, LocalNotifier, NoopLocalNotifier;
 
 part 'acp_updates_mixin.dart';
 part 'session_sync_mixin.dart';
+part 'session_resilience_mixin.dart';
 part 'server_profile_mixin.dart';
 part 'workspace_extras_mixin.dart';
 
@@ -54,6 +46,7 @@ abstract class _AppControllerState extends ChangeNotifier {
   final LocalStore store;
   final LocalNotifier notifier;
   late final AcpClient client;
+  late final OutboxManager outbox;
 
   ServerConfig config = const ServerConfig();
   String token = '';
@@ -63,6 +56,8 @@ abstract class _AppControllerState extends ChangeNotifier {
 
   ConnectionPhase phase = ConnectionPhase.disconnected;
   String? errorMessage;
+  String? autoReconnectPausedReason;
+  String? latestNoticeMessage;
   AcpInitializeInfo? initInfo;
 
   List<SessionSummary> sessions = const [];
@@ -72,8 +67,12 @@ abstract class _AppControllerState extends ChangeNotifier {
   final Map<String, DateTime> _loadTailWindowUntil = {};
   final Map<String, Timer> _loadTailFinalizeTimers = {};
   final Map<String, List<PlanStepItem>> _planBySession = {};
+  final Map<String, List<PromptSuggestionItem>> _promptSuggestionsBySession = {};
   final List<ElicitationRequestItem> _elicitationQueue = [];
   final Set<String> _autoApproveSessions = {};
+  ({String sessionId, String? host})? _pendingDeepLinkSession;
+  String? _loadedOutboxServerId;
+  bool _bootstrapped = false;
   Duration loadReplayQuietPeriod = const Duration(milliseconds: 200);
   AccountQuotaReport? accountQuota;
   bool isLoadingQuota = false;
@@ -245,6 +244,12 @@ abstract class _AppControllerState extends ChangeNotifier {
     String? explicitSessionId,
     bool forceRefresh = false,
   ]);
+  void _scheduleReconnect();
+  Future<void> _ensureOutboxLoaded();
+  Future<int> flushActiveOutbox();
+  Future<void> _consumePendingDeepLinkSession();
+  void _handleBridgeNotice(Map<String, dynamic> params);
+  void _handlePromptSuggestions(Map<String, dynamic> params, {String? fallbackSid});
   Future<void> _refreshActiveContextUsage(String sid);
   Future<void> refreshBridgeNotifyConfig();
   Future<void> refreshWorkspaceFiles({bool force = false});
@@ -324,6 +329,7 @@ class AppController extends _AppControllerState
     with
         _AcpUpdatesMixin,
         _SessionSyncMixin,
+        _SessionResilienceMixin,
         _ServerProfileMixin,
         _WorkspaceExtrasMixin {
   AppController({
@@ -331,6 +337,11 @@ class AppController extends _AppControllerState
     LocalNotifier? notifier,
     AcpWebSocketConnector? connector,
   }) : super(notifier: notifier ?? DeviceLocalNotifier()) {
+    outbox = OutboxManager(
+      store: store,
+      serverIdResolver: () => _currentServerId,
+      onChanged: _notifySafe,
+    );
     client = AcpClient(
       connector: connector,
       onLog: _addLog,
@@ -341,10 +352,19 @@ class AppController extends _AppControllerState
       onBridgeRestarted: _handleBridgeRestarted,
       onBridgeSessionStatus: _handleBridgeSessionStatus,
       onBridgeTurnFinished: _handleBridgeTurnFinished,
+      onBridgeNotice: _handleBridgeNotice,
+      onPromptSuggestions: (p) => _handlePromptSuggestions(p),
       onDisconnected: _handleDisconnected,
       onRawFrame: _handleRawFrame,
     );
   }
+
+  /// 当前活跃会话的离线纯文本待发消息列表。
+  List<OutboxPromptItem> get activeOutboxItems =>
+      outbox.outboxForSession(activeSessionId);
+
+  /// 删除单条离线待发消息并持久化。
+  Future<bool> removeOutboxItem(String id) => outbox.removeOutboxItem(id);
 
   List<QueuedPromptItem> get queuedPrompts {
     final sid = activeSessionId;
@@ -378,6 +398,8 @@ class AppController extends _AppControllerState
       config = await store.loadConfig();
       token = await store.loadToken();
     }
+    await _applyBootstrapDeepLinkServerMatch();
+    await _ensureOutboxLoaded();
 
     _syncedSessionUpdatedAt = Map<String, int>.from(
       await store.loadSyncedUpdatedAt(serverId: _currentServerId),
@@ -408,6 +430,8 @@ class AppController extends _AppControllerState
         _messagesBySession[lastSid] = cached;
       }
     }
+    await _applyBootstrapDeepLinkSession();
+    _bootstrapped = true;
     _notifySafe();
     if (config.isConfigured) {
       unawaited(connectAndSync());
@@ -540,7 +564,19 @@ class AppController extends _AppControllerState
     }
 
     if (!isConnected) {
-      errorMessage = '当前未连接到服务器';
+      if (images.isEmpty && files.isEmpty && activeSessionId != null) {
+        final item = await outbox.enqueueOutbox(sid, text);
+        if (item != null) {
+          unawaited(store.saveDraft(sid, '', serverId: _currentServerId));
+          errorMessage = null;
+          _addLog('INFO', '当前离线，已暂存消息至会话 $sid 离线发件箱');
+          _notifySafe();
+        }
+        return;
+      }
+      errorMessage = images.isNotEmpty || files.isNotEmpty
+          ? '当前离线，暂仅支持纯文本离线暂存'
+          : '当前未连接到服务器';
       _notifySafe();
       return;
     }
@@ -569,7 +605,7 @@ class AppController extends _AppControllerState
     }
   }
 
-  Future<void> _sendSingleTurn(
+  Future<({bool succeeded, bool acceptedRemotely})> _sendSingleTurn(
     String sid,
     String text, {
     List<ChatImageAttachment> images = const [],
@@ -588,7 +624,7 @@ class AppController extends _AppControllerState
       if (!ok) {
         errorMessage = '会话恢复失败，请重试或点击重新加载历史';
         _notifySafe();
-        return;
+        return (succeeded: false, acceptedRemotely: false);
       }
     }
 
@@ -710,42 +746,7 @@ class AppController extends _AppControllerState
       }
       _localPromptInFlight.remove(sid);
     }
-  }
-
-  Future<void> cancelCurrentTurn() async {
-    final sid = activeSessionId;
-    if (sid == null || !isConnected) return;
-    // 主动停止时暂停自动续发剩余排队消息，保留排队条交由用户决策
-    _cancelledSessions.add(sid);
-    await client.cancelTurn(sid);
-    _addLog('INFO', '已请求中断当前回复');
-  }
-
-  bool _hasTurnReply(List<ChatMessage> list, String userMsgId) {
-    final idx = list.indexWhere((m) => m.id == userMsgId);
-    if (idx < 0) return false;
-    for (var i = idx + 1; i < list.length; i++) {
-      final m = list[i];
-      if (m.role == ChatRole.assistant &&
-          (m.text.isNotEmpty ||
-              m.thinking.isNotEmpty ||
-              m.toolCalls.isNotEmpty ||
-              m.isCompaction ||
-              m.blocks.isNotEmpty)) {
-        return true;
-      }
-    }
-    return false;
-  }
-
-  void _appendSendError(List<ChatMessage> list, Object error) {
-    _addLog('ERROR', '发送消息失败: $error');
-    list.add(ChatMessage(
-      id: 'sys-${DateTime.now().millisecondsSinceEpoch}-${_msgSeq++}',
-      role: ChatRole.system,
-      text: '发送失败：$error',
-      createdAt: DateTime.now(),
-    ));
+    return (succeeded: turnSucceeded, acceptedRemotely: stillRunningRemotely);
   }
 
   @override
@@ -759,6 +760,7 @@ class AppController extends _AppControllerState
     _loadTailFinalizeTimers.clear();
     _loadTailWindowUntil.clear();
     preferencesNotifier.dispose();
+    outbox.dispose();
     unawaited(client.disconnect(silent: true));
     super.dispose();
   }
