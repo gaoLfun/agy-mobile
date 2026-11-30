@@ -13,6 +13,7 @@ import 'deep_link_router.dart';
 import 'local_notifier.dart';
 import 'local_store.dart';
 import 'local_store_search.dart';
+import 'native_bridge.dart';
 import 'outbox_mixin.dart';
 import 'ws_transport.dart';
 
@@ -94,6 +95,9 @@ abstract class _AppControllerState extends ChangeNotifier {
   Set<String> pinnedSessionIds = const {};
   Map<String, String> sessionAliases = const {};
   Set<String> archivedSessionIds = const {};
+  Set<String> draftSessionIds = const {};
+  List<String> recentSessionIds = const [];
+  bool _lastKeepAwakeApplied = false;
 
   /// 轻量应用偏好通知器：供 MaterialApp 独立监听主题与字号，避免流式吐字重建根树。
   final ValueNotifier<AppPreferences> preferencesNotifier =
@@ -196,6 +200,7 @@ abstract class _AppControllerState extends ChangeNotifier {
 
   void _notifySafe() {
     if (!_disposed) {
+      _syncKeepScreenAwake();
       notifyListeners();
     }
   }
@@ -265,6 +270,8 @@ abstract class _AppControllerState extends ChangeNotifier {
   void _finalizeMessageList(List<ChatMessage>? list);
   void _finalizeTurnMetrics(String sid);
   void _recordSyncedUpdatedAt(String sid, {int? overrideMs});
+  void _syncKeepScreenAwake();
+  void _recordRecentSession(String? sid);
 
   bool isSessionSending(String sid) =>
       _sendingSessionIds.contains(sid) ||
@@ -422,15 +429,11 @@ class AppController extends _AppControllerState
     final lastSid = await store.loadLastSessionId(serverId: _currentServerId);
     if (lastSid != null && lastSid.isNotEmpty) {
       activeSessionId = lastSid;
-      final cached = await store.loadMessages(
-        lastSid,
-        serverId: _currentServerId,
-      );
-      if (cached.isNotEmpty) {
-        _messagesBySession[lastSid] = cached;
-      }
+      final cached = await store.loadMessages(lastSid, serverId: _currentServerId);
+      if (cached.isNotEmpty) _messagesBySession[lastSid] = cached;
     }
     await _applyBootstrapDeepLinkSession();
+    await _reloadNavigationState();
     _bootstrapped = true;
     _notifySafe();
     if (config.isConfigured) {
@@ -559,6 +562,7 @@ class AppController extends _AppControllerState
         ),
       );
       unawaited(store.saveDraft(sid, '', serverId: _currentServerId));
+      _setSessionHasDraft(sid, false);
       _notifySafe();
       return;
     }
@@ -568,6 +572,7 @@ class AppController extends _AppControllerState
         final item = await outbox.enqueueOutbox(sid, text);
         if (item != null) {
           unawaited(store.saveDraft(sid, '', serverId: _currentServerId));
+          _setSessionHasDraft(sid, false);
           errorMessage = null;
           _addLog('INFO', '当前离线，已暂存消息至会话 $sid 离线发件箱');
           _notifySafe();
@@ -646,6 +651,7 @@ class AppController extends _AppControllerState
     _notifySafe();
     unawaited(store.saveMessages(sid, list, serverId: _currentServerId));
     unawaited(store.saveDraft(sid, '', serverId: _currentServerId));
+    _setSessionHasDraft(sid, false);
 
     var turnSucceeded = false;
     var stillRunningRemotely = false;
@@ -750,8 +756,23 @@ class AppController extends _AppControllerState
   }
 
   @override
+  Future<void> switchServer(String serverId) async {
+    final willSwitch =
+        serverProfiles.any((p) => p.id == serverId) && activeServerId != serverId;
+    if (willSwitch) {
+      draftSessionIds = const {};
+      recentSessionIds = const [];
+    }
+    await super.switchServer(serverId);
+    if (_disposed || !willSwitch) return;
+    await _reloadNavigationState();
+    _notifySafe();
+  }
+
+  @override
   void dispose() {
     _disposed = true;
+    _syncKeepScreenAwake();
     _reconnectTimer?.cancel();
     _streamNotifyTimer?.cancel();
     for (final t in _loadTailFinalizeTimers.values) {

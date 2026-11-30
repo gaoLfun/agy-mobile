@@ -10,6 +10,8 @@ import 'package:material_ui/material_ui.dart';
 import '../core/acp_models.dart';
 import '../core/app_controller.dart';
 import '../core/native_share.dart';
+import '../core/snippet_cursor.dart';
+import '../core/tts_service.dart';
 import 'bookmarks_screen.dart';
 import 'session_drawer.dart';
 import 'settings_screen.dart';
@@ -22,16 +24,20 @@ import 'widgets/combined_model_sheet.dart';
 import 'widgets/composer_bar.dart';
 import 'widgets/composer_sheets.dart';
 import 'widgets/context_quota_sheet.dart';
+import 'widgets/conversation_outline_sheet.dart';
 import 'widgets/elicitation_banner.dart';
 import 'widgets/expanded_composer_sheet.dart';
 import 'widgets/global_search_sheet.dart';
 import 'widgets/permission_sheet.dart';
 import 'widgets/plan_progress_bar.dart';
+import 'widgets/recent_sessions_sheet.dart';
 import 'widgets/refresh_feedback.dart';
 import 'widgets/server_profiles_sheet.dart';
+import 'widgets/tts_mini_bar.dart';
 import 'widgets/workspace_inspector_sheet.dart';
 
 part 'chat_screen_actions.dart';
+part 'chat_screen_ux.dart';
 
 class ChatScreen extends StatefulWidget {
   final AppController controller;
@@ -52,7 +58,10 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   final Map<String, List<ChatImageAttachment>> _pendingImagesBySession = {};
   final List<ChatFileAttachment> _pendingFiles = [];
   final Map<String, List<ChatFileAttachment>> _pendingFilesBySession = {};
+  final List<SmartPasteSnippet> _pendingPastes = [];
+  final Map<String, List<SmartPasteSnippet>> _pendingPastesBySession = {};
   final Map<String, GlobalKey> _messageKeys = {};
+  late final TtsController _ttsCtrl;
   String? _loadedDraftSessionId;
   bool _showScrollToBottom = false;
   bool _isSearching = false;
@@ -72,6 +81,14 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    _ttsCtrl = TtsController(
+      initialRate: widget.controller.preferences.ttsRate,
+      onRateChanged: (r) => unawaited(
+        widget.controller.updatePreferences(
+          widget.controller.preferences.copyWith(ttsRate: r),
+        ),
+      ),
+    );
     widget.controller.addListener(_onControllerChanged);
     _scrollCtrl.addListener(_onScroll);
     _initNativeAndNoticeHooks();
@@ -83,6 +100,8 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     if (_isVoiceListening) {
       unawaited(stopNativeVoiceInput());
     }
+    unawaited(_ttsCtrl.stop());
+    _ttsCtrl.dispose();
     _disposeNativeHooks();
     _atSearchTimer?.cancel();
     _highlightTimer?.cancel();
@@ -191,12 +210,20 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       } else {
         _pendingFilesBySession.remove(prevKey);
       }
+      if (_pendingPastes.isNotEmpty) {
+        _pendingPastesBySession[prevKey] =
+            List<SmartPasteSnippet>.from(_pendingPastes);
+      } else {
+        _pendingPastesBySession.remove(prevKey);
+      }
     }
     _loadedDraftSessionId = key;
     final restoredImages =
         _pendingImagesBySession[key] ?? const <ChatImageAttachment>[];
     final restoredFiles =
         _pendingFilesBySession[key] ?? const <ChatFileAttachment>[];
+    final restoredPastes =
+        _pendingPastesBySession[key] ?? const <SmartPasteSnippet>[];
     final hadSearch = _isSearching || _searchQuery.isNotEmpty;
     if (hadSearch) {
       _searchCtrl.clear();
@@ -217,6 +244,9 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
         _pendingFiles
           ..clear()
           ..addAll(restoredFiles);
+        _pendingPastes
+          ..clear()
+          ..addAll(restoredPastes);
         _showScrollToBottom = false;
         _isSearching = false;
         _searchQuery = '';
@@ -232,6 +262,9 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       _pendingFiles
         ..clear()
         ..addAll(restoredFiles);
+      _pendingPastes
+        ..clear()
+        ..addAll(restoredPastes);
       _showScrollToBottom = false;
       _isSearching = false;
       _searchQuery = '';
@@ -257,38 +290,15 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     }
   }
 
-  void _tryConsumePendingBookmarkJump() {
-    final target = _pendingJumpBookmark;
-    if (target == null) return;
-    if (widget.controller.activeSessionId != target.sessionId) return;
-    final messages = widget.controller.activeMessages;
-    if (messages.isEmpty) return;
-    var idx = messages.indexWhere((m) => m.id == target.id);
-    if (idx < 0 && target.text.trim().isNotEmpty) {
-      final needle = target.text.trim();
-      idx = messages.indexWhere((m) => m.text.trim() == needle);
-    }
-    _pendingJumpBookmark = null;
-    if (idx < 0) return;
-    final hitId = messages[idx].id;
-    _highlightTimer?.cancel();
-    if (mounted) {
-      setState(() => _highlightedMessageId = hitId);
-    }
-    _highlightTimer = Timer(const Duration(milliseconds: 2600), () {
-      if (mounted && _highlightedMessageId == hitId) {
-        setState(() => _highlightedMessageId = null);
-      }
-    });
-    _scrollToMessage(messages, idx);
-  }
-
-  Future<void> _send() async {
+  Future<void> _submitComposer({required bool steer}) async {
     if (_isVoiceListening) {
       unawaited(stopNativeVoiceInput());
       setState(() => _isVoiceListening = false);
     }
-    final text = _inputCtrl.text.trim();
+    final text = composeTextWithSmartPastes(
+      _inputCtrl.text,
+      _pendingPastes,
+    ).trim();
     if (text.isEmpty && _pendingImages.isEmpty && _pendingFiles.isEmpty) return;
     if (widget.controller.preferences.hapticEnabled) {
       HapticFeedback.lightImpact();
@@ -299,66 +309,24 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     final key = _currentSessionKey();
     _pendingImagesBySession.remove(key);
     _pendingFilesBySession.remove(key);
+    _pendingPastesBySession.remove(key);
     setState(() {
       _pendingImages.clear();
       _pendingFiles.clear();
+      _pendingPastes.clear();
     });
     _scrollToLatest();
-    await widget.controller.sendMessage(text, images: imgs, files: files);
-  }
-
-  Future<void> _steerActiveTurn() async {
-    if (_isVoiceListening) {
-      unawaited(stopNativeVoiceInput());
-      setState(() => _isVoiceListening = false);
+    if (steer) {
+      await widget.controller.steerActiveTurn(text, images: imgs, files: files);
+      unawaited(widget.controller.saveDraftForActive(''));
+    } else {
+      await widget.controller.sendMessage(text, images: imgs, files: files);
     }
-    final text = _inputCtrl.text.trim();
-    if (text.isEmpty && _pendingImages.isEmpty && _pendingFiles.isEmpty) return;
-    if (widget.controller.preferences.hapticEnabled) {
-      HapticFeedback.lightImpact();
-    }
-    final imgs = List<ChatImageAttachment>.from(_pendingImages);
-    final files = List<ChatFileAttachment>.from(_pendingFiles);
-    _inputCtrl.clear();
-    final key = _currentSessionKey();
-    _pendingImagesBySession.remove(key);
-    _pendingFilesBySession.remove(key);
-    setState(() {
-      _pendingImages.clear();
-      _pendingFiles.clear();
-    });
-    _scrollToLatest();
-    await widget.controller.steerActiveTurn(text, images: imgs, files: files);
   }
 
-  List<int> _findSearchMatches(List<ChatMessage> messages, String query) {
-    final prefs = widget.controller.preferences;
-    return matchChatMessageIndices(
-      messages,
-      query,
-      searchThinking: prefs.showThinking,
-      searchToolCalls: prefs.showToolCalls,
-    );
-  }
+  Future<void> _send() => _submitComposer(steer: false);
 
-  void _scrollToMessage(List<ChatMessage> messages, int msgIndex) {
-    scrollToMatchedMessage(
-      scrollController: _scrollCtrl,
-      messages: messages,
-      msgIndex: msgIndex,
-      messageKeys: _messageKeys,
-      isMounted: () => mounted,
-      reverse: true,
-    );
-  }
-
-  void _stepSearchMatch(List<ChatMessage> messages, int delta) {
-    final matches = _findSearchMatches(messages, _searchQuery);
-    if (matches.isEmpty) return;
-    final nextCursor = (_activeMatchCursor + delta) % matches.length;
-    setState(() => _activeMatchCursor = nextCursor);
-    _scrollToMessage(messages, matches[nextCursor]);
-  }
+  Future<void> _steerActiveTurn() => _submitComposer(steer: true);
 
   void _fillInput(String text, {bool focus = false}) {
     _inputCtrl.value = TextEditingValue(
@@ -428,15 +396,6 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     });
   }
 
-  void _openWorkspaceInspector() {
-    _dismissKeyboard();
-    showWorkspaceInspectorSheet(
-      context: context,
-      controller: widget.controller,
-      onMentionFile: _applyAtFile,
-    );
-  }
-
   void _applySlashCommand(SlashCommandOption cmd) {
     final sel = _inputCtrl.selection;
     final cursor = sel.isValid ? sel.baseOffset : _inputCtrl.text.length;
@@ -451,27 +410,6 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     );
     unawaited(widget.controller.saveDraftForActive(res.text));
     _inputFocusNode.requestFocus();
-  }
-
-  void _insertQuickPrompt(String prompt) {
-    final current = _inputCtrl.text;
-    final next = current.trim().isEmpty
-        ? prompt
-        : '${current.trimRight()}\n$prompt';
-    _fillInput(next, focus: true);
-  }
-
-  /// 引用助手消息并生成 `> ` Markdown 引用块填入输入框，便于针对指定回复继续追问。
-  void _quoteReply(ChatMessage msg) {
-    final raw = msg.text.trim().isNotEmpty
-        ? msg.text.trim()
-        : (msg.thinking.trim().isNotEmpty ? msg.thinking.trim() : '上述回复');
-    final clipped = raw.length > 220 ? '${raw.substring(0, 220)}…' : raw;
-    final lines = clipped.split('\n').take(4).map((l) => '> $l').join('\n');
-    final cur = _inputCtrl.text.trim();
-    final next = cur.isEmpty ? '$lines\n\n' : '$lines\n\n$cur';
-    _hapticSelect();
-    _fillInput(next, focus: true);
   }
 
   void _hapticSelect() {
@@ -521,6 +459,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
             onOpenUsageStats: _openUsageStats,
             onOpenBookmarks: () => unawaited(_openBookmarks()),
             onOpenGlobalSearch: _openGlobalSearch,
+            draftSessionIds: ctrl.draftSessionIds,
           ),
           appBarBuilder: (isWideLayout) => ChatAppBar(
             activeSession: ctrl.activeSession,
@@ -535,6 +474,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
               _dismissKeyboard();
               _scaffoldKey.currentState?.openDrawer();
             },
+            onLongPressDrawer: () => _openRecentSessions(ctrl),
             onTapTitle: ctrl.activeSession == null
                 ? null
                 : () => showSessionInfoSheet(
@@ -543,8 +483,11 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                       displayTitle: activeTitle,
                       messageCount: messages.length,
                       additionalDirectories: ctrl.additionalDirsFor(activeSid),
+                      turnCount: buildConversationOutline(messages).length,
+                      onOpenOutline: () => _openConversationOutline(messages),
                     ),
             onOpenWorkspace: _openWorkspaceInspector,
+            onOpenOutline: () => _openConversationOutline(messages),
             onSearch: () => setState(() {
               _isSearching = true;
               _activeMatchCursor = 0;
@@ -602,6 +545,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                   },
                 ),
               if (planSteps.isNotEmpty) PlanProgressBar(steps: planSteps),
+              TtsMiniBar(tts: _ttsCtrl),
               Expanded(
                 child: !ctrl.config.isConfigured
                     ? EmptySetupGuide(onOpenSettings: _openSettings)
@@ -627,6 +571,12 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                                   onDismissKeyboard: _dismissKeyboard,
                                   onScrollToLatest: _scrollToLatest,
                                   onQuoteReply: _quoteReply,
+                                  onQuoteSelection: _quoteSelection,
+                                  onReadAloud: (msg) => unawaited(
+                                    _ttsCtrl.speakMarkdown(msg.id, msg.text),
+                                  ),
+                                  onSaveAsQuickPrompt: (t) =>
+                                      unawaited(_saveAsQuickPrompt(t)),
                                   onScrollToMessageTop: _scrollToMessageTop,
                                   onEditAndResend: (t, imgs, files) {
                                     if (imgs.isNotEmpty || files.isNotEmpty) {
@@ -709,6 +659,12 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                 onRemoveOutboxItem: (id) =>
                     unawaited(ctrl.removeOutboxItem(id)),
                 onFlushOutbox: () => unawaited(ctrl.flushActiveOutbox()),
+                pendingPastes: _pendingPastes,
+                onAddSmartPaste: (s) => setState(() => _pendingPastes.add(s)),
+                onRemoveSmartPaste: (id) => setState(
+                  () => _pendingPastes.removeWhere((p) => p.id == id),
+                ),
+                onRestoreSmartPaste: _restoreSmartPaste,
                 onRemoveImage: (i) => setState(() => _pendingImages.removeAt(i)),
                 onRemoveFile: (i) => setState(() => _pendingFiles.removeAt(i)),
                 onPickImage: _pickAttachment,
@@ -781,6 +737,8 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                   context: context,
                   controller: ctrl,
                   onSelectPrompt: _insertQuickPrompt,
+                  onUpdatePrompts: (next) =>
+                      unawaited(ctrl.updateQuickPrompts(next)),
                 ),
                 onInputChanged: _onInputTextChanged,
               ),

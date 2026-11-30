@@ -1,3 +1,6 @@
+/// 聊天消息气泡组件：支持用户/助手消息渲染、长按快捷操作菜单与底部扩展操作入口。
+library;
+
 import 'package:flutter/services.dart';
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 import 'package:material_ui/material_ui.dart';
@@ -8,81 +11,12 @@ import 'chat_status_views.dart';
 import 'code_block_builder.dart';
 import 'diff_viewer_sheet.dart';
 import 'media_preview_sheets.dart';
+import 'select_text_sheet.dart';
 import 'tool_call_tile.dart';
 import 'turn_metrics_bar.dart';
 
 export 'media_preview_sheets.dart' show showFullscreenImagePreview;
-
-/// 长按用户气泡弹出原生快捷操作弹窗：「编辑并重发」（完整带回图文与文件附件）与「复制原文」。
-void showUserMessageActionsSheet({
-  required BuildContext context,
-  required ChatMessage message,
-  required bool hapticEnabled,
-  required void Function(
-    String text,
-    List<ChatImageAttachment> images,
-    List<ChatFileAttachment> files,
-  ) onEditAndResend,
-}) {
-  final hasText = message.text.trim().isNotEmpty;
-  final hasImages = message.images.isNotEmpty;
-  final hasFiles = message.files.isNotEmpty;
-  if (!hasText && !hasImages && !hasFiles) return;
-  if (hapticEnabled) {
-    HapticFeedback.mediumImpact();
-  }
-  final attachParts = <String>[
-    if (hasImages) '${message.images.length} 张原图',
-    if (hasFiles) '${message.files.length} 个文件',
-  ];
-  showModalBottomSheet<void>(
-    context: context,
-    showDragHandle: true,
-    builder: (ctx) => SafeArea(
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          ListTile(
-            leading: const Icon(Icons.edit_outlined),
-            title: Text(hasText ? '编辑并重发' : '重新附加附件编辑'),
-            subtitle: attachParts.isNotEmpty
-                ? Text('将一并带回 ${attachParts.join('、')}附件')
-                : null,
-            onTap: () {
-              if (hapticEnabled) {
-                HapticFeedback.selectionClick();
-              }
-              Navigator.of(ctx).pop();
-              onEditAndResend(
-                message.text,
-                List<ChatImageAttachment>.from(message.images),
-                List<ChatFileAttachment>.from(message.files),
-              );
-            },
-          ),
-          if (hasText)
-            ListTile(
-              leading: const Icon(Icons.copy_rounded),
-              title: const Text('复制原文'),
-              onTap: () {
-                if (hapticEnabled) {
-                  HapticFeedback.selectionClick();
-                }
-                Clipboard.setData(ClipboardData(text: message.text));
-                Navigator.of(ctx).pop();
-                ScaffoldMessenger.of(context).showSnackBar(
-                  const SnackBar(
-                    content: Text('已复制原文'),
-                    duration: Duration(seconds: 1),
-                  ),
-                );
-              },
-            ),
-        ],
-      ),
-    ),
-  );
-}
+export 'swipe_quote_wrapper.dart' show showUserMessageActionsSheet;
 
 /// 聊天消息气泡：支持时间线保序块渲染、压缩分割条、轮次指标页脚与引用追问。
 class MessageBubble extends StatelessWidget {
@@ -99,6 +33,12 @@ class MessageBubble extends StatelessWidget {
 
   /// 引用当前助手回复进行追问的可选回调。
   final VoidCallback? onQuoteReply;
+
+  /// 纯净选字弹窗内局部引用选区回调。
+  final ValueChanged<String>? onQuoteSelection;
+
+  /// 语音朗读当前助手回复的可选回调。
+  final VoidCallback? onReadAloud;
 
   /// 超长助手回复跳回本条消息顶部的可选回调。
   final VoidCallback? onScrollToTop;
@@ -120,6 +60,8 @@ class MessageBubble extends StatelessWidget {
     this.onRetry,
     this.onLongPressUser,
     this.onQuoteReply,
+    this.onQuoteSelection,
+    this.onReadAloud,
     this.onScrollToTop,
     this.onOpenFileLink,
   });
@@ -198,6 +140,8 @@ class MessageBubble extends StatelessWidget {
       onToggleBookmark: onToggleBookmark,
       onRetry: onRetry,
       onQuoteReply: onQuoteReply,
+      onQuoteSelection: onQuoteSelection,
+      onReadAloud: onReadAloud,
       onScrollToTop: onScrollToTop,
       onOpenFileLink: onOpenFileLink,
     );
@@ -372,6 +316,8 @@ class _AssistantBubble extends StatelessWidget {
   final VoidCallback? onToggleBookmark;
   final VoidCallback? onRetry;
   final VoidCallback? onQuoteReply;
+  final ValueChanged<String>? onQuoteSelection;
+  final VoidCallback? onReadAloud;
   final VoidCallback? onScrollToTop;
   final Future<void> Function(String path, int? startLine, int? endLine)?
       onOpenFileLink;
@@ -387,6 +333,8 @@ class _AssistantBubble extends StatelessWidget {
     this.onToggleBookmark,
     this.onRetry,
     this.onQuoteReply,
+    this.onQuoteSelection,
+    this.onReadAloud,
     this.onScrollToTop,
     this.onOpenFileLink,
   });
@@ -760,6 +708,14 @@ class _AssistantBubble extends StatelessWidget {
                             ),
                           );
                         },
+                      ),
+                    if (hasText &&
+                        (onQuoteSelection != null || onReadAloud != null))
+                      AssistantMoreActionsButton(
+                        text: message.text,
+                        hapticEnabled: hapticEnabled,
+                        onQuoteSelection: onQuoteSelection,
+                        onReadAloud: onReadAloud,
                       ),
                   ],
                 ),

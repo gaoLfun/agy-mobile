@@ -499,6 +499,12 @@ mixin _WorkspaceExtrasMixin on _AppControllerState {
     }
     unawaited(store.deleteSessionData(sessionId, serverId: _currentServerId));
     unawaited(store.saveSessions(sessions, serverId: _currentServerId));
+    if (recentSessionIds.contains(sessionId)) {
+      recentSessionIds = List.unmodifiable(
+        recentSessionIds.where((id) => id != sessionId),
+      );
+    }
+    _setSessionHasDraft(sessionId, false);
     if (activeSessionId == sessionId) {
       if (sessions.isNotEmpty) {
         final nextSid = sessions.first.sessionId;
@@ -684,6 +690,80 @@ mixin _WorkspaceExtrasMixin on _AppControllerState {
     _notifySafe();
   }
 
+  Future<void> _reloadNavigationState() async {
+    draftSessionIds = Set.unmodifiable(
+      await store.loadDraftSessionIds(serverId: _currentServerId),
+    );
+    _recordRecentSession(activeSessionId);
+  }
+
+  @override
+  void _recordRecentSession(String? sid) {
+    final clean = sid?.trim() ?? '';
+    if (clean.isEmpty) return;
+    final next = <String>[
+      clean,
+      for (final id in recentSessionIds)
+        if (id != clean) id,
+    ];
+    recentSessionIds = List.unmodifiable(
+      next.length > 5 ? next.sublist(0, 5) : next,
+    );
+  }
+
+  /// 最近访问的最多 5 个会话摘要（MRU 优先，不足 5 个时按会话更新时间补充非归档会话）。
+  List<SessionSummary> get recentSessions {
+    final byId = {for (final s in sessions) s.sessionId: s};
+    final result = <SessionSummary>[];
+    final seen = <String>{};
+    for (final id in recentSessionIds) {
+      final s = byId[id];
+      if (s != null && seen.add(id)) {
+        result.add(s);
+      }
+      if (result.length >= 5) return List.unmodifiable(result);
+    }
+    final rest = sessions
+        .where((s) => !seen.contains(s.sessionId) && !isSessionArchived(s.sessionId))
+        .toList()
+      ..sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
+    for (final s in rest) {
+      result.add(s);
+      if (result.length >= 5) break;
+    }
+    return List.unmodifiable(result);
+  }
+
+  /// 更新并持久化常用语列表（自动过滤空白条目）。
+  Future<void> updateQuickPrompts(List<String> next) async {
+    final cleaned = List<String>.unmodifiable(
+      next.map((e) => e.trim()).where((e) => e.isNotEmpty),
+    );
+    await updatePreferences(preferences.copyWith(quickPrompts: cleaned));
+  }
+
+  /// 去重追加一条常用语并持久化（已存在相同内容或为空时返回 false）。
+  Future<bool> addQuickPrompt(String text) async {
+    final trimmed = text.trim();
+    if (trimmed.isEmpty) return false;
+    if (preferences.quickPrompts.contains(trimmed)) return false;
+    await updateQuickPrompts([...preferences.quickPrompts, trimmed]);
+    return true;
+  }
+
+  void _setSessionHasDraft(String sid, bool hasDraft) {
+    if (sid.isEmpty) return;
+    final current = draftSessionIds.contains(sid);
+    if (current == hasDraft) return;
+    final next = Set<String>.from(draftSessionIds);
+    if (hasDraft) {
+      next.add(sid);
+    } else {
+      next.remove(sid);
+    }
+    draftSessionIds = Set.unmodifiable(next);
+  }
+
   Future<String> loadDraftForActive() async {
     final sid = activeSessionId;
     if (sid == null) return '';
@@ -694,5 +774,10 @@ mixin _WorkspaceExtrasMixin on _AppControllerState {
     final sid = activeSessionId;
     if (sid == null) return;
     await store.saveDraft(sid, text, serverId: _currentServerId);
+    final before = draftSessionIds;
+    _setSessionHasDraft(sid, text.trim().isNotEmpty);
+    if (!identical(before, draftSessionIds)) {
+      _notifySafe();
+    }
   }
 }

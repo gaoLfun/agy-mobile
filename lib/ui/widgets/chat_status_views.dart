@@ -395,6 +395,7 @@ class ChatMoreMenuButton extends StatelessWidget {
   final bool isPinned;
   final VoidCallback onSearch;
   final VoidCallback? onOpenWorkspace;
+  final VoidCallback? onOpenOutline;
   final VoidCallback onTogglePin;
   final VoidCallback onExportMarkdown;
   final VoidCallback onReload;
@@ -407,10 +408,29 @@ class ChatMoreMenuButton extends StatelessWidget {
     required this.isPinned,
     required this.onSearch,
     this.onOpenWorkspace,
+    this.onOpenOutline,
     required this.onTogglePin,
     required this.onExportMarkdown,
     required this.onReload,
   });
+
+  PopupMenuItem<String> _menuItem(
+    String value,
+    IconData icon,
+    String label, {
+    bool enabled = true,
+  }) =>
+      PopupMenuItem<String>(
+        value: value,
+        enabled: enabled,
+        child: Row(
+          children: [
+            Icon(icon, size: 18),
+            const SizedBox(width: 10),
+            Text(label),
+          ],
+        ),
+      );
 
   @override
   Widget build(BuildContext context) {
@@ -421,6 +441,8 @@ class ChatMoreMenuButton extends StatelessWidget {
         switch (value) {
           case 'workspace':
             onOpenWorkspace?.call();
+          case 'outline':
+            onOpenOutline?.call();
           case 'search':
             onSearch();
           case 'pin':
@@ -433,63 +455,18 @@ class ChatMoreMenuButton extends StatelessWidget {
       },
       itemBuilder: (_) => [
         if (onOpenWorkspace != null)
-          PopupMenuItem(
-            value: 'workspace',
-            enabled: isConnected,
-            child: const Row(
-              children: [
-                Icon(Icons.account_tree_outlined, size: 18),
-                SizedBox(width: 10),
-                Text('工作区与 Git'),
-              ],
-            ),
-          ),
-        const PopupMenuItem(
-          value: 'search',
-          child: Row(
-            children: [
-              Icon(Icons.search_rounded, size: 18),
-              SizedBox(width: 10),
-              Text('搜索对话'),
-            ],
-          ),
-        ),
-        PopupMenuItem(
-          value: 'pin',
+          _menuItem('workspace', Icons.account_tree_outlined, '工作区与 Git', enabled: isConnected),
+        if (onOpenOutline != null)
+          _menuItem('outline', Icons.format_list_numbered_rounded, '会话轮次大纲', enabled: hasMessages),
+        _menuItem('search', Icons.search_rounded, '搜索对话'),
+        _menuItem(
+          'pin',
+          isPinned ? Icons.push_pin_rounded : Icons.push_pin_outlined,
+          isPinned ? '取消置顶会话' : '置顶当前会话',
           enabled: hasActiveSession,
-          child: Row(
-            children: [
-              Icon(
-                isPinned ? Icons.push_pin_rounded : Icons.push_pin_outlined,
-                size: 18,
-              ),
-              const SizedBox(width: 10),
-              Text(isPinned ? '取消置顶会话' : '置顶当前会话'),
-            ],
-          ),
         ),
-        PopupMenuItem(
-          value: 'export',
-          enabled: hasMessages,
-          child: const Row(
-            children: [
-              Icon(Icons.ios_share_rounded, size: 18),
-              SizedBox(width: 10),
-              Text('导出 Markdown'),
-            ],
-          ),
-        ),
-        PopupMenuItem(
-          value: 'reload',
-          enabled: isConnected && hasActiveSession,
-          child: const Row(
-            children: [
-              Icon(Icons.refresh_rounded, size: 18),
-              SizedBox(width: 10),
-              Text('重新加载历史'),
-            ],
-          ),
-        ),
+        _menuItem('export', Icons.ios_share_rounded, '导出 Markdown', enabled: hasMessages),
+        _menuItem('reload', Icons.refresh_rounded, '重新加载历史', enabled: isConnected && hasActiveSession),
       ],
     );
   }
@@ -502,6 +479,8 @@ void showSessionInfoSheet({
   String? displayTitle,
   required int messageCount,
   List<String> additionalDirectories = const [],
+  int turnCount = 0,
+  VoidCallback? onOpenOutline,
 }) {
   showModalBottomSheet<void>(
     context: context,
@@ -612,6 +591,20 @@ void showSessionInfoSheet({
                 maxLines: 2,
                 overflow: TextOverflow.ellipsis,
               ),
+              if (onOpenOutline != null && turnCount > 0) ...[
+                const SizedBox(height: 12),
+                SizedBox(
+                  width: double.infinity,
+                  child: FilledButton.tonalIcon(
+                    onPressed: () {
+                      Navigator.of(ctx).pop();
+                      onOpenOutline();
+                    },
+                    icon: const Icon(Icons.format_list_numbered_rounded, size: 18),
+                    label: Text('查看轮次大纲（$turnCount 轮）'),
+                  ),
+                ),
+              ],
             ],
           ),
         ),
@@ -631,8 +624,10 @@ class ChatAppBar extends StatelessWidget implements PreferredSizeWidget {
   final bool isPinned;
   final bool hideDrawerButton;
   final VoidCallback onOpenDrawer;
+  final VoidCallback? onLongPressDrawer;
   final VoidCallback? onTapTitle;
   final VoidCallback? onOpenWorkspace;
+  final VoidCallback? onOpenOutline;
   final VoidCallback onSearch;
   final VoidCallback onTogglePin;
   final VoidCallback onExportMarkdown;
@@ -649,8 +644,10 @@ class ChatAppBar extends StatelessWidget implements PreferredSizeWidget {
     required this.isPinned,
     this.hideDrawerButton = false,
     required this.onOpenDrawer,
+    this.onLongPressDrawer,
     this.onTapTitle,
     this.onOpenWorkspace,
+    this.onOpenOutline,
     required this.onSearch,
     required this.onTogglePin,
     required this.onExportMarkdown,
@@ -660,18 +657,34 @@ class ChatAppBar extends StatelessWidget implements PreferredSizeWidget {
   @override
   Size get preferredSize => const Size.fromHeight(kToolbarHeight + 0.5);
 
+  Widget? _buildLeading() {
+    if (hideDrawerButton) return null;
+    if (onLongPressDrawer == null) {
+      return IconButton(
+        tooltip: '会话列表',
+        icon: const Icon(Icons.menu_rounded),
+        onPressed: onOpenDrawer,
+      );
+    }
+    return Tooltip(
+      message: '会话列表',
+      triggerMode: TooltipTriggerMode.manual,
+      child: GestureDetector(
+        onLongPress: onLongPressDrawer,
+        child: IconButton(
+          icon: const Icon(Icons.menu_rounded),
+          onPressed: onOpenDrawer,
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     return AppBar(
       automaticallyImplyLeading: false,
-      leading: hideDrawerButton
-          ? null
-          : IconButton(
-              tooltip: '会话列表',
-              icon: const Icon(Icons.menu_rounded),
-              onPressed: onOpenDrawer,
-            ),
+      leading: _buildLeading(),
       titleSpacing: hideDrawerButton ? 14 : 0,
       title: InkWell(
         borderRadius: BorderRadius.circular(10),
@@ -727,6 +740,7 @@ class ChatAppBar extends StatelessWidget implements PreferredSizeWidget {
           hasMessages: hasMessages,
           isPinned: isPinned,
           onOpenWorkspace: onOpenWorkspace,
+          onOpenOutline: onOpenOutline,
           onSearch: onSearch,
           onTogglePin: onTogglePin,
           onExportMarkdown: onExportMarkdown,

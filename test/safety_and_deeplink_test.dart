@@ -350,10 +350,10 @@ void main() {
       await ctrl.bootstrap();
       await ctrl.connectAndSync();
 
-      // 验证 initialize 携带 0.12.0 与 elicitation url 能力
+      // 验证 initialize 携带 0.13.0 与 elicitation url 能力
       final initMsg = ws.sent.firstWhere((m) => m['method'] == 'initialize');
       final initParams = initMsg['params'] as Map<String, dynamic>;
-      expect((initParams['clientInfo'] as Map)['version'], '0.12.0');
+      expect((initParams['clientInfo'] as Map)['version'], '0.13.0');
       expect(
         ((initParams['clientCapabilities'] as Map)['elicitation'] as Map)
             .containsKey('url'),

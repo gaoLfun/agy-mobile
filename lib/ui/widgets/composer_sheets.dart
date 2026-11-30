@@ -1,3 +1,6 @@
+/// 输入栏底部弹窗集合：单选设置、全部斜杠命令搜索与常用语拖拽管理。
+library;
+
 import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
@@ -268,11 +271,12 @@ class _SlashCommandsSheetBodyState extends State<_SlashCommandsSheetBody> {
   }
 }
 
-/// 常用语弹窗：一键填入，且支持弹窗内快速新增与删除。
+/// 常用语弹窗：一键填入，支持长按拖拽排序、新增/编辑（`|` 光标占位）与删除。
 void showQuickPromptsSheet({
   required BuildContext context,
   required AppController controller,
   required ValueChanged<String> onSelectPrompt,
+  ValueChanged<List<String>>? onUpdatePrompts,
 }) {
   showModalBottomSheet<void>(
     context: context,
@@ -282,17 +286,110 @@ void showQuickPromptsSheet({
     builder: (ctx) => _QuickPromptsSheetBody(
       controller: controller,
       onSelectPrompt: onSelectPrompt,
+      onUpdatePrompts: onUpdatePrompts,
     ),
   );
+}
+
+/// 弹出新增或编辑常用语对话框，并在输入框下方提示可用 `|` 标记光标落点。
+Future<String?> showQuickPromptEditorDialog(
+  BuildContext context, {
+  String? initialText,
+}) {
+  return showDialog<String>(
+    context: context,
+    builder: (_) => _QuickPromptEditorDialog(initialText: initialText),
+  );
+}
+
+class _QuickPromptEditorDialog extends StatefulWidget {
+  final String? initialText;
+
+  const _QuickPromptEditorDialog({this.initialText});
+
+  @override
+  State<_QuickPromptEditorDialog> createState() =>
+      _QuickPromptEditorDialogState();
+}
+
+class _QuickPromptEditorDialogState extends State<_QuickPromptEditorDialog> {
+  late final TextEditingController _ctrl;
+
+  @override
+  void initState() {
+    super.initState();
+    _ctrl = TextEditingController(text: widget.initialText ?? '');
+  }
+
+  @override
+  void dispose() {
+    _ctrl.dispose();
+    super.dispose();
+  }
+
+  void _submit() {
+    final trimmed = _ctrl.text.trim();
+    if (trimmed.isEmpty) return;
+    Navigator.of(context).pop(trimmed);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final isEdit = widget.initialText != null;
+    return AlertDialog(
+      title: Text(isEdit ? '编辑常用语' : '新增常用语'),
+      content: SizedBox(
+        width: 280,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            TextField(
+              controller: _ctrl,
+              autofocus: true,
+              minLines: 1,
+              maxLines: 3,
+              textInputAction: TextInputAction.done,
+              decoration: const InputDecoration(
+                hintText: '输入常用语内容…',
+                isDense: true,
+              ),
+              onSubmitted: (_) => _submit(),
+            ),
+            const SizedBox(height: 8),
+            Text(
+              '提示：可用 | 标记插入后的光标落点',
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: theme.colorScheme.onSurfaceVariant,
+              ),
+            ),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('取消'),
+        ),
+        FilledButton(
+          onPressed: _submit,
+          child: const Text('保存'),
+        ),
+      ],
+    );
+  }
 }
 
 class _QuickPromptsSheetBody extends StatefulWidget {
   final AppController controller;
   final ValueChanged<String> onSelectPrompt;
+  final ValueChanged<List<String>>? onUpdatePrompts;
 
   const _QuickPromptsSheetBody({
     required this.controller,
     required this.onSelectPrompt,
+    this.onUpdatePrompts,
   });
 
   @override
@@ -308,28 +405,68 @@ class _QuickPromptsSheetBodyState extends State<_QuickPromptsSheetBody> {
     super.dispose();
   }
 
-  void _addPrompt() {
-    final text = _addCtrl.text.trim();
-    if (text.isEmpty) return;
+  void _persistPrompts(List<String> next) {
+    final immutable = List<String>.unmodifiable(next);
+    if (widget.onUpdatePrompts != null) {
+      widget.onUpdatePrompts!(immutable);
+      return;
+    }
     final prefs = widget.controller.preferences;
-    final current = List<String>.from(prefs.quickPrompts);
+    unawaited(
+      widget.controller.updatePreferences(
+        prefs.copyWith(quickPrompts: immutable),
+      ),
+    );
+  }
+
+  Future<void> _addPrompt() async {
+    var text = _addCtrl.text.trim();
+    if (text.isEmpty) {
+      final created = await showQuickPromptEditorDialog(context);
+      if (!mounted || created == null || created.isEmpty) return;
+      text = created;
+    } else {
+      _addCtrl.clear();
+    }
+    final current = List<String>.from(widget.controller.preferences.quickPrompts);
     if (!current.contains(text)) {
       current.add(text);
-      unawaited(widget.controller.updatePreferences(
-        prefs.copyWith(quickPrompts: List.unmodifiable(current)),
-      ));
+      _persistPrompts(current);
     }
-    _addCtrl.clear();
+  }
+
+  Future<void> _editPrompt(int index) async {
+    final current = List<String>.from(widget.controller.preferences.quickPrompts);
+    if (index < 0 || index >= current.length) return;
+    final edited = await showQuickPromptEditorDialog(
+      context,
+      initialText: current[index],
+    );
+    if (!mounted || edited == null || edited.isEmpty) return;
+    if (edited == current[index]) return;
+    current[index] = edited;
+    _persistPrompts(current);
   }
 
   void _removePrompt(int index) {
-    final prefs = widget.controller.preferences;
-    final current = List<String>.from(prefs.quickPrompts);
+    final current = List<String>.from(widget.controller.preferences.quickPrompts);
     if (index < 0 || index >= current.length) return;
     current.removeAt(index);
-    unawaited(widget.controller.updatePreferences(
-      prefs.copyWith(quickPrompts: List.unmodifiable(current)),
-    ));
+    _persistPrompts(current);
+  }
+
+  void _reorderPrompts(int oldIndex, int newIndex) {
+    final current = List<String>.from(widget.controller.preferences.quickPrompts);
+    if (oldIndex < 0 ||
+        oldIndex >= current.length ||
+        newIndex < 0 ||
+        newIndex >= current.length ||
+        newIndex == oldIndex) {
+      return;
+    }
+    final moved = current.removeAt(oldIndex);
+    current.insert(newIndex, moved);
+    _persistPrompts(current);
   }
 
   Future<void> _restoreDefaults() async {
@@ -351,10 +488,7 @@ class _QuickPromptsSheetBodyState extends State<_QuickPromptsSheetBody> {
       ),
     );
     if (confirmed != true || !mounted) return;
-    final prefs = widget.controller.preferences;
-    await widget.controller.updatePreferences(
-      prefs.copyWith(quickPrompts: AppPreferences.defaultQuickPrompts),
-    );
+    _persistPrompts(AppPreferences.defaultQuickPrompts);
   }
 
   @override
@@ -410,12 +544,12 @@ class _QuickPromptsSheetBodyState extends State<_QuickPromptsSheetBody> {
                             hintText: '输入新的常用语…',
                             isDense: true,
                           ),
-                          onSubmitted: (_) => _addPrompt(),
+                          onSubmitted: (_) => unawaited(_addPrompt()),
                         ),
                       ),
                       const SizedBox(width: 8),
                       FilledButton.tonal(
-                        onPressed: _addPrompt,
+                        onPressed: () => unawaited(_addPrompt()),
                         style: FilledButton.styleFrom(
                           minimumSize: const Size(64, 40),
                           padding: const EdgeInsets.symmetric(horizontal: 14),
@@ -436,31 +570,79 @@ class _QuickPromptsSheetBodyState extends State<_QuickPromptsSheetBody> {
                             ),
                           ),
                         )
-                      : ListView.separated(
+                      : ReorderableListView.builder(
                           padding: const EdgeInsets.symmetric(vertical: 6),
+                          buildDefaultDragHandles: false,
                           itemCount: prompts.length,
-                          separatorBuilder: (_, _) => const Divider(height: 1),
+                          onReorderItem: _reorderPrompts,
                           itemBuilder: (_, i) {
                             final item = prompts[i];
-                            return ListTile(
-                              dense: true,
-                              title: Text(
-                                item,
-                                maxLines: 2,
-                                overflow: TextOverflow.ellipsis,
-                              ),
-                              trailing: IconButton(
-                                tooltip: '删除常用语',
-                                icon: const Icon(
-                                  Icons.delete_outline_rounded,
-                                  size: 18,
+                            final dupIndex = prompts
+                                .sublist(0, i)
+                                .where((e) => e == item)
+                                .length;
+                            return ReorderableDelayedDragStartListener(
+                              key: ValueKey('prompt_${item}_$dupIndex'),
+                              index: i,
+                              child: Dismissible(
+                                key: ValueKey('dismiss_${item}_$dupIndex'),
+                                direction: DismissDirection.startToEnd,
+                                background: Container(
+                                  color: theme.colorScheme.primaryContainer
+                                      .withValues(alpha: 0.45),
+                                  alignment: Alignment.centerLeft,
+                                  padding: const EdgeInsets.only(left: 16),
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Icon(
+                                        Icons.edit_outlined,
+                                        size: 18,
+                                        color: theme.colorScheme.primary,
+                                      ),
+                                      const SizedBox(width: 6),
+                                      Text(
+                                        '编辑',
+                                        style: theme.textTheme.labelMedium
+                                            ?.copyWith(
+                                              color: theme.colorScheme.primary,
+                                            ),
+                                      ),
+                                    ],
+                                  ),
                                 ),
-                                onPressed: () => _removePrompt(i),
+                                confirmDismiss: (_) async {
+                                  await _editPrompt(i);
+                                  return false;
+                                },
+                                child: Column(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    ListTile(
+                                      dense: true,
+                                      title: Text(
+                                        item,
+                                        maxLines: 2,
+                                        overflow: TextOverflow.ellipsis,
+                                      ),
+                                      trailing: IconButton(
+                                        tooltip: '删除常用语',
+                                        icon: const Icon(
+                                          Icons.delete_outline_rounded,
+                                          size: 18,
+                                        ),
+                                        onPressed: () => _removePrompt(i),
+                                      ),
+                                      onTap: () {
+                                        Navigator.of(context).pop();
+                                        widget.onSelectPrompt(item);
+                                      },
+                                    ),
+                                    if (i < prompts.length - 1)
+                                      const Divider(height: 1),
+                                  ],
+                                ),
                               ),
-                              onTap: () {
-                                Navigator.of(context).pop();
-                                widget.onSelectPrompt(item);
-                              },
                             );
                           },
                         ),

@@ -37,9 +37,19 @@ mixin _SessionResilienceMixin on _AppControllerState {
     );
   }
 
+  @override
+  void _syncKeepScreenAwake() {
+    final wantAwake =
+        !_disposed && !_inBackground && preferences.keepScreenAwake && isSending;
+    if (_lastKeepAwakeApplied == wantAwake) return;
+    _lastKeepAwakeApplied = wantAwake;
+    unawaited(setKeepScreenAwakeNative(wantAwake));
+  }
+
   /// 响应 iOS 后台宽限任务即将到期：先上报 `background` 状态，再优雅断开不触发自动重连。
   Future<void> handleBackgroundGraceExpiring() async {
     _inBackground = true;
+    _syncKeepScreenAwake();
     _reconnectTimer?.cancel();
     if (client.isConnected) {
       client.sendBridgeClientState('background');
@@ -170,6 +180,7 @@ mixin _SessionResilienceMixin on _AppControllerState {
   Future<void> handleLifecycleChanged(bool resumed) async {
     if (!resumed) {
       _inBackground = true;
+      _syncKeepScreenAwake();
       _reconnectTimer?.cancel();
       if (isConnected) {
         client.sendBridgeClientState('background');
@@ -177,6 +188,7 @@ mixin _SessionResilienceMixin on _AppControllerState {
       return;
     }
     _inBackground = false;
+    _syncKeepScreenAwake();
     final now = DateTime.now();
     if (_lastResumeAt != null &&
         now.difference(_lastResumeAt!) < const Duration(seconds: 1)) {

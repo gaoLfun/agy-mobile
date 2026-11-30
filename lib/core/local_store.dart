@@ -44,6 +44,8 @@ abstract class LocalStore {
   Future<void> deleteBookmark(String id, {String serverId = 'default'});
   Future<String> loadDraft(String sessionId, {String serverId = 'default'});
   Future<void> saveDraft(String sessionId, String draft, {String serverId = 'default'});
+  /// 扫描本地非空草稿索引，返回存在未发送草稿的会话 ID 集合（按 serverId 隔离）。
+  Future<Set<String>> loadDraftSessionIds({required String serverId});
   Future<void> clearServerData(String serverId);
   Future<void> deleteSessionData(String sessionId, {String serverId = 'default'});
   Future<Set<String>> loadPinnedSessionIds({String serverId = 'default'});
@@ -467,6 +469,21 @@ class DeviceLocalStore implements LocalStore {
     } else {
       await _prefs?.setString(key, draft);
     }
+  }
+
+  @override
+  Future<Set<String>> loadDraftSessionIds({required String serverId}) async {
+    final prefs = _prefs ?? await SharedPreferences.getInstance();
+    final sid = _normServerId(serverId);
+    final prefix = sid == 'default' ? _kDraftPrefix : '${_kDraftPrefix}srv_${sid}_';
+    return {
+      for (final k in prefs.getKeys())
+        if (k.startsWith(prefix) &&
+            !(sid == 'default' && k.startsWith('${_kDraftPrefix}srv_')) &&
+            k.length > prefix.length &&
+            (prefs.getString(k) ?? '').trim().isNotEmpty)
+          k.substring(prefix.length),
+    };
   }
 
   @override

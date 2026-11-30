@@ -305,6 +305,68 @@ extension _ChatScreenActions on _ChatScreenState {
     });
   }
 
+  void _openWorkspaceInspector() {
+    _dismissKeyboard();
+    showWorkspaceInspectorSheet(
+      context: context,
+      controller: widget.controller,
+      onMentionFile: _applyAtFile,
+    );
+  }
+
+  List<int> _findSearchMatches(List<ChatMessage> messages, String query) {
+    final prefs = widget.controller.preferences;
+    return matchChatMessageIndices(
+      messages,
+      query,
+      searchThinking: prefs.showThinking,
+      searchToolCalls: prefs.showToolCalls,
+    );
+  }
+
+  void _scrollToMessage(List<ChatMessage> messages, int msgIndex) {
+    scrollToMatchedMessage(
+      scrollController: _scrollCtrl,
+      messages: messages,
+      msgIndex: msgIndex,
+      messageKeys: _messageKeys,
+      isMounted: () => mounted,
+      reverse: true,
+    );
+  }
+
+  void _stepSearchMatch(List<ChatMessage> messages, int delta) {
+    final matches = _findSearchMatches(messages, _searchQuery);
+    if (matches.isEmpty) return;
+    final nextCursor = (_activeMatchCursor + delta) % matches.length;
+    _updateUi(() => _activeMatchCursor = nextCursor);
+    _scrollToMessage(messages, matches[nextCursor]);
+  }
+
+  void _tryConsumePendingBookmarkJump() {
+    final target = _pendingJumpBookmark;
+    if (target == null) return;
+    if (widget.controller.activeSessionId != target.sessionId) return;
+    final messages = widget.controller.activeMessages;
+    if (messages.isEmpty) return;
+    var idx = messages.indexWhere((m) => m.id == target.id);
+    if (idx < 0 && target.text.trim().isNotEmpty) {
+      final needle = target.text.trim();
+      idx = messages.indexWhere((m) => m.text.trim() == needle);
+    }
+    _pendingJumpBookmark = null;
+    if (idx < 0) return;
+    final hitId = messages[idx].id;
+    _highlightTimer?.cancel();
+    _updateUi(() => _highlightedMessageId = hitId);
+    _highlightTimer = Timer(const Duration(milliseconds: 2600), () {
+      if (mounted && _highlightedMessageId == hitId) {
+        _updateUi(() => _highlightedMessageId = null);
+      }
+    });
+    _scrollToMessage(messages, idx);
+  }
+
   Future<void> _exportMarkdown() async {
     final ctrl = widget.controller;
     final md = ctrl.exportActiveSessionMarkdown();

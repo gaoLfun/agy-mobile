@@ -10,7 +10,8 @@ import UserNotifications
 @objc class AppDelegate: FlutterAppDelegate,
   FlutterImplicitEngineDelegate,
   UIDocumentPickerDelegate,
-  UIAdaptivePresentationControllerDelegate
+  UIAdaptivePresentationControllerDelegate,
+  AVSpeechSynthesizerDelegate
 {
   static weak var shared: AppDelegate?
 
@@ -28,6 +29,10 @@ import UserNotifications
   private var speechRequest: SFSpeechAudioBufferRecognitionRequest?
   private var speechTask: SFSpeechRecognitionTask?
   private var voiceSessionSeq: Int = 0
+
+  // 原生端侧语音朗读引擎（AVSpeechSynthesizer，0 第三方依赖）
+  private var speechSynthesizer: AVSpeechSynthesizer?
+  private var activeTtsUtterance: AVSpeechUtterance?
 
   private func endBackgroundTaskIfNeeded(_ application: UIApplication) {
     if backgroundTaskID != .invalid {
@@ -55,10 +60,35 @@ import UserNotifications
 
   deinit {
     stopVoiceEngine(notifyFlutter: false)
+    activeTtsUtterance = nil
+    speechSynthesizer?.delegate = nil
+    _ = speechSynthesizer?.stopSpeaking(at: .immediate)
     for obs in lifecycleObservers {
       NotificationCenter.default.removeObserver(obs)
     }
     lifecycleObservers.removeAll()
+  }
+
+  override func applicationWillResignActive(_ application: UIApplication) {
+    super.applicationWillResignActive(application)
+    if Thread.isMainThread {
+      application.isIdleTimerDisabled = false
+    } else {
+      DispatchQueue.main.async {
+        application.isIdleTimerDisabled = false
+      }
+    }
+  }
+
+  override func applicationDidEnterBackground(_ application: UIApplication) {
+    super.applicationDidEnterBackground(application)
+    if Thread.isMainThread {
+      application.isIdleTimerDisabled = false
+    } else {
+      DispatchQueue.main.async {
+        application.isIdleTimerDisabled = false
+      }
+    }
   }
 
   override func application(
@@ -77,10 +107,20 @@ import UserNotifications
     let center = NotificationCenter.default
     lifecycleObservers.append(
       center.addObserver(
+        forName: UIApplication.willResignActiveNotification,
+        object: nil,
+        queue: .main
+      ) { _ in
+        UIApplication.shared.isIdleTimerDisabled = false
+      }
+    )
+    lifecycleObservers.append(
+      center.addObserver(
         forName: UIApplication.didEnterBackgroundNotification,
         object: nil,
         queue: .main
       ) { [weak self] _ in
+        UIApplication.shared.isIdleTimerDisabled = false
         self?.stopVoiceEngine(notifyFlutter: true)
         self?.beginBackgroundGraceTask(UIApplication.shared)
       }
@@ -209,6 +249,33 @@ import UserNotifications
             self?.saveImageBytesToPhotos(data: typedData.data, result: result)
           } else {
             result(["ok": false, "error": "图片数据无效"])
+          }
+        case "setKeepScreenAwake":
+          let enabled = (call.arguments as? [String: Any])?["enabled"] as? Bool ?? false
+          DispatchQueue.main.async {
+            UIApplication.shared.isIdleTimerDisabled = enabled
+            result(true)
+          }
+        case "speakText":
+          if let args = call.arguments as? [String: Any],
+             let text = args["text"] as? String,
+             !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            let rate = (args["rate"] as? NSNumber)?.doubleValue ?? 1.0
+            DispatchQueue.main.async {
+              self?.speakTtsText(text: text, rateMultiplier: rate, result: result)
+            }
+          } else {
+            result(false)
+          }
+        case "stopSpeaking":
+          DispatchQueue.main.async {
+            self?.stopTtsSpeaking()
+            result(true)
+          }
+        case "pauseOrResumeSpeaking":
+          DispatchQueue.main.async {
+            self?.pauseOrResumeTtsSpeaking()
+            result(true)
           }
         default:
           result(false)
@@ -443,6 +510,9 @@ import UserNotifications
 
   private func startVoiceInput(result: @escaping FlutterResult) {
     stopVoiceEngine(notifyFlutter: false)
+    if speechSynthesizer?.isSpeaking == true || speechSynthesizer?.isPaused == true {
+      stopTtsSpeaking()
+    }
     let seq = voiceSessionSeq
     SFSpeechRecognizer.requestAuthorization { [weak self] authStatus in
       DispatchQueue.main.async {
@@ -535,6 +605,145 @@ import UserNotifications
     } catch {
       stopVoiceEngine(notifyFlutter: false)
       result(FlutterError(code: "SPEECH_START_FAILED", message: "启动语音听写失败：\(error.localizedDescription)", details: nil))
+    }
+  }
+
+  // MARK: - 端侧语音朗读（AVSpeechSynthesizer）
+
+  private func ensureSpeechSynthesizer() -> AVSpeechSynthesizer {
+    if let existing = speechSynthesizer {
+      return existing
+    }
+    let synth = AVSpeechSynthesizer()
+    synth.delegate = self
+    speechSynthesizer = synth
+    return synth
+  }
+
+  private func mapTtsRate(_ multiplier: Double) -> Float {
+    let base = Double(AVSpeechUtteranceDefaultSpeechRate)
+    let raw: Double
+    if multiplier >= 1.0 {
+      raw = base + (multiplier - 1.0) * 0.24
+    } else {
+      raw = base * max(0.5, multiplier)
+    }
+    return min(
+      max(Float(raw), AVSpeechUtteranceMinimumSpeechRate),
+      AVSpeechUtteranceMaximumSpeechRate
+    )
+  }
+
+  private func resolveTtsVoice(for text: String) -> AVSpeechSynthesisVoice? {
+    let hasHan = text.range(of: "\\p{Han}", options: .regularExpression) != nil
+    if hasHan {
+      return AVSpeechSynthesisVoice(language: "zh-CN")
+        ?? AVSpeechSynthesisVoice(language: "zh-TW")
+        ?? AVSpeechSynthesisVoice(language: nil)
+    }
+    return AVSpeechSynthesisVoice(language: "en-US")
+      ?? AVSpeechSynthesisVoice(language: "zh-CN")
+      ?? AVSpeechSynthesisVoice(language: nil)
+  }
+
+  private func emitTtsState(_ state: String) {
+    let send: () -> Void = { [weak self] in
+      self?.nativeChannel?.invokeMethod("onTtsStateChanged", arguments: ["state": state])
+    }
+    if Thread.isMainThread {
+      send()
+    } else {
+      DispatchQueue.main.async(execute: send)
+    }
+  }
+
+  private func speakTtsText(
+    text: String,
+    rateMultiplier: Double,
+    result: @escaping FlutterResult
+  ) {
+    let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else {
+      result(false)
+      return
+    }
+    if audioEngine != nil || speechTask != nil {
+      stopVoiceEngine(notifyFlutter: true)
+    }
+    let session = AVAudioSession.sharedInstance()
+    try? session.setCategory(.playback, mode: .spokenAudio, options: [.duckOthers])
+    try? session.setActive(true, options: .notifyOthersOnDeactivation)
+
+    let synth = ensureSpeechSynthesizer()
+    let utterance = AVSpeechUtterance(string: trimmed)
+    utterance.voice = resolveTtsVoice(for: trimmed)
+    utterance.rate = mapTtsRate(rateMultiplier)
+    activeTtsUtterance = utterance
+    if synth.isSpeaking || synth.isPaused {
+      _ = synth.stopSpeaking(at: .immediate)
+    }
+    synth.speak(utterance)
+    result(true)
+  }
+
+  private func stopTtsSpeaking() {
+    activeTtsUtterance = nil
+    _ = speechSynthesizer?.stopSpeaking(at: .immediate)
+    if audioEngine == nil {
+      try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+    }
+    emitTtsState("idle")
+  }
+
+  private func pauseOrResumeTtsSpeaking() {
+    guard let synth = speechSynthesizer else { return }
+    if synth.isPaused {
+      _ = synth.continueSpeaking()
+    } else if synth.isSpeaking {
+      _ = synth.pauseSpeaking(at: .immediate)
+    }
+  }
+
+  func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didStart utterance: AVSpeechUtterance) {
+    DispatchQueue.main.async { [weak self] in
+      guard let self = self, utterance === self.activeTtsUtterance else { return }
+      self.emitTtsState("speaking")
+    }
+  }
+
+  func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didPause utterance: AVSpeechUtterance) {
+    DispatchQueue.main.async { [weak self] in
+      guard let self = self, utterance === self.activeTtsUtterance else { return }
+      self.emitTtsState("paused")
+    }
+  }
+
+  func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didContinue utterance: AVSpeechUtterance) {
+    DispatchQueue.main.async { [weak self] in
+      guard let self = self, utterance === self.activeTtsUtterance else { return }
+      self.emitTtsState("speaking")
+    }
+  }
+
+  func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
+    DispatchQueue.main.async { [weak self] in
+      guard let self = self, utterance === self.activeTtsUtterance else { return }
+      self.activeTtsUtterance = nil
+      if self.audioEngine == nil {
+        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+      }
+      self.emitTtsState("idle")
+    }
+  }
+
+  func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didCancel utterance: AVSpeechUtterance) {
+    DispatchQueue.main.async { [weak self] in
+      guard let self = self, utterance === self.activeTtsUtterance else { return }
+      self.activeTtsUtterance = nil
+      if self.audioEngine == nil {
+        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+      }
+      self.emitTtsState("idle")
     }
   }
 }

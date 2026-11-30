@@ -185,6 +185,7 @@ class DrawerSessionTile extends StatelessWidget {
   final bool selected;
   final bool pinned;
   final bool archived;
+  final bool hasDraft;
   final SessionRunStatus runStatus;
   final VoidCallback onTap;
   final VoidCallback? onLongPress;
@@ -199,6 +200,7 @@ class DrawerSessionTile extends StatelessWidget {
     required this.selected,
     required this.pinned,
     this.archived = false,
+    this.hasDraft = false,
     this.runStatus = SessionRunStatus.idle,
     required this.onTap,
     this.onLongPress,
@@ -209,11 +211,30 @@ class DrawerSessionTile extends StatelessWidget {
   Widget? _buildSubtitleRow(ThemeData theme) {
     final badge = _SessionStatusBadge(status: runStatus);
     final hasBadge = runStatus != SessionRunStatus.idle;
-    if (!hasBadge && !archived && subtitle.isEmpty) return null;
+    if (!hasDraft && !hasBadge && !archived && subtitle.isEmpty) return null;
     return Padding(
       padding: const EdgeInsets.only(top: 2),
       child: Row(
         children: [
+          if (hasDraft) ...[
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+              decoration: BoxDecoration(
+                color: const Color(0xFFF97316).withValues(alpha: 0.16),
+                borderRadius: BorderRadius.circular(5),
+              ),
+              child: Text(
+                '[草稿]',
+                style: theme.textTheme.labelSmall?.copyWith(
+                  color: const Color(0xFFEA580C),
+                  fontWeight: FontWeight.w700,
+                  fontSize: 10,
+                ),
+              ),
+            ),
+            if (archived || hasBadge || subtitle.isNotEmpty)
+              const SizedBox(width: 5),
+          ],
           if (archived) ...[
             Container(
               padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),

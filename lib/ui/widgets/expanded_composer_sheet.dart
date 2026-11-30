@@ -1,7 +1,11 @@
+/// 全屏长文本大编辑框弹窗与运行中排队消息条组件。
+library;
+
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/app_controller.dart';
+import '../../core/snippet_cursor.dart';
 import 'composer_sheets.dart';
 
 /// 80% 高度原生大编辑框：支持长文本撰写、实时字数统计、插入常用语、清空与发送。
@@ -57,9 +61,12 @@ class _ExpandedComposerBodyState extends State<_ExpandedComposerBody> {
   @override
   void initState() {
     super.initState();
-    final initial = widget.inputController.text;
-    _editCtrl = TextEditingController(text: initial);
-    _editCtrl.selection = TextSelection.collapsed(offset: initial.length);
+    final initial = widget.inputController.value;
+    _editCtrl = TextEditingController.fromValue(initial);
+    if (!_editCtrl.selection.isValid) {
+      _editCtrl.selection =
+          TextSelection.collapsed(offset: initial.text.length);
+    }
   }
 
   @override
@@ -78,13 +85,12 @@ class _ExpandedComposerBodyState extends State<_ExpandedComposerBody> {
   }
 
   void _insertQuickPrompt(String prompt) {
-    final current = _editCtrl.text;
-    final next = current.trim().isEmpty
-        ? prompt
-        : '${current.trimRight()}\n$prompt';
-    _editCtrl.text = next;
-    _editCtrl.selection = TextSelection.collapsed(offset: next.length);
-    _syncToMain(next);
+    final nextVal = applySnippetWithCursor(_editCtrl.value, prompt);
+    _editCtrl.value = nextVal;
+    if (widget.inputController.value != nextVal) {
+      widget.inputController.value = nextVal;
+    }
+    widget.onDraftChanged(nextVal.text);
   }
 
   void _clearText() {

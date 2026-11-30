@@ -1,3 +1,6 @@
+/// 聊天消息逆序列表与回到底部浮动胶囊组件，集成气泡单手左滑快捷引用/编辑与扩展交互回调。
+library;
+
 import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
@@ -6,6 +9,7 @@ import '../../core/acp_models.dart';
 import '../../core/app_controller.dart';
 import 'media_preview_sheets.dart';
 import 'message_bubble.dart';
+import 'swipe_quote_wrapper.dart';
 
 /// 聊天逆序消息列表（≤12 条短对话靠顶自然排列，长对话懒加载 0ms 贴底最新消息）。
 class ChatMessageListView extends StatelessWidget {
@@ -26,6 +30,15 @@ class ChatMessageListView extends StatelessWidget {
   ) onEditAndResend;
   final ValueChanged<ChatMessage>? onQuoteReply;
 
+  /// 纯净选字弹窗局部引用选区回调。
+  final ValueChanged<String>? onQuoteSelection;
+
+  /// 语音朗读助手回复回调。
+  final ValueChanged<ChatMessage>? onReadAloud;
+
+  /// 用户气泡长按菜单「存为常用语」回调。
+  final ValueChanged<String>? onSaveAsQuickPrompt;
+
   /// 长助手消息点击「回开头」时的定位回调。
   final ValueChanged<ChatMessage>? onScrollToMessageTop;
 
@@ -43,6 +56,9 @@ class ChatMessageListView extends StatelessWidget {
     required this.onScrollToLatest,
     required this.onEditAndResend,
     this.onQuoteReply,
+    this.onQuoteSelection,
+    this.onReadAloud,
+    this.onSaveAsQuickPrompt,
     this.onScrollToMessageTop,
   });
 
@@ -88,54 +104,90 @@ class ChatMessageListView extends StatelessWidget {
                     prev.images.isNotEmpty ||
                     prev.files.isNotEmpty);
             final retryPrevMsg = canRetry ? prev : null;
+            final canSwipeQuoteAssistant = onQuoteReply != null &&
+                msg.role == ChatRole.assistant &&
+                msg.text.trim().isNotEmpty;
+            final canSwipeEditUser = msg.role == ChatRole.user &&
+                (msg.text.trim().isNotEmpty ||
+                    msg.images.isNotEmpty ||
+                    msg.files.isNotEmpty);
+            final VoidCallback? swipeTrigger = canSwipeQuoteAssistant
+                ? () => onQuoteReply!(msg)
+                : (canSwipeEditUser
+                    ? () => onEditAndResend(
+                          msg.text,
+                          List<ChatImageAttachment>.from(msg.images),
+                          List<ChatFileAttachment>.from(msg.files),
+                        )
+                    : null);
             return KeyedSubtree(
               key: key,
               child: RepaintBoundary(
-                child: MessageBubble(
-                  message: msg,
-                  isSearchMatch: isMatch,
-                  isActiveSearchMatch: isActive || isHighlighted,
-                  isBookmarked: ctrl.isMessageBookmarked(msg.id),
+                child: SwipeToQuoteWrapper(
                   hapticEnabled: ctrl.preferences.hapticEnabled,
-                  showThinking: ctrl.preferences.showThinking,
-                  showToolCalls: ctrl.preferences.showToolCalls,
-                  onToggleBookmark: () => unawaited(ctrl.toggleBookmark(msg)),
-                  onQuoteReply:
-                      onQuoteReply != null && msg.role == ChatRole.assistant
-                          ? () => onQuoteReply!(msg)
-                          : null,
-                  onScrollToTop: onScrollToMessageTop != null
-                      ? () => onScrollToMessageTop!(msg)
-                      : null,
-                  onOpenFileLink: (path, startLine, endLine) =>
-                      showRemoteFileLinkPreviewSheet(
-                    context: context,
-                    controller: ctrl,
-                    filePath: path,
-                    startLine: startLine,
-                    endLine: endLine,
-                  ),
-                  onRetry: retryPrevMsg == null
-                      ? null
-                      : () {
-                          onScrollToLatest();
-                          unawaited(
-                            ctrl.sendMessage(
-                              retryPrevMsg.text,
-                              images: List<ChatImageAttachment>.from(
-                                retryPrevMsg.images,
-                              ),
-                              files: List<ChatFileAttachment>.from(
-                                retryPrevMsg.files,
-                              ),
-                            ),
-                          );
-                        },
-                  onLongPressUser: () => showUserMessageActionsSheet(
-                    context: context,
+                  icon: msg.role == ChatRole.user
+                      ? Icons.edit_outlined
+                      : Icons.format_quote_rounded,
+                  hintLabel: msg.role == ChatRole.user ? '编辑' : '引用',
+                  onTrigger: swipeTrigger,
+                  child: MessageBubble(
                     message: msg,
+                    isSearchMatch: isMatch,
+                    isActiveSearchMatch: isActive || isHighlighted,
+                    isBookmarked: ctrl.isMessageBookmarked(msg.id),
                     hapticEnabled: ctrl.preferences.hapticEnabled,
-                    onEditAndResend: onEditAndResend,
+                    showThinking: ctrl.preferences.showThinking,
+                    showToolCalls: ctrl.preferences.showToolCalls,
+                    onToggleBookmark: () =>
+                        unawaited(ctrl.toggleBookmark(msg)),
+                    onQuoteReply:
+                        onQuoteReply != null && msg.role == ChatRole.assistant
+                            ? () => onQuoteReply!(msg)
+                            : null,
+                    onQuoteSelection: msg.role == ChatRole.assistant
+                        ? onQuoteSelection
+                        : null,
+                    onReadAloud:
+                        onReadAloud != null && msg.role == ChatRole.assistant
+                            ? () => onReadAloud!(msg)
+                            : null,
+                    onScrollToTop: onScrollToMessageTop != null
+                        ? () => onScrollToMessageTop!(msg)
+                        : null,
+                    onOpenFileLink: (path, startLine, endLine) =>
+                        showRemoteFileLinkPreviewSheet(
+                      context: context,
+                      controller: ctrl,
+                      filePath: path,
+                      startLine: startLine,
+                      endLine: endLine,
+                    ),
+                    onRetry: retryPrevMsg == null
+                        ? null
+                        : () {
+                            onScrollToLatest();
+                            unawaited(
+                              ctrl.sendMessage(
+                                retryPrevMsg.text,
+                                images: List<ChatImageAttachment>.from(
+                                  retryPrevMsg.images,
+                                ),
+                                files: List<ChatFileAttachment>.from(
+                                  retryPrevMsg.files,
+                                ),
+                              ),
+                            );
+                          },
+                    onLongPressUser: () => showUserMessageActionsSheet(
+                      context: context,
+                      message: msg,
+                      hapticEnabled: ctrl.preferences.hapticEnabled,
+                      onEditAndResend: onEditAndResend,
+                      onSaveAsQuickPrompt: onSaveAsQuickPrompt != null &&
+                              msg.text.trim().isNotEmpty
+                          ? () => onSaveAsQuickPrompt!(msg.text)
+                          : null,
+                    ),
                   ),
                 ),
               ),

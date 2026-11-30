@@ -32,6 +32,8 @@ class AppPreferences {
   final bool hapticEnabled;
   final bool showThinking;
   final bool showToolCalls;
+  final bool keepScreenAwake;
+  final double ttsRate;
 
   const AppPreferences({
     this.themeMode = 'system',
@@ -42,6 +44,8 @@ class AppPreferences {
     this.hapticEnabled = true,
     this.showThinking = true,
     this.showToolCalls = true,
+    this.keepScreenAwake = true,
+    this.ttsRate = 1.0,
   });
 
   AppPreferences copyWith({
@@ -53,6 +57,8 @@ class AppPreferences {
     bool? hapticEnabled,
     bool? showThinking,
     bool? showToolCalls,
+    bool? keepScreenAwake,
+    double? ttsRate,
   }) {
     return AppPreferences(
       themeMode: themeMode ?? this.themeMode,
@@ -64,6 +70,8 @@ class AppPreferences {
       hapticEnabled: hapticEnabled ?? this.hapticEnabled,
       showThinking: showThinking ?? this.showThinking,
       showToolCalls: showToolCalls ?? this.showToolCalls,
+      keepScreenAwake: keepScreenAwake ?? this.keepScreenAwake,
+      ttsRate: ttsRate ?? this.ttsRate,
     );
   }
 
@@ -76,6 +84,8 @@ class AppPreferences {
         'hapticEnabled': hapticEnabled,
         'showThinking': showThinking,
         'showToolCalls': showToolCalls,
+        'keepScreenAwake': keepScreenAwake,
+        'ttsRate': ttsRate,
       };
 
   factory AppPreferences.fromJson(Map<String, dynamic> json) {
@@ -105,6 +115,12 @@ class AppPreferences {
         json['showThinking'] is bool ? json['showThinking'] as bool : true;
     final showToolCalls =
         json['showToolCalls'] is bool ? json['showToolCalls'] as bool : true;
+    final keepScreenAwake = json['keepScreenAwake'] is bool
+        ? json['keepScreenAwake'] as bool
+        : true;
+    final rawTtsRate = json['ttsRate'];
+    final ttsRate =
+        rawTtsRate is num ? rawTtsRate.toDouble().clamp(0.5, 2.0) : 1.0;
     return AppPreferences(
       themeMode: themeMode,
       textScale: textScale,
@@ -114,6 +130,8 @@ class AppPreferences {
       hapticEnabled: hapticEnabled,
       showThinking: showThinking,
       showToolCalls: showToolCalls,
+      keepScreenAwake: keepScreenAwake,
+      ttsRate: ttsRate,
     );
   }
 }

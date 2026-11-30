@@ -243,6 +243,16 @@ class MemoryLocalStore implements LocalStore {
   }
 
   @override
+  Future<Set<String>> loadDraftSessionIds({required String serverId}) async {
+    final srv = _normServerId(serverId);
+    final map = srv == 'default' ? drafts : (_draftsByServer[srv] ?? const {});
+    return {
+      for (final e in map.entries)
+        if (e.key.isNotEmpty && e.value.trim().isNotEmpty) e.key,
+    };
+  }
+
+  @override
   Future<void> deleteSessionData(
     String sessionId, {
     String serverId = 'default',

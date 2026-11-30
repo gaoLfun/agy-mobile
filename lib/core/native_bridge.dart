@@ -27,13 +27,15 @@ void Function(String error)? _voiceErrorCb;
 VoidCallback? _voiceStoppedCb;
 void Function(String url)? _deepLinkCb;
 void Function()? _backgroundGraceExpiringCb;
+void Function(String state)? _ttsStateCb;
 
 void _syncNativeChannelHandler() {
   if (_voiceResultCb == null &&
       _voiceErrorCb == null &&
       _voiceStoppedCb == null &&
       _deepLinkCb == null &&
-      _backgroundGraceExpiringCb == null) {
+      _backgroundGraceExpiringCb == null &&
+      _ttsStateCb == null) {
     _nativeChannel.setMethodCallHandler(null);
     return;
   }
@@ -51,6 +53,16 @@ void _syncNativeChannelHandler() {
       _deepLinkCb?.call(call.arguments as String);
     } else if (call.method == 'onBackgroundGraceExpiring') {
       _backgroundGraceExpiringCb?.call();
+    } else if (call.method == 'onTtsStateChanged') {
+      String? state;
+      if (call.arguments is Map) {
+        state = (call.arguments as Map)['state'] as String?;
+      } else if (call.arguments is String) {
+        state = call.arguments as String;
+      }
+      if (state != null && state.isNotEmpty) {
+        _ttsStateCb?.call(state);
+      }
     }
   });
 }
@@ -77,6 +89,63 @@ void setNativeDeepLinkCallback(void Function(String url)? onDeepLink) {
 void setBackgroundGraceExpiringHandler(void Function()? handler) {
   _backgroundGraceExpiringCb = handler;
   _syncNativeChannelHandler();
+}
+
+/// 绑定 iOS 端侧语音朗读状态回调（'speaking' | 'paused' | 'idle'）。
+void setTtsStateHandler(void Function(String state)? handler) {
+  _ttsStateCb = handler;
+  _syncNativeChannelHandler();
+}
+
+/// 设置 iOS 前台屏幕常亮开关（在非支持平台或测试环境安全降级）。
+Future<void> setKeepScreenAwakeNative(bool enabled) async {
+  try {
+    await _nativeChannel.invokeMethod<bool>('setKeepScreenAwake', {
+      'enabled': enabled,
+    });
+  } on MissingPluginException {
+    // 单元测试或非支持平台无原生通道实现，安全忽略
+  } on PlatformException {
+    // 原生通道调用异常时不阻断业务流程
+  }
+}
+
+/// 调用 iOS 端侧 AVSpeechSynthesizer 朗读纯文本（未注册原生实现时返回 false）。
+Future<bool> speakTextNative(String text, {double rate = 1.0}) async {
+  if (text.trim().isEmpty) return false;
+  try {
+    return await _nativeChannel.invokeMethod<bool>('speakText', {
+          'text': text,
+          'rate': rate,
+        }) ??
+        false;
+  } on MissingPluginException {
+    return false;
+  } on PlatformException {
+    return false;
+  }
+}
+
+/// 停止 iOS 端侧语音朗读（非支持平台安全降级）。
+Future<void> stopSpeakingNative() async {
+  try {
+    await _nativeChannel.invokeMethod<bool>('stopSpeaking');
+  } on MissingPluginException {
+    // 非支持平台或测试环境安全忽略
+  } on PlatformException {
+    // 停止异常时不阻断上层状态复位
+  }
+}
+
+/// 切换 iOS 端侧语音朗读的暂停或继续状态（非支持平台安全降级）。
+Future<void> pauseOrResumeSpeakingNative() async {
+  try {
+    await _nativeChannel.invokeMethod<bool>('pauseOrResumeSpeaking');
+  } on MissingPluginException {
+    // 非支持平台或测试环境安全忽略
+  } on PlatformException {
+    // 切换异常时依赖状态回调或上层兜底
+  }
 }
 
 /// 读取并消费冷启动阶段缓存的 agy:// Deep Link（若无返回 null）。

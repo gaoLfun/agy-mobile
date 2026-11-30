@@ -8,8 +8,10 @@ import '../../core/app_controller.dart';
 import 'composer_suggestions.dart';
 import 'expanded_composer_sheet.dart';
 import 'media_preview_sheets.dart';
+import 'smart_paste_chip.dart';
 
 export 'composer_suggestions.dart';
+export 'smart_paste_chip.dart';
 
 /// 聊天底部输入栏与横滑快捷胶囊条。
 class ComposerBar extends StatelessWidget {
@@ -42,6 +44,10 @@ class ComposerBar extends StatelessWidget {
   final List<OutboxPromptItem> outboxItems;
   final ValueChanged<String>? onRemoveOutboxItem;
   final VoidCallback? onFlushOutbox;
+  final List<SmartPasteSnippet> pendingPastes;
+  final ValueChanged<SmartPasteSnippet>? onAddSmartPaste;
+  final ValueChanged<String>? onRemoveSmartPaste;
+  final ValueChanged<SmartPasteSnippet>? onRestoreSmartPaste;
 
   const ComposerBar({
     super.key,
@@ -74,6 +80,10 @@ class ComposerBar extends StatelessWidget {
     this.outboxItems = const [],
     this.onRemoveOutboxItem,
     this.onFlushOutbox,
+    this.pendingPastes = const [],
+    this.onAddSmartPaste,
+    this.onRemoveSmartPaste,
+    this.onRestoreSmartPaste,
   });
 
   void _confirmCompact(BuildContext context, int pct) {
@@ -349,6 +359,14 @@ class ComposerBar extends StatelessWidget {
                   ],
                 ),
               ),
+              if (pendingPastes.isNotEmpty) ...[
+                const SizedBox(height: 6),
+                SmartPasteChipsBar(
+                  pastes: pendingPastes,
+                  onRemove: (id) => onRemoveSmartPaste?.call(id),
+                  onRestore: onRestoreSmartPaste,
+                ),
+              ],
               if (pendingImages.isNotEmpty) ...[
                 const SizedBox(height: 6),
                 SizedBox(
@@ -561,18 +579,23 @@ class ComposerBar extends StatelessWidget {
                     ),
                   const SizedBox(width: 4),
                   Expanded(
-                    child: TextField(
+                    child: SmartPasteInputListener(
                       controller: inputController,
-                      focusNode: inputFocusNode,
-                      minLines: 1,
-                      maxLines: 5,
-                      textInputAction: TextInputAction.newline,
-                      decoration: const InputDecoration(
-                        hintText: '输入指令，/ 或 @…',
-                        hintMaxLines: 1,
-                        isDense: true,
+                      onAddSmartPaste: onAddSmartPaste,
+                      onInputChanged: onInputChanged,
+                      builder: (_, handleChanged) => TextField(
+                        controller: inputController,
+                        focusNode: inputFocusNode,
+                        minLines: 1,
+                        maxLines: 5,
+                        textInputAction: TextInputAction.newline,
+                        decoration: const InputDecoration(
+                          hintText: '输入指令，/ 或 @…',
+                          hintMaxLines: 1,
+                          isDense: true,
+                        ),
+                        onChanged: handleChanged,
                       ),
-                      onChanged: onInputChanged,
                     ),
                   ),
                   const SizedBox(width: 6),
@@ -582,7 +605,8 @@ class ComposerBar extends StatelessWidget {
                       final hasText = value.text.trim().isNotEmpty;
                       final hasAttachments =
                           pendingImages.isNotEmpty || pendingFiles.isNotEmpty;
-                      final hasContent = hasText || hasAttachments;
+                      final hasPastes = pendingPastes.isNotEmpty;
+                      final hasContent = hasText || hasAttachments || hasPastes;
                       if (controller.isSending) {
                         return Row(
                           mainAxisSize: MainAxisSize.min,
@@ -639,7 +663,7 @@ class ComposerBar extends StatelessWidget {
                         );
                       }
                       if (!controller.isConnected &&
-                          hasText &&
+                          (hasText || hasPastes) &&
                           !hasAttachments) {
                         return SizedBox(
                           width: 40,

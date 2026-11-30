@@ -172,7 +172,11 @@ mixin _SessionSyncMixin on _AppControllerState {
 
   @override
   Future<void> selectSession(String sessionId) async {
-    if (activeSessionId == sessionId) return;
+    _recordRecentSession(sessionId);
+    if (activeSessionId == sessionId) {
+      _notifySafe();
+      return;
+    }
     activeSessionId = sessionId;
     activeContextTokens = 0;
     activeContextLimit = 1000000;
@@ -251,6 +255,7 @@ mixin _SessionSyncMixin on _AppControllerState {
         ...sessions.where((s) => s.sessionId != meta.sessionId),
       ];
       activeSessionId = meta.sessionId;
+      _recordRecentSession(meta.sessionId);
       if (_drawerExpandInitialized) {
         _expandedProjectCwds.add(normalizeCwdPath(targetCwd));
       }

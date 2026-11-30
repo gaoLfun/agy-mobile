@@ -507,6 +507,27 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 ),
                 const SizedBox(height: 20),
                 const Divider(),
+                const SizedBox(height: 12),
+                Text('屏幕与语音', style: theme.textTheme.titleSmall),
+                const SizedBox(height: 4),
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('生成时保持屏幕常亮'),
+                  subtitle: const Text('流式输出期间防止自动锁屏断连，空闲或切后台自动恢复'),
+                  value: prefs.keepScreenAwake,
+                  onChanged: (v) {
+                    if (prefs.hapticEnabled) {
+                      HapticFeedback.selectionClick();
+                    }
+                    unawaited(
+                      ctrl.updatePreferences(
+                        prefs.copyWith(keepScreenAwake: v),
+                      ),
+                    );
+                  },
+                ),
+                const SizedBox(height: 12),
+                const Divider(),
                 const SizedBox(height: 6),
                 ListTile(
                   contentPadding: EdgeInsets.zero,

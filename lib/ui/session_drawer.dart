@@ -20,6 +20,7 @@ class SessionDrawer extends StatefulWidget {
   final VoidCallback? onOpenUsageStats;
   final VoidCallback? onOpenBookmarks;
   final VoidCallback? onOpenGlobalSearch;
+  final Set<String> draftSessionIds;
 
   const SessionDrawer({
     super.key,
@@ -28,6 +29,7 @@ class SessionDrawer extends StatefulWidget {
     this.onOpenUsageStats,
     this.onOpenBookmarks,
     this.onOpenGlobalSearch,
+    this.draftSessionIds = const {},
   });
 
   @override
@@ -576,6 +578,7 @@ class _SessionDrawerState extends State<SessionDrawer> {
             selected: item.sessionId == ctrl.activeSessionId,
             pinned: true,
             archived: ctrl.isSessionArchived(item.sessionId),
+            hasDraft: widget.draftSessionIds.contains(item.sessionId),
             runStatus: ctrl.sessionStatusOf(item.sessionId),
             onTap: () {
               Navigator.of(context).pop();
@@ -632,6 +635,7 @@ class _SessionDrawerState extends State<SessionDrawer> {
                 selected: item.sessionId == ctrl.activeSessionId,
                 pinned: ctrl.isPinned(item.sessionId),
                 archived: ctrl.isSessionArchived(item.sessionId),
+                hasDraft: widget.draftSessionIds.contains(item.sessionId),
                 runStatus: ctrl.sessionStatusOf(item.sessionId),
                 onTap: () {
                   Navigator.of(context).pop();
@@ -668,6 +672,7 @@ class _SessionDrawerState extends State<SessionDrawer> {
             selected: item.sessionId == ctrl.activeSessionId,
             pinned: false,
             archived: ctrl.isSessionArchived(item.sessionId),
+            hasDraft: widget.draftSessionIds.contains(item.sessionId),
             runStatus: ctrl.sessionStatusOf(item.sessionId),
             onTap: () {
               Navigator.of(context).pop();

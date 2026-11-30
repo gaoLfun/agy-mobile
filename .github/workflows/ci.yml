@@ -61,4 +61,8 @@ jobs:
             test/ios_workspace_test.dart \
             test/safety_and_deeplink_test.dart \
             test/offline_outbox_acp_test.dart \
-            test/diff_git_ipad_test.dart
+            test/diff_git_ipad_test.dart \
+            test/tts_and_awake_test.dart \
+            test/bubble_gestures_test.dart \
+            test/composer_snippets_test.dart \
+            test/nav_outline_test.dart
