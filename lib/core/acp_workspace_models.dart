@@ -282,6 +282,44 @@ class BookmarkedMessage {
       );
 }
 
+/// 跨会话离线全文搜索命中条目（0 联网、0 Token，仅来自本地缓存历史）。
+class CrossSessionSearchHit {
+  final String sessionId;
+  final String sessionTitle;
+  final String messageId;
+  final ChatRole role;
+  final String snippet;
+  final DateTime createdAt;
+
+  const CrossSessionSearchHit({
+    required this.sessionId,
+    required this.sessionTitle,
+    required this.messageId,
+    required this.role,
+    required this.snippet,
+    required this.createdAt,
+  });
+
+  /// 返回替换部分字段后的副本，便于上层控制器补全本地重命名会话标题。
+  CrossSessionSearchHit copyWith({
+    String? sessionId,
+    String? sessionTitle,
+    String? messageId,
+    ChatRole? role,
+    String? snippet,
+    DateTime? createdAt,
+  }) {
+    return CrossSessionSearchHit(
+      sessionId: sessionId ?? this.sessionId,
+      sessionTitle: sessionTitle ?? this.sessionTitle,
+      messageId: messageId ?? this.messageId,
+      role: role ?? this.role,
+      snippet: snippet ?? this.snippet,
+      createdAt: createdAt ?? this.createdAt,
+    );
+  }
+}
+
 class BridgeNotifyConfig {
   final bool enabled;
   final int minDurationSec;

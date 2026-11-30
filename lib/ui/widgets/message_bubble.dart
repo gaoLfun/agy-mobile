@@ -100,6 +100,9 @@ class MessageBubble extends StatelessWidget {
   /// 引用当前助手回复进行追问的可选回调。
   final VoidCallback? onQuoteReply;
 
+  /// 超长助手回复跳回本条消息顶部的可选回调。
+  final VoidCallback? onScrollToTop;
+
   /// 点击 `file://` 本地文档链接时的只读预览回调。
   final Future<void> Function(String path, int? startLine, int? endLine)?
       onOpenFileLink;
@@ -117,6 +120,7 @@ class MessageBubble extends StatelessWidget {
     this.onRetry,
     this.onLongPressUser,
     this.onQuoteReply,
+    this.onScrollToTop,
     this.onOpenFileLink,
   });
 
@@ -194,6 +198,7 @@ class MessageBubble extends StatelessWidget {
       onToggleBookmark: onToggleBookmark,
       onRetry: onRetry,
       onQuoteReply: onQuoteReply,
+      onScrollToTop: onScrollToTop,
       onOpenFileLink: onOpenFileLink,
     );
   }
@@ -367,6 +372,7 @@ class _AssistantBubble extends StatelessWidget {
   final VoidCallback? onToggleBookmark;
   final VoidCallback? onRetry;
   final VoidCallback? onQuoteReply;
+  final VoidCallback? onScrollToTop;
   final Future<void> Function(String path, int? startLine, int? endLine)?
       onOpenFileLink;
 
@@ -381,6 +387,7 @@ class _AssistantBubble extends StatelessWidget {
     this.onToggleBookmark,
     this.onRetry,
     this.onQuoteReply,
+    this.onScrollToTop,
     this.onOpenFileLink,
   });
 
@@ -712,6 +719,15 @@ class _AssistantBubble extends StatelessWidget {
                         ),
                       ),
                     ],
+                    if (onScrollToTop != null && message.text.length > 2000)
+                      MessageFooterActionButton(
+                        icon: Icons.vertical_align_top_rounded,
+                        label: '回开头',
+                        onTap: () {
+                          if (hapticEnabled) HapticFeedback.selectionClick();
+                          onScrollToTop!();
+                        },
+                      ),
                     if (onRetry != null)
                       MessageFooterActionButton(
                         icon: Icons.refresh_rounded,

@@ -16,6 +16,7 @@ class SessionDrawer extends StatefulWidget {
   final VoidCallback onOpenSettings;
   final VoidCallback? onOpenUsageStats;
   final VoidCallback? onOpenBookmarks;
+  final VoidCallback? onOpenGlobalSearch;
 
   const SessionDrawer({
     super.key,
@@ -23,6 +24,7 @@ class SessionDrawer extends StatefulWidget {
     required this.onOpenSettings,
     this.onOpenUsageStats,
     this.onOpenBookmarks,
+    this.onOpenGlobalSearch,
   });
 
   @override
@@ -350,25 +352,31 @@ class _SessionDrawerState extends State<SessionDrawer> {
             TopSyncProgressBar(visible: ctrl.isRefreshingSessions),
             Padding(
               padding: const EdgeInsets.fromLTRB(14, 2, 14, 6),
-              child: TextField(
-                controller: _searchCtrl,
-                decoration: InputDecoration(
-                  hintText: '搜索历史会话…',
-                  prefixIcon: const Icon(Icons.search_rounded, size: 18),
-                  suffixIcon: _query.isEmpty
-                      ? null
-                      : IconButton(
-                          tooltip: '清空搜索',
-                          icon: const Icon(Icons.close_rounded, size: 18),
+              child: widget.onOpenGlobalSearch == null
+                  ? _buildSessionSearchField()
+                  : Row(
+                      children: [
+                        Expanded(child: _buildSessionSearchField()),
+                        const SizedBox(width: 6),
+                        IconButton.filledTonal(
+                          tooltip: '跨会话全文搜索',
+                          visualDensity: VisualDensity.compact,
+                          constraints: const BoxConstraints(
+                            minWidth: 38,
+                            minHeight: 38,
+                          ),
+                          padding: EdgeInsets.zero,
+                          icon: const Icon(Icons.manage_search_rounded, size: 20),
                           onPressed: () {
-                            _searchCtrl.clear();
-                            setState(() => _query = '');
+                            if (Scaffold.maybeOf(context)?.isDrawerOpen ==
+                                true) {
+                              Navigator.of(context).pop();
+                            }
+                            widget.onOpenGlobalSearch!();
                           },
                         ),
-                  isDense: true,
-                ),
-                onChanged: (v) => setState(() => _query = v),
-              ),
+                      ],
+                    ),
             ),
             Padding(
               padding: const EdgeInsets.fromLTRB(14, 0, 14, 8),
@@ -496,39 +504,52 @@ class _SessionDrawerState extends State<SessionDrawer> {
         : ctrl.sessions.any((s) => _matchesFilter(ctrl, s));
 
     if (!hasAnyVisible && pinnedItems.isEmpty) {
-      return Center(
-        child: Padding(
-          padding: const EdgeInsets.all(24),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Text(
-                _onlyActive
-                    ? '当前没有进行中或待审批的会话'
-                    : (archivedCount > 0 && !_showArchived
-                        ? '当前会话均已归档隐藏'
-                        : (ctrl.isConnected ? '暂无历史会话' : '连接服务器后将显示本机历史会话')),
-                style: theme.textTheme.bodySmall?.copyWith(
-                  color: theme.colorScheme.onSurfaceVariant,
+      return RefreshIndicator(
+        onRefresh: () => _handleManualRefresh(ctrl),
+        child: LayoutBuilder(
+          builder: (context, constraints) => SingleChildScrollView(
+            physics: const AlwaysScrollableScrollPhysics(),
+            child: ConstrainedBox(
+              constraints: BoxConstraints(minHeight: constraints.maxHeight),
+              child: Center(
+                child: Padding(
+                  padding: const EdgeInsets.all(24),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        _onlyActive
+                            ? '当前没有进行中或待审批的会话'
+                            : (archivedCount > 0 && !_showArchived
+                                ? '当前会话均已归档隐藏'
+                                : (ctrl.isConnected
+                                    ? '暂无历史会话'
+                                    : '连接服务器后将显示本机历史会话')),
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: theme.colorScheme.onSurfaceVariant,
+                        ),
+                        textAlign: TextAlign.center,
+                      ),
+                      if (_onlyActive) ...[
+                        const SizedBox(height: 8),
+                        TextButton(
+                          onPressed: () => setState(() => _onlyActive = false),
+                          child: const Text('查看全部会话'),
+                        ),
+                      ],
+                      if (archivedCount > 0 && !_showArchived) ...[
+                        const SizedBox(height: 8),
+                        TextButton.icon(
+                          onPressed: () => setState(() => _showArchived = true),
+                          icon: const Icon(Icons.unarchive_outlined, size: 17),
+                          label: Text('显示已归档 ($archivedCount)'),
+                        ),
+                      ],
+                    ],
+                  ),
                 ),
-                textAlign: TextAlign.center,
               ),
-              if (_onlyActive) ...[
-                const SizedBox(height: 8),
-                TextButton(
-                  onPressed: () => setState(() => _onlyActive = false),
-                  child: const Text('查看全部会话'),
-                ),
-              ],
-              if (archivedCount > 0 && !_showArchived) ...[
-                const SizedBox(height: 8),
-                TextButton.icon(
-                  onPressed: () => setState(() => _showArchived = true),
-                  icon: const Icon(Icons.unarchive_outlined, size: 17),
-                  label: Text('显示已归档 ($archivedCount)'),
-                ),
-              ],
-            ],
+            ),
           ),
         ),
       );
@@ -682,10 +703,37 @@ class _SessionDrawerState extends State<SessionDrawer> {
       );
     }
 
-    return ListView(
-      keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
-      padding: const EdgeInsets.symmetric(vertical: 6),
-      children: children,
+    return RefreshIndicator(
+      onRefresh: () => _handleManualRefresh(ctrl),
+      child: ListView(
+        physics: const AlwaysScrollableScrollPhysics(),
+        keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+        padding: const EdgeInsets.symmetric(vertical: 6),
+        children: children,
+      ),
+    );
+  }
+
+  /// 构建会话标题/目录本地过滤输入框（抽屉顶部搜索栏）。
+  Widget _buildSessionSearchField() {
+    return TextField(
+      controller: _searchCtrl,
+      decoration: InputDecoration(
+        hintText: '搜索历史会话…',
+        prefixIcon: const Icon(Icons.search_rounded, size: 18),
+        suffixIcon: _query.isEmpty
+            ? null
+            : IconButton(
+                tooltip: '清空搜索',
+                icon: const Icon(Icons.close_rounded, size: 18),
+                onPressed: () {
+                  _searchCtrl.clear();
+                  setState(() => _query = '');
+                },
+              ),
+        isDense: true,
+      ),
+      onChanged: (v) => setState(() => _query = v),
     );
   }
 

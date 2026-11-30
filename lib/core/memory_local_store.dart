@@ -1,5 +1,6 @@
 import 'acp_models.dart';
 import 'local_store.dart';
+import 'local_store_search.dart';
 
 /// 纯内存存储实现（供单元测试与 Golden 金图测试使用）。
 class MemoryLocalStore implements LocalStore {
@@ -151,6 +152,29 @@ class MemoryLocalStore implements LocalStore {
       _messagesByServer.putIfAbsent(sid, () => {})[sessionId] =
           List<ChatMessage>.from(m);
     }
+  }
+
+  @override
+  Future<List<CrossSessionSearchHit>> searchCachedMessages(
+    String query, {
+    required String serverId,
+    int limit = 60,
+  }) async {
+    final sid = _normServerId(serverId);
+    if (sid == 'default') {
+      return searchInMemoryCachedMessages(
+        query,
+        sessions: sessions,
+        entries: messages.entries,
+        limit: limit,
+      );
+    }
+    return searchInMemoryCachedMessages(
+      query,
+      sessions: _sessionsByServer[sid] ?? const [],
+      entries: (_messagesByServer[sid] ?? const {}).entries,
+      limit: limit,
+    );
   }
 
   @override

@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../core/acp_models.dart';
 import '../core/app_controller.dart';
+import '../core/native_share.dart';
 import 'bookmarks_screen.dart';
 import 'session_drawer.dart';
 import 'settings_screen.dart';
@@ -19,6 +20,7 @@ import 'widgets/composer_sheets.dart';
 import 'widgets/context_quota_sheet.dart';
 import 'widgets/elicitation_banner.dart';
 import 'widgets/expanded_composer_sheet.dart';
+import 'widgets/global_search_sheet.dart';
 import 'widgets/permission_sheet.dart';
 import 'widgets/plan_progress_bar.dart';
 import 'widgets/refresh_feedback.dart';
@@ -520,6 +522,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
             onOpenSettings: _openSettings,
             onOpenUsageStats: _openUsageStats,
             onOpenBookmarks: () => unawaited(_openBookmarks()),
+            onOpenGlobalSearch: _openGlobalSearch,
           ),
           appBar: ChatAppBar(
             activeSession: ctrl.activeSession,
@@ -552,7 +555,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                 unawaited(ctrl.togglePinSession(activeSid));
               }
             },
-            onExportMarkdown: _exportMarkdown,
+            onExportMarkdown: () => unawaited(_exportMarkdown()),
             onReload: () => unawaited(_handleSafeReload()),
           ),
           body: Column(
@@ -623,6 +626,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                                   onDismissKeyboard: _dismissKeyboard,
                                   onScrollToLatest: _scrollToLatest,
                                   onQuoteReply: _quoteReply,
+                                  onScrollToMessageTop: _scrollToMessageTop,
                                   onEditAndResend: (t, imgs, files) {
                                     if (imgs.isNotEmpty || files.isNotEmpty) {
                                       setState(() {
@@ -643,6 +647,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                                 ),
                           if (_showScrollToBottom)
                             ScrollToBottomFab(
+                              isStreaming: ctrl.isSending,
                               onTap: () => _scrollToLatest(animate: true),
                             ),
                         ],

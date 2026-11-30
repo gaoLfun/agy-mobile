@@ -36,10 +36,10 @@ class AgyMobileApp extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return ListenableBuilder(
-      listenable: controller,
-      builder: (context, _) {
-        final prefs = controller.preferences;
+    // 仅监听轻量 preferencesNotifier，彻底隔离流式吐字期间 notifyListeners() 对 MaterialApp 的整树重建
+    return ValueListenableBuilder<AppPreferences>(
+      valueListenable: controller.preferencesNotifier,
+      builder: (context, prefs, _) {
         final scale = prefs.textScale.clamp(0.85, 1.3);
         return MaterialApp(
           title: 'Agy',

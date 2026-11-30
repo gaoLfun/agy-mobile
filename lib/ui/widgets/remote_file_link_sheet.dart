@@ -5,7 +5,9 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../core/acp_models.dart';
 import '../../core/app_controller.dart';
+import '../../core/native_share.dart';
 import '../theme.dart';
+import 'refresh_feedback.dart';
 
 /// 去除裸链接末尾可能误粘连的中文/全角标点符号。
 String sanitizeMarkdownHref(String raw) {
@@ -232,6 +234,12 @@ class _RemoteFileLinkSheetState extends State<_RemoteFileLinkSheet> {
                 ),
                 IconButton(
                   tooltip: '复制路径',
+                  visualDensity: VisualDensity.compact,
+                  constraints: const BoxConstraints(
+                    minWidth: 34,
+                    minHeight: 34,
+                  ),
+                  padding: EdgeInsets.zero,
                   icon: const Icon(Icons.link_rounded, size: 19),
                   onPressed: () {
                     Clipboard.setData(ClipboardData(text: widget.fullPath));
@@ -243,9 +251,38 @@ class _RemoteFileLinkSheetState extends State<_RemoteFileLinkSheet> {
                     );
                   },
                 ),
-                if (_preview != null)
+                if (_preview != null) ...[
+                  IconButton(
+                    tooltip: '系统分享',
+                    visualDensity: VisualDensity.compact,
+                    constraints: const BoxConstraints(
+                      minWidth: 34,
+                      minHeight: 34,
+                    ),
+                    padding: EdgeInsets.zero,
+                    icon: const Icon(Icons.ios_share_rounded, size: 19),
+                    onPressed: () async {
+                      final shareBody = _preview!.content.isNotEmpty
+                          ? _preview!.content
+                          : widget.fullPath;
+                      final ok = await NativeShareService.shareText(
+                        shareBody,
+                        subject: widget.fileName,
+                      );
+                      if (!context.mounted || ok) return;
+                      await Clipboard.setData(ClipboardData(text: shareBody));
+                      if (!context.mounted) return;
+                      showRefreshToast(context, message: '已复制文件内容到剪贴板');
+                    },
+                  ),
                   IconButton(
                     tooltip: '复制内容',
+                    visualDensity: VisualDensity.compact,
+                    constraints: const BoxConstraints(
+                      minWidth: 34,
+                      minHeight: 34,
+                    ),
+                    padding: EdgeInsets.zero,
                     icon: const Icon(Icons.copy_rounded, size: 19),
                     onPressed: () {
                       Clipboard.setData(ClipboardData(text: _preview!.content));
@@ -257,8 +294,15 @@ class _RemoteFileLinkSheetState extends State<_RemoteFileLinkSheet> {
                       );
                     },
                   ),
+                ],
                 IconButton(
                   tooltip: '关闭',
+                  visualDensity: VisualDensity.compact,
+                  constraints: const BoxConstraints(
+                    minWidth: 34,
+                    minHeight: 34,
+                  ),
+                  padding: EdgeInsets.zero,
                   icon: const Icon(Icons.close_rounded, size: 20),
                   onPressed: () => Navigator.of(context).pop(),
                 ),

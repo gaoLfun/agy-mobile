@@ -1,5 +1,6 @@
 import AVFoundation
 import Flutter
+import Photos
 import Speech
 import UIKit
 import UniformTypeIdentifiers
@@ -170,6 +171,29 @@ import UserNotifications
             self?.pendingDeepLinkUrl = nil
             result(link)
           }
+        case "shareText":
+          if let args = call.arguments as? [String: Any],
+             let text = args["text"] as? String,
+             !text.isEmpty {
+            let subject = (args["subject"] as? String)?
+              .trimmingCharacters(in: .whitespacesAndNewlines)
+            DispatchQueue.main.async {
+              self?.presentTextShareSheet(
+                text: text,
+                subject: subject,
+                result: result
+              )
+            }
+          } else {
+            result(false)
+          }
+        case "saveImageBytes":
+          if let args = call.arguments as? [String: Any],
+             let typedData = args["bytes"] as? FlutterStandardTypedData {
+            self?.saveImageBytesToPhotos(data: typedData.data, result: result)
+          } else {
+            result(["ok": false, "error": "图片数据无效"])
+          }
         default:
           result(false)
         }
@@ -186,6 +210,85 @@ import UserNotifications
       top = presented
     }
     return top
+  }
+
+  /// 调起系统原生文本分享面板（兼容 iPhone 与 iPad popoverPresentationController 锚点）。
+  private func presentTextShareSheet(
+    text: String,
+    subject: String?,
+    result: @escaping FlutterResult
+  ) {
+    guard let presenter = topViewController() else {
+      result(false)
+      return
+    }
+    let activityVC = UIActivityViewController(
+      activityItems: [text],
+      applicationActivities: nil
+    )
+    if let subject = subject, !subject.isEmpty {
+      activityVC.setValue(subject, forKey: "subject")
+    }
+    if let popover = activityVC.popoverPresentationController {
+      popover.sourceView = presenter.view
+      popover.sourceRect = CGRect(
+        x: presenter.view.bounds.midX,
+        y: presenter.view.bounds.midY,
+        width: 0,
+        height: 0
+      )
+      popover.permittedArrowDirections = []
+    }
+    presenter.present(activityVC, animated: true) {
+      result(true)
+    }
+  }
+
+  /// 解码图片字节并申请相册写入权限后保存至系统相册。
+  private func saveImageBytesToPhotos(
+    data: Data,
+    result: @escaping FlutterResult
+  ) {
+    guard let image = UIImage(data: data) else {
+      DispatchQueue.main.async {
+        result(["ok": false, "error": "无法解码图片数据"])
+      }
+      return
+    }
+    let handleStatus: (PHAuthorizationStatus) -> Void = { status in
+      let allowed: Bool
+      if #available(iOS 14, *) {
+        allowed = (status == .authorized || status == .limited)
+      } else {
+        allowed = (status == .authorized)
+      }
+      guard allowed else {
+        DispatchQueue.main.async {
+          result([
+            "ok": false,
+            "error": "未获得相册写入权限，请在系统设置中允许保存图片",
+          ])
+        }
+        return
+      }
+      PHPhotoLibrary.shared().performChanges({
+        PHAssetChangeRequest.creationRequestForAsset(from: image)
+      }) { success, error in
+        DispatchQueue.main.async {
+          if success {
+            result(["ok": true])
+          } else {
+            let reason = error?.localizedDescription ?? "保存失败"
+            result(["ok": false, "error": "保存到相册失败：\(reason)"])
+          }
+        }
+      }
+    }
+    if #available(iOS 14, *) {
+      PHPhotoLibrary.requestAuthorization(for: .addOnly, handler: handleStatus)
+    } else {
+      PHPhotoLibrary.requestAuthorization(handleStatus)
+    }
   }
 
   private func presentDocumentPicker(result: @escaping FlutterResult) {

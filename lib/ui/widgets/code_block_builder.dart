@@ -3,6 +3,14 @@ import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../theme.dart';
+import 'fullscreen_code_sheet.dart';
+
+export 'fullscreen_code_sheet.dart'
+    show
+        CodeHighlightPalette,
+        CodeWithLineNumbers,
+        FullscreenCodeSheet,
+        showFullscreenCodeSheet;
 
 /// 聊天与收藏夹共用的 Markdown 样式表（支持横滑宽表、高对比链接与独立代码块）。
 MarkdownStyleSheet buildChatMarkdownStyleSheet(
@@ -54,59 +62,6 @@ MarkdownStyleSheet buildChatMarkdownStyleSheet(
       borderRadius: BorderRadius.circular(8),
     ),
   );
-}
-
-/// 轻量多语言词法高亮配色方案（自适应亮/暗色主题）。
-class CodeHighlightPalette {
-  final Color plain;
-  final Color keyword;
-  final Color string;
-  final Color comment;
-  final Color number;
-  final Color typeOrAnnotation;
-  final Color operatorOrVar;
-  final Color diffAdd;
-  final Color diffDel;
-
-  const CodeHighlightPalette({
-    required this.plain,
-    required this.keyword,
-    required this.string,
-    required this.comment,
-    required this.number,
-    required this.typeOrAnnotation,
-    required this.operatorOrVar,
-    required this.diffAdd,
-    required this.diffDel,
-  });
-
-  factory CodeHighlightPalette.of(ThemeData theme) {
-    final isDark = theme.brightness == Brightness.dark;
-    if (isDark) {
-      return const CodeHighlightPalette(
-        plain: Color(0xFFE2E8F0),
-        keyword: Color(0xFFC084FC),
-        string: Color(0xFF86EFAC),
-        comment: Color(0xFF64748B),
-        number: Color(0xFFFBBF24),
-        typeOrAnnotation: Color(0xFF60A5FA),
-        operatorOrVar: Color(0xFF38BDF8),
-        diffAdd: Color(0xFF4ADE80),
-        diffDel: Color(0xFFF87171),
-      );
-    }
-    return const CodeHighlightPalette(
-      plain: Color(0xFF1E293B),
-      keyword: Color(0xFF7C3AED),
-      string: Color(0xFF15803D),
-      comment: Color(0xFF64748B),
-      number: Color(0xFFB45309),
-      typeOrAnnotation: Color(0xFF2563EB),
-      operatorOrVar: Color(0xFF0284C7),
-      diffAdd: Color(0xFF15803D),
-      diffDel: Color(0xFFB91C1C),
-    );
-  }
 }
 
 /// 将代码文本按语言做轻量词法着色，生成可供 `SelectableText.rich` / `RichText` 使用的 `TextSpan`。
@@ -503,12 +458,21 @@ class CodeBlockElementBuilder extends MarkdownElementBuilder {
   }
 }
 
-/// 独立可复用的词法高亮代码块卡片（带语言徽标、行号开关与一键复制）。
+/// 独立可复用的词法高亮代码块卡片（支持超长代码块默认折叠、全屏查看、行号与一键复制）。
 class HighlightedCodeCard extends StatefulWidget {
+  /// 超过该行数时默认折叠，仅展示前 [previewLineCount] 行预览。
+  static const int collapseLineThreshold = 25;
+
+  /// 折叠状态下展示的预览行数。
+  static const int previewLineCount = 14;
+
   final String language;
   final String code;
   final bool hapticEnabled;
   final bool initialShowLineNumbers;
+
+  /// 是否显示全屏按钮；为 null 时仅在超过 12 行的代码块展示，保持短代码块视觉紧凑。
+  final bool? showFullscreenButton;
 
   const HighlightedCodeCard({
     super.key,
@@ -516,6 +480,7 @@ class HighlightedCodeCard extends StatefulWidget {
     required this.code,
     this.hapticEnabled = false,
     this.initialShowLineNumbers = false,
+    this.showFullscreenButton,
   });
 
   @override
@@ -524,6 +489,7 @@ class HighlightedCodeCard extends StatefulWidget {
 
 class _HighlightedCodeCardState extends State<HighlightedCodeCard> {
   late bool _showLineNumbers = widget.initialShowLineNumbers;
+  bool _expanded = false;
 
   @override
   Widget build(BuildContext context) {
@@ -532,8 +498,17 @@ class _HighlightedCodeCardState extends State<HighlightedCodeCard> {
     final bgColor = isDark ? const Color(0xFF0D0F14) : const Color(0xFFF3F4F6);
     final headerBg = isDark ? const Color(0xFF151922) : const Color(0xFFE5E7EB);
     final borderColor = theme.colorScheme.outlineVariant.withValues(alpha: 0.55);
-    final lineCount =
-        widget.code.isEmpty ? 1 : widget.code.split('\n').length;
+    final lines =
+        widget.code.isEmpty ? const <String>[''] : widget.code.split('\n');
+    final lineCount = lines.length;
+    final isCollapsible = lineCount > HighlightedCodeCard.collapseLineThreshold;
+    final isCollapsed = isCollapsible && !_expanded;
+    final displayCode = isCollapsed
+        ? lines.take(HighlightedCodeCard.previewLineCount).join('\n')
+        : widget.code;
+    final displayLineCount =
+        isCollapsed ? HighlightedCodeCard.previewLineCount : lineCount;
+    final showFullscreen = widget.showFullscreenButton ?? (lineCount > 12);
 
     final codeStyle = TextStyle(
       fontFamily: AgyTheme.monoFont,
@@ -542,7 +517,7 @@ class _HighlightedCodeCardState extends State<HighlightedCodeCard> {
       height: 1.45,
     );
     final highlightedSpan = buildHighlightedCodeSpan(
-      widget.code,
+      displayCode,
       language: widget.language,
       theme: theme,
       baseStyle: codeStyle,
@@ -614,53 +589,21 @@ class _HighlightedCodeCardState extends State<HighlightedCodeCard> {
                     overflow: TextOverflow.ellipsis,
                   ),
                 ),
-                InkWell(
-                  borderRadius: BorderRadius.circular(6),
+                CodeHeaderActionChip(
+                  icon: Icons.format_list_numbered_rounded,
+                  label: '行号',
+                  active: _showLineNumbers,
                   onTap: () {
                     if (widget.hapticEnabled) {
                       HapticFeedback.selectionClick();
                     }
                     setState(() => _showLineNumbers = !_showLineNumbers);
                   },
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 6,
-                      vertical: 2,
-                    ),
-                    decoration: _showLineNumbers
-                        ? BoxDecoration(
-                            color: theme.colorScheme.primary
-                                .withValues(alpha: 0.14),
-                            borderRadius: BorderRadius.circular(5),
-                          )
-                        : null,
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(
-                          Icons.format_list_numbered_rounded,
-                          size: 13,
-                          color: _showLineNumbers
-                              ? theme.colorScheme.primary
-                              : theme.colorScheme.onSurfaceVariant,
-                        ),
-                        const SizedBox(width: 3),
-                        Text(
-                          '行号',
-                          style: theme.textTheme.labelSmall?.copyWith(
-                            color: _showLineNumbers
-                                ? theme.colorScheme.primary
-                                : theme.colorScheme.onSurfaceVariant,
-                            fontSize: 11,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
                 ),
                 const SizedBox(width: 4),
-                InkWell(
-                  borderRadius: BorderRadius.circular(6),
+                CodeHeaderActionChip(
+                  icon: Icons.copy_rounded,
+                  label: '复制',
                   onTap: () {
                     if (widget.hapticEnabled) {
                       HapticFeedback.selectionClick();
@@ -673,31 +616,39 @@ class _HighlightedCodeCardState extends State<HighlightedCodeCard> {
                       ),
                     );
                   },
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 6,
-                      vertical: 2,
-                    ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(
-                          Icons.copy_rounded,
+                ),
+                if (showFullscreen) ...[
+                  const SizedBox(width: 2),
+                  Tooltip(
+                    message: '全屏查看',
+                    child: InkWell(
+                      borderRadius: BorderRadius.circular(6),
+                      onTap: () {
+                        if (widget.hapticEnabled) {
+                          HapticFeedback.selectionClick();
+                        }
+                        showFullscreenCodeSheet(
+                          context: context,
+                          language: widget.language,
+                          code: widget.code,
+                          hapticEnabled: widget.hapticEnabled,
+                          initialShowLineNumbers: _showLineNumbers,
+                        );
+                      },
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 5,
+                          vertical: 2,
+                        ),
+                        child: Icon(
+                          Icons.open_in_full_rounded,
                           size: 13,
                           color: theme.colorScheme.onSurfaceVariant,
                         ),
-                        const SizedBox(width: 3),
-                        Text(
-                          '复制',
-                          style: theme.textTheme.labelSmall?.copyWith(
-                            color: theme.colorScheme.onSurfaceVariant,
-                            fontSize: 11,
-                          ),
-                        ),
-                      ],
+                      ),
                     ),
                   ),
-                ),
+                ],
               ],
             ),
           ),
@@ -705,8 +656,8 @@ class _HighlightedCodeCardState extends State<HighlightedCodeCard> {
             scrollDirection: Axis.horizontal,
             padding: const EdgeInsets.all(10),
             child: _showLineNumbers
-                ? _CodeWithLineNumbers(
-                    lineCount: lineCount,
+                ? CodeWithLineNumbers(
+                    lineCount: displayLineCount,
                     highlightedSpan: highlightedSpan,
                     codeStyle: codeStyle,
                     gutterColor: theme.colorScheme.onSurfaceVariant
@@ -715,50 +666,48 @@ class _HighlightedCodeCardState extends State<HighlightedCodeCard> {
                   )
                 : SelectableText.rich(highlightedSpan),
           ),
-        ],
-      ),
-    );
-  }
-}
-
-class _CodeWithLineNumbers extends StatelessWidget {
-  final int lineCount;
-  final TextSpan highlightedSpan;
-  final TextStyle codeStyle;
-  final Color gutterColor;
-  final Color dividerColor;
-
-  const _CodeWithLineNumbers({
-    required this.lineCount,
-    required this.highlightedSpan,
-    required this.codeStyle,
-    required this.gutterColor,
-    required this.dividerColor,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    final widthDigits = lineCount.toString().length;
-    final gutterText = List.generate(
-      lineCount,
-      (i) => (i + 1).toString().padLeft(widthDigits),
-    ).join('\n');
-
-    return IntrinsicHeight(
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(
-            gutterText,
-            textAlign: TextAlign.right,
-            style: codeStyle.copyWith(color: gutterColor),
-          ),
-          Container(
-            width: 0.8,
-            margin: const EdgeInsets.symmetric(horizontal: 8),
-            color: dividerColor,
-          ),
-          SelectableText.rich(highlightedSpan),
+          if (isCollapsible)
+            InkWell(
+              onTap: () {
+                if (widget.hapticEnabled) {
+                  HapticFeedback.selectionClick();
+                }
+                setState(() => _expanded = !_expanded);
+              },
+              child: Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 7,
+                ),
+                decoration: BoxDecoration(
+                  color: headerBg.withValues(alpha: 0.72),
+                  border: Border(
+                    top: BorderSide(color: borderColor, width: 0.5),
+                  ),
+                ),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    Icon(
+                      isCollapsed
+                          ? Icons.expand_more_rounded
+                          : Icons.expand_less_rounded,
+                      size: 15,
+                      color: theme.colorScheme.primary,
+                    ),
+                    const SizedBox(width: 4),
+                    Text(
+                      isCollapsed ? '展开全部 $lineCount 行' : '收起',
+                      style: theme.textTheme.labelSmall?.copyWith(
+                        color: theme.colorScheme.primary,
+                        fontWeight: FontWeight.w600,
+                        fontSize: 11.5,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
         ],
       ),
     );

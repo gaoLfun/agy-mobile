@@ -7,6 +7,7 @@ import 'acp_models.dart';
 import 'acp_parsers.dart';
 import 'local_notifier.dart';
 import 'local_store.dart';
+import 'local_store_search.dart';
 import 'ws_transport.dart';
 
 export 'acp_models.dart'
@@ -16,6 +17,7 @@ export 'acp_models.dart'
         AppPreferences,
         BookmarkedMessage,
         BridgeNotifyConfig,
+        CrossSessionSearchHit,
         DiffStat,
         ElicitationField,
         ElicitationFieldType,
@@ -90,7 +92,13 @@ abstract class _AppControllerState extends ChangeNotifier {
   Set<String> pinnedSessionIds = const {};
   Map<String, String> sessionAliases = const {};
   Set<String> archivedSessionIds = const {};
-  AppPreferences preferences = const AppPreferences();
+
+  /// 轻量应用偏好通知器：供 MaterialApp 独立监听主题与字号，避免流式吐字重建根树。
+  final ValueNotifier<AppPreferences> preferencesNotifier =
+      ValueNotifier<AppPreferences>(const AppPreferences());
+
+  AppPreferences get preferences => preferencesNotifier.value;
+  set preferences(AppPreferences next) => preferencesNotifier.value = next;
   List<SlashCommandOption> slashCommands = const [
     SlashCommandOption(name: 'plan', description: '先制定详细实施规划'),
     SlashCommandOption(name: 'compact', description: '压缩当前对话上下文'),
@@ -442,9 +450,7 @@ class AppController extends _AppControllerState
     if (sessions != null) this.sessions = sessions;
     if (activeSessionId != null) this.activeSessionId = activeSessionId;
     if (messagesBySession != null) {
-      _messagesBySession
-        ..clear()
-        ..addAll(messagesBySession);
+      _messagesBySession..clear()..addAll(messagesBySession);
     }
     if (models != null) availableModels = models;
     if (currentModelId != null) this.currentModelId = currentModelId;
@@ -452,66 +458,32 @@ class AppController extends _AppControllerState
     if (currentModeId != null) this.currentModeId = currentModeId;
     if (tierName != null) this.tierName = tierName;
     if (thoughtLevels != null) availableThoughtLevels = thoughtLevels;
-    if (currentThoughtLevel != null) {
-      this.currentThoughtLevel = currentThoughtLevel;
-    }
+    if (currentThoughtLevel != null) this.currentThoughtLevel = currentThoughtLevel;
     if (pinnedSessionIds != null) {
       this.pinnedSessionIds = Set.unmodifiable(pinnedSessionIds);
     }
     if (preferences != null) this.preferences = preferences;
-    if (permissions != null) {
-      _permissionQueue
-        ..clear()
-        ..addAll(permissions);
-    }
-    if (logs != null) {
-      _logs
-        ..clear()
-        ..addAll(logs);
-    }
-    if (serverProfiles != null) {
-      this.serverProfiles = List.unmodifiable(serverProfiles);
-    }
+    if (permissions != null) _permissionQueue..clear()..addAll(permissions);
+    if (logs != null) _logs..clear()..addAll(logs);
+    if (serverProfiles != null) this.serverProfiles = List.unmodifiable(serverProfiles);
     if (activeServerId != null) this.activeServerId = activeServerId;
     if (queuedPrompts != null) {
       final targetSid = activeSessionId ?? this.activeSessionId ?? 'default';
-      _queuedPromptsBySession[targetSid] = List<QueuedPromptItem>.from(
-        queuedPrompts,
-      );
+      _queuedPromptsBySession[targetSid] = List<QueuedPromptItem>.from(queuedPrompts);
     }
     if (usageStats != null) this.usageStats = usageStats;
-    if (rawTrafficLogs != null) {
-      _rawTrafficLogs
-        ..clear()
-        ..addAll(rawTrafficLogs);
-    }
-    if (activeContextTokens != null) {
-      this.activeContextTokens = activeContextTokens;
-    }
-    if (activeContextLimit != null) {
-      this.activeContextLimit = activeContextLimit;
-    }
-    if (bookmarks != null) {
-      this.bookmarks = List.unmodifiable(bookmarks);
-    }
-    if (bridgeNotifyConfig != null) {
-      this.bridgeNotifyConfig = bridgeNotifyConfig;
-    }
+    if (rawTrafficLogs != null) _rawTrafficLogs..clear()..addAll(rawTrafficLogs);
+    if (activeContextTokens != null) this.activeContextTokens = activeContextTokens;
+    if (activeContextLimit != null) this.activeContextLimit = activeContextLimit;
+    if (bookmarks != null) this.bookmarks = List.unmodifiable(bookmarks);
+    if (bridgeNotifyConfig != null) this.bridgeNotifyConfig = bridgeNotifyConfig;
     if (planSteps != null) {
       final targetSid = activeSessionId ?? this.activeSessionId ?? 'default';
       _planBySession[targetSid] = List<PlanStepItem>.unmodifiable(planSteps);
     }
-    if (elicitations != null) {
-      _elicitationQueue
-        ..clear()
-        ..addAll(elicitations);
-    }
-    if (accountQuota != null) {
-      this.accountQuota = accountQuota;
-    }
-    if (sessionAliases != null) {
-      this.sessionAliases = Map.unmodifiable(sessionAliases);
-    }
+    if (elicitations != null) _elicitationQueue..clear()..addAll(elicitations);
+    if (accountQuota != null) this.accountQuota = accountQuota;
+    if (sessionAliases != null) this.sessionAliases = Map.unmodifiable(sessionAliases);
     if (archivedSessionIds != null) {
       this.archivedSessionIds = Set.unmodifiable(archivedSessionIds);
     }
@@ -783,6 +755,7 @@ class AppController extends _AppControllerState
     }
     _loadTailFinalizeTimers.clear();
     _loadTailWindowUntil.clear();
+    preferencesNotifier.dispose();
     unawaited(client.disconnect(silent: true));
     super.dispose();
   }

@@ -166,18 +166,74 @@ extension _ChatScreenActions on _ChatScreenState {
     }
   }
 
-  void _exportMarkdown() {
-    final md = widget.controller.exportActiveSessionMarkdown();
+  /// 打开跨会话离线全文搜索面板，命中后在当前会话直接高亮定位或跨会话切换后定位。
+  void _openGlobalSearch() {
+    _dismissKeyboard();
+    unawaited(
+      showGlobalSearchSheet(
+        context: context,
+        controller: widget.controller,
+        onSelectHit: (sessionId, messageId) =>
+            unawaited(_jumpToSessionMessage(sessionId, messageId)),
+      ),
+    );
+  }
+
+  /// 复用待跳定位状态，跳转到指定会话的目标消息并高亮提示。
+  Future<void> _jumpToSessionMessage(
+    String sessionId,
+    String messageId,
+  ) async {
+    _pendingJumpBookmark = BookmarkedMessage(
+      id: messageId,
+      sessionId: sessionId,
+      sessionTitle: widget.controller.sessionTitleFor(sessionId),
+      text: '',
+      savedAt: DateTime.now(),
+    );
+    if (widget.controller.activeSessionId == sessionId) {
+      _tryConsumePendingBookmarkJump();
+    } else {
+      await widget.controller.selectSession(sessionId);
+      if (mounted) _tryConsumePendingBookmarkJump();
+    }
+  }
+
+  /// 将长消息顶部滚入视口上方对齐，便于从头阅读长回复。
+  void _scrollToMessageTop(ChatMessage msg) {
+    final key = _messageKeys[msg.id];
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final ctx = key?.currentContext;
+      if (ctx != null) {
+        Scrollable.ensureVisible(
+          ctx,
+          alignment: 0.05,
+          duration: const Duration(milliseconds: 220),
+          curve: Curves.easeOut,
+        );
+      }
+    });
+  }
+
+  Future<void> _exportMarkdown() async {
+    final ctrl = widget.controller;
+    final md = ctrl.exportActiveSessionMarkdown();
     if (md.trim().isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('当前会话暂无可导出内容')),
       );
       return;
     }
-    Clipboard.setData(ClipboardData(text: md));
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('已导出并复制 Markdown 到剪贴板')),
-    );
+    final active = ctrl.activeSession;
+    final title = active != null ? ctrl.displayTitleFor(active) : 'Agy 对话导出';
+    final shared = await NativeShareService.shareText(md, subject: title);
+    if (!mounted) return;
+    if (!shared) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('已导出并复制 Markdown 到剪贴板')),
+      );
+    }
   }
 
   /// 安全重载当前会话历史：执行中跳过保护任务，完成后弹出轻提示胶囊反馈条数或错误重试。

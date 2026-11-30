@@ -266,9 +266,61 @@ mixin _WorkspaceExtrasMixin on _AppControllerState {
   }
 
   Future<void> updatePreferences(AppPreferences next) async {
+    if (_disposed) return;
     preferences = next;
     _notifySafe();
     await store.savePreferences(next);
+  }
+
+  /// 跨会话离线全文搜索（0 联网、0 Token）：
+  /// 合并本地持久化缓存与内存活跃会话消息，按时间倒序去重并补全会话展示标题（含本地重命名别名）。
+  Future<List<CrossSessionSearchHit>> searchAllSessionsOffline(
+    String query,
+  ) async {
+    final normalized = normalizeOfflineSearchQuery(query);
+    if (normalized.isEmpty) return const [];
+
+    const maxHits = 60;
+    final storedHits = await store.searchCachedMessages(
+      normalized,
+      serverId: _currentServerId,
+      limit: maxHits,
+    );
+    final memHits = searchInMemoryCachedMessages(
+      normalized,
+      sessions: sessions,
+      entries: _messagesBySession.entries,
+      limit: maxHits,
+    );
+
+    final sessionById = <String, SessionSummary>{
+      for (final s in sessions) s.sessionId: s,
+    };
+
+    String resolveTitle(CrossSessionSearchHit hit) {
+      final summary = sessionById[hit.sessionId];
+      if (summary != null) return displayTitleFor(summary);
+      final alias = sessionAliases[hit.sessionId]?.trim();
+      if (alias != null && alias.isNotEmpty) return alias;
+      return resolveCachedSessionTitle(hit.sessionTitle);
+    }
+
+    final merged = <String, CrossSessionSearchHit>{};
+    for (final hit in storedHits) {
+      merged['${hit.sessionId}\x00${hit.messageId}'] =
+          hit.copyWith(sessionTitle: resolveTitle(hit));
+    }
+    for (final hit in memHits) {
+      merged['${hit.sessionId}\x00${hit.messageId}'] =
+          hit.copyWith(sessionTitle: resolveTitle(hit));
+    }
+
+    final list = merged.values.toList()
+      ..sort((a, b) => b.createdAt.compareTo(a.createdAt));
+    if (list.length > maxHits) {
+      return List.unmodifiable(list.sublist(0, maxHits));
+    }
+    return List.unmodifiable(list);
   }
 
   bool isMessageBookmarked(String msgId) =>

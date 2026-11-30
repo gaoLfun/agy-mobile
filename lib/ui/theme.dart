@@ -14,7 +14,42 @@ class AgyTheme {
   static String get monoFont => testMonoFontFamily ?? 'monospace';
   static List<String>? get fontFallback => testFontFallback;
 
+  static ThemeData? _cachedLight;
+  static ThemeData? _cachedDark;
+  static String? _cachedLightFontKey;
+  static String? _cachedDarkFontKey;
+
+  static String _fontCacheKey() =>
+      '${testFontFamily ?? ''}|${testFontFallback?.join('\x00') ?? ''}';
+
+  /// 缓存后的浅色主题单例。
+  static ThemeData get lightTheme => light();
+
+  /// 缓存后的深色主题单例。
+  static ThemeData get darkTheme => dark();
+
+  /// 返回缓存的浅色主题实例，避免每次构建重复生成 ColorScheme 与 ThemeData。
+  /// 当测试字体覆写变化时自动失效重建，确保金图测试字体生效。
   static ThemeData light() {
+    final key = _fontCacheKey();
+    if (_cachedLight != null && _cachedLightFontKey == key) {
+      return _cachedLight!;
+    }
+    _cachedLightFontKey = key;
+    return _cachedLight = _buildLight();
+  }
+
+  /// 返回缓存的深色主题实例，避免重复构建开销。
+  static ThemeData dark() {
+    final key = _fontCacheKey();
+    if (_cachedDark != null && _cachedDarkFontKey == key) {
+      return _cachedDark!;
+    }
+    _cachedDarkFontKey = key;
+    return _cachedDark = _buildDark();
+  }
+
+  static ThemeData _buildLight() {
     final base = ColorScheme.fromSeed(
       seedColor: seed,
       brightness: Brightness.light,
@@ -97,7 +132,7 @@ class AgyTheme {
     );
   }
 
-  static ThemeData dark() {
+  static ThemeData _buildDark() {
     final base = ColorScheme.fromSeed(
       seedColor: const Color(0xFF3B82F6),
       brightness: Brightness.dark,

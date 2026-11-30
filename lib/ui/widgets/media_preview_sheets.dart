@@ -4,11 +4,13 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/acp_models.dart';
+import '../../core/native_share.dart';
 import '../theme.dart';
+import 'refresh_feedback.dart';
 
 export 'remote_file_link_sheet.dart';
 
-/// 全屏双指缩放查看本地字节图片。
+/// 全屏双指缩放查看本地字节图片，并支持一键保存至系统相册。
 void showFullscreenImagePreview(
   BuildContext context,
   Uint8List bytes, {
@@ -19,42 +21,71 @@ void showFullscreenImagePreview(
     barrierColor: Colors.black.withValues(alpha: 0.9),
     builder: (ctx) => Dialog.fullscreen(
       backgroundColor: Colors.black,
-      child: SafeArea(
-        child: Stack(
-          children: [
-            Center(
-              child: InteractiveViewer(
-                minScale: 0.8,
-                maxScale: 5.0,
-                child: Image.memory(bytes, fit: BoxFit.contain),
-              ),
-            ),
-            Positioned(
-              top: 8,
-              left: 16,
-              right: 56,
-              child: (title != null && title.trim().isNotEmpty)
-                  ? Text(
-                      title.trim(),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
+      child: ScaffoldMessenger(
+        child: Builder(
+          builder: (innerCtx) => Scaffold(
+            backgroundColor: Colors.black,
+            body: SafeArea(
+              child: Stack(
+                children: [
+                  Center(
+                    child: InteractiveViewer(
+                      minScale: 0.8,
+                      maxScale: 5.0,
+                      child: Image.memory(bytes, fit: BoxFit.contain),
+                    ),
+                  ),
+                  Positioned(
+                    top: 10,
+                    left: 16,
+                    right: 96,
+                    child: (title != null && title.trim().isNotEmpty)
+                        ? Text(
+                            title.trim(),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              color: Colors.white70,
+                              fontSize: 13,
+                            ),
+                          )
+                        : const SizedBox.shrink(),
+                  ),
+                  Positioned(
+                    top: 4,
+                    right: 48,
+                    child: IconButton(
+                      tooltip: '保存到相册',
+                      icon: const Icon(
+                        Icons.download_rounded,
                         color: Colors.white70,
-                        fontSize: 13,
                       ),
-                    )
-                  : const SizedBox.shrink(),
-            ),
-            Positioned(
-              top: 4,
-              right: 8,
-              child: IconButton(
-                tooltip: '关闭预览',
-                icon: const Icon(Icons.close_rounded, color: Colors.white),
-                onPressed: () => Navigator.of(ctx).pop(),
+                      onPressed: () async {
+                        final res =
+                            await NativeShareService.saveImageBytes(bytes);
+                        if (!innerCtx.mounted) return;
+                        showRefreshToast(
+                          innerCtx,
+                          message:
+                              res.ok ? '已保存到系统相册' : (res.error ?? '保存失败'),
+                          isError: !res.ok,
+                        );
+                      },
+                    ),
+                  ),
+                  Positioned(
+                    top: 4,
+                    right: 8,
+                    child: IconButton(
+                      tooltip: '关闭预览',
+                      icon: const Icon(Icons.close_rounded, color: Colors.white),
+                      onPressed: () => Navigator.of(ctx).pop(),
+                    ),
+                  ),
+                ],
               ),
             ),
-          ],
+          ),
         ),
       ),
     ),
@@ -358,7 +389,21 @@ void showFileAttachmentPreviewSheet(
                       ],
                     ),
                   ),
-                  if (hasText)
+                  if (hasText) ...[
+                    IconButton(
+                      tooltip: '系统分享',
+                      icon: const Icon(Icons.ios_share_rounded, size: 19),
+                      onPressed: () async {
+                        final ok = await NativeShareService.shareText(
+                          text,
+                          subject: file.name,
+                        );
+                        if (!ctx.mounted || ok) return;
+                        await Clipboard.setData(ClipboardData(text: text));
+                        if (!ctx.mounted) return;
+                        showRefreshToast(ctx, message: '已复制文件内容到剪贴板');
+                      },
+                    ),
                     IconButton(
                       tooltip: '复制文件内容',
                       icon: const Icon(Icons.copy_rounded, size: 19),
@@ -372,6 +417,7 @@ void showFileAttachmentPreviewSheet(
                         );
                       },
                     ),
+                  ],
                   IconButton(
                     tooltip: '关闭',
                     icon: const Icon(Icons.close_rounded, size: 20),
